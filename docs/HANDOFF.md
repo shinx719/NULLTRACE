@@ -30,7 +30,9 @@
 - `gh auth status` — авторизован.
 - `gh repo view shinx719/NULLTRACE --json visibility,viewerPermission,...` — PUBLIC, ADMIN.
 - `git ls-remote https://github.com/shinx719/NULLTRACE` — доступен, `main` = `fcdebd6`.
-- Проверка индекса на секреты перед коммитом (поиск по шаблонам token/password/secret/key) — результат в коммит-отчёте Claude.
+- Проверка индекса на секреты перед коммитом: `git diff --cached | grep -niE '(gho_|ghp_|github_pat_|sk-…|PRIVATE KEY|password=|api_key=|@gmail.com|C:\Users)'` — совпадений нет.
+- `git ls-files --eol` — все файлы с LF.
+- `git push origin main` — `fcdebd6..8640527  main -> main`.
 
 ### Известные проблемы и ограничения
 - Docker / WSL / Podman не установлены — нет изоляции для тестовых стендов (Q-002).
@@ -51,8 +53,7 @@
 5. Подготовить T-001 (исследование) и критерии приёмки.
 
 ### Коммит
-См. запись коммита `docs: bootstrap project documentation (T-000)` в истории `main`
-(хеш добавляется отдельным коммитом после push).
+`8640527` — `docs: bootstrap project documentation (T-000)` (запись хеша — следующим коммитом).
 
 ### Следующий шаг
 Остановка. Ожидается исследование и утверждение концепции/архитектуры (T-001, T-002).
