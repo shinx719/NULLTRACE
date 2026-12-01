@@ -1,0 +1,7 @@
+# Копия для %UserProfile%\.wslconfig (решение D-006).
+# Экспериментальные настройки намеренно не включены.
+[wsl2]
+memory=8GB
+processors=6
+swap=4GB
+swapFile=D:\\WSL\\swap.vhdx
