@@ -1,13 +1,18 @@
 [project]
 name = "nulltrace-backend"
 version = "0.1.0"
-description = "NULLTRACE backend (каркас T-009: только health endpoint, без функционала сканирования)"
+description = "NULLTRACE backend"
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
 dependencies = [
+    "alembic>=1.20.1,<1.21",
     "fastapi>=0.165,<0.166",
+    "sqlalchemy>=2.1.9,<2.2",
     "uvicorn>=0.55,<0.56",
 ]
+
+[project.scripts]
+nulltrace-migrate = "nulltrace.db.migrate:main"
 
 [dependency-groups]
 dev = [
@@ -41,6 +46,8 @@ ignore = ["RUF001", "RUF002", "RUF003"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S101"]
+# Миграции содержат длинные SQL-выражения CHECK в одну строку (как сгенерировал Alembic).
+"src/nulltrace/db/migrations/versions/**" = ["E501"]
 
 [tool.mypy]
 python_version = "3.12"

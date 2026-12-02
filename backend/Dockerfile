@@ -15,11 +15,15 @@ COPY src ./src
 RUN uv sync --locked --no-dev --no-editable
 
 FROM python:3.12-slim AS runtime
-RUN useradd --system --uid 10001 --no-create-home --shell /usr/sbin/nologin app
+RUN useradd --system --uid 10001 --no-create-home --shell /usr/sbin/nologin app \
+ && install -d -m 0700 -o 10001 -g 10001 /data
 COPY --from=build /opt/venv /opt/venv
+# /data — единственный каталог для записи (SQLite). В Compose туда монтируется именованный volume,
+# корневая ФС контейнера — read_only.
 ENV PATH="/opt/venv/bin:${PATH}" \
     PYTHONDONTWRITEBYTECODE=1 \
-    PYTHONUNBUFFERED=1
+    PYTHONUNBUFFERED=1 \
+    NULLTRACE_DATA_DIR=/data
 USER 10001
 EXPOSE 8000
 HEALTHCHECK --interval=10s --timeout=3s --start-period=5s --retries=3 \
