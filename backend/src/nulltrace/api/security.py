@@ -6,11 +6,14 @@
    `NULLTRACE_TRUSTED_ORIGINS`, `Origin: null` отклоняется. Без `Origin` отклоняется
    `Sec-Fetch-Site: cross-site/same-site`. Иначе 403 `FORBIDDEN_ORIGIN`. CORS не включается.
 3. **Размер тела** ≤ `MAX_BODY_BYTES` (64 КиБ). Проверяется по `Content-Length` и по фактически
-   полученным байтам (в том числе chunked, без `Content-Length`). Иначе 413 `PAYLOAD_TOO_LARGE`.
+   полученным байтам (в том числе chunked, без `Content-Length`): тело читается целиком **до** вызова
+   приложения, поэтому лимит действует и для маршрутов без схемы тела (start/cancel). Иначе 413
+   `PAYLOAD_TOO_LARGE`, бизнес-операция не выполняется.
 4. **Неожиданные исключения** перехватываются здесь и не доходят до Starlette/Uvicorn: ответ 500
    `INTERNAL_ERROR`, в журнал — только имя типа исключения, без текста и traceback.
-5. **Журнал доступа** (`nulltrace.access`): метод, путь **без query**, код ответа, длительность.
-   Журнал доступа Uvicorn отключён (`--no-access-log`), потому что он пишет query.
+5. **Журнал доступа** (`nulltrace.access`): метод, **шаблон маршрута** (например,
+   `/v1/audits/{audit_id}/start`) либо `<unmatched>`/`<rejected>`, код ответа, длительность.
+   Фактический путь и query не пишутся. Журнал доступа Uvicorn отключён (`--no-access-log`).
 """
 
 from __future__ import annotations
@@ -27,17 +30,17 @@ log = logging.getLogger("nulltrace.api")
 access_log = logging.getLogger("nulltrace.access")
 
 SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+KNOWN_METHODS = frozenset({"GET", "HEAD", "OPTIONS", "POST", "PUT", "PATCH", "DELETE"})
 MAX_BODY_BYTES = 64 * 1024
+# Обозначения для журнала доступа вместо фактического пути (B2).
+REJECTED_LABEL = "<rejected>"  # отклонено до маршрутизации (Host, Origin, размер)
+UNMATCHED_LABEL = "<unmatched>"  # маршрут не найден
 
 Scope = MutableMapping[str, Any]
 Message = MutableMapping[str, Any]
 Receive = Callable[[], Awaitable[Message]]
 Send = Callable[[Message], Awaitable[None]]
 ASGIApp = Callable[[Scope, Receive, Send], Awaitable[None]]
-
-
-class _BodyTooLargeError(Exception):
-    pass
 
 
 def host_without_port(host_header: str) -> str:
@@ -82,23 +85,15 @@ class ApiGuardMiddleware:
 
         started = time.monotonic()
         method: str = scope.get("method", "")
-        path: str = scope.get("path", "")  # без query_string
-        state: dict[str, Any] = {"started": False, "status": 0, "too_large": False}
+        # Фактический путь в журналы не пишется (B2): только шаблон известного маршрута
+        # (после маршрутизации) или фиксированное обозначение.
+        state: dict[str, Any] = {"started": False, "status": 0, "label": REJECTED_LABEL}
 
-        async def send_raw(message: Message) -> None:
+        async def send_tracked(message: Message) -> None:
             if message["type"] == "http.response.start":
                 state["started"] = True
                 state["status"] = int(message["status"])
             await send(message)
-
-        async def send_tracked(message: Message) -> None:
-            # Тело превысило лимит: приложение (FastAPI) могло перехватить исключение из receive
-            # и сформировать свой ответ — заменяем его на 413.
-            if state["too_large"]:
-                if message["type"] == "http.response.start" and not state["started"]:
-                    await _send_error(send_raw, ErrorCode.PAYLOAD_TOO_LARGE)
-                return
-            await send_raw(message)
 
         try:
             headers = {
@@ -109,37 +104,60 @@ class ApiGuardMiddleware:
             if code is None:
                 code = self._check_content_length(headers.get("content-length"))
             if code is not None:
-                await _send_error(send_raw, code)
+                await _send_error(send_tracked, code)
                 return
 
-            received = 0
+            # B3: тело читается целиком ДО вызова приложения и бизнес-операции — в том числе для
+            # маршрутов без схемы тела (start/cancel). Превышение лимита — 413 без вызова приложения.
+            body = await self._read_body(receive)
+            if body is None:
+                await _send_error(send_tracked, ErrorCode.PAYLOAD_TOO_LARGE)
+                return
 
-            async def limited_receive() -> Message:
-                nonlocal received
-                message = await receive()
-                if message["type"] == "http.request":
-                    received += len(message.get("body", b""))
-                    if received > self._max_body:
-                        state["too_large"] = True
-                        raise _BodyTooLargeError
-                return message
+            replayed = False
 
-            await self.app(scope, limited_receive, send_tracked)
-        except _BodyTooLargeError:
-            if not state["started"]:
-                await _send_error(send_raw, ErrorCode.PAYLOAD_TOO_LARGE)
+            async def replay_receive() -> Message:
+                nonlocal replayed
+                if not replayed:
+                    replayed = True
+                    return {"type": "http.request", "body": body, "more_body": False}
+                return await receive()  # далее — только http.disconnect
+
+            state["label"] = UNMATCHED_LABEL
+            await self.app(scope, replay_receive, send_tracked)
+            route = scope.get("route")
+            route_path = getattr(route, "path", None)
+            if isinstance(route_path, str):
+                state["label"] = route_path
         except Exception as exc:
-            log.error("unhandled error in %s %s: %s", method, path, type(exc).__name__)
+            log.error("unhandled error in %s %s: %s", method, state["label"], type(exc).__name__)
             if not state["started"]:
-                await _send_error(send_raw, ErrorCode.INTERNAL_ERROR)
+                await _send_error(send_tracked, ErrorCode.INTERNAL_ERROR)
         finally:
             access_log.info(
                 "%s %s %s %.1fms",
-                method,
-                path,
+                method if method in KNOWN_METHODS else "OTHER",
+                state["label"],
                 state["status"] or "-",
                 (time.monotonic() - started) * 1000,
             )
+
+    async def _read_body(self, receive: Receive) -> bytes | None:
+        """Прочитать тело полностью; None, если оно больше лимита (дальше не читается)."""
+        chunks: list[bytes] = []
+        size = 0
+        while True:
+            message = await receive()
+            if message["type"] != "http.request":  # http.disconnect
+                break
+            chunk = message.get("body", b"")
+            size += len(chunk)
+            if size > self._max_body:
+                return None
+            chunks.append(chunk)
+            if not message.get("more_body", False):
+                break
+        return b"".join(chunks)
 
     def _check_content_length(self, value: str | None) -> ErrorCode | None:
         if value is None:

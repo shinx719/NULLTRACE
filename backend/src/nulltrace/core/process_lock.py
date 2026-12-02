@@ -19,6 +19,8 @@ import os
 import sys
 from pathlib import Path
 
+from nulltrace.db.location import resolve_sqlite_database
+
 if sys.platform == "win32":
     import msvcrt
 else:
@@ -31,12 +33,13 @@ class ControllerLockError(RuntimeError):
     """Блокировку держит другой процесс (или её не удалось получить)."""
 
 
-def lock_path_for_database(database_url: str) -> Path | None:
-    """Путь к файлу блокировки рядом с файлом SQLite; для БД в памяти — None."""
-    prefix = "sqlite:///"
-    if not database_url.startswith(prefix) or ":memory:" in database_url:
-        return None
-    return Path(database_url[len(prefix) :] + LOCK_SUFFIX)
+def lock_path_for_database(database_url: str) -> Path:
+    """Путь к файлу блокировки рядом с каноническим путём файла SQLite.
+
+    Неподдерживаемый URL → `UnsupportedDatabaseUrlError` (блокировка не обходится).
+    """
+    database = resolve_sqlite_database(database_url)
+    return database.with_name(database.name + LOCK_SUFFIX)
 
 
 class ControllerLock:

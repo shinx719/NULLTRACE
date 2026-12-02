@@ -172,8 +172,15 @@ def test_active_lock_of_other_process_is_respected(tmp_path: Path) -> None:
         proc.wait(10)
         if proc.stdout is not None:
             proc.stdout.close()
+    # ОС может снять блокировку убитого процесса с небольшой задержкой (Windows).
     lock = ControllerLock(lock_path)
-    lock.acquire()
+    for _ in range(50):
+        try:
+            lock.acquire()
+            break
+        except ControllerLockError:
+            threading.Event().wait(0.1)
+    assert lock.held
     lock.release()
 
 
@@ -181,7 +188,9 @@ def test_lock_path_is_next_to_database(db_url: str) -> None:
     path = lock_path_for_database(db_url)
     assert path is not None
     assert path.name.endswith(".db.controller.lock")
-    assert lock_path_for_database("sqlite:///:memory:") is None
+    # B1: неподдерживаемые URL отклоняются, а не обходят блокировку.
+    with pytest.raises(ValueError):
+        lock_path_for_database("sqlite:///:memory:")
 
 
 # --- A2: ошибки при резервировании и запуске -----------------------------------------------------

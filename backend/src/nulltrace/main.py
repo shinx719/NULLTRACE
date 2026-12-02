@@ -34,8 +34,10 @@ from nulltrace.audits.executor import AuditExecutor, UnavailableExecutor
 from nulltrace.audits.runner import AuditRunner
 from nulltrace.audits.service import AuditService
 from nulltrace.config import Settings, load_settings
+from nulltrace.core.logging_setup import configure_logging
 from nulltrace.core.process_lock import ControllerLock, lock_path_for_database
 from nulltrace.db.engine import make_engine, make_session_factory
+from nulltrace.db.location import canonical_sqlite_url, resolve_sqlite_database
 
 log = logging.getLogger("nulltrace")
 
@@ -48,17 +50,17 @@ class HealthResponse(BaseModel):
 
 def create_app(settings: Settings | None = None, executor: AuditExecutor | None = None) -> FastAPI:
     settings = settings or load_settings()
-    engine = make_engine(settings.database_url)  # соединение открывается лениво
+    # B1: один канонический путь к файлу БД для движка и для блокировки. Неподдерживаемый URL
+    # (память, URI-режим, параметры) отклоняется здесь, при старте.
+    database_path = resolve_sqlite_database(settings.database_url)
+    engine = make_engine(canonical_sqlite_url(database_path))  # соединение открывается лениво
     factory = make_session_factory(engine)
     runner = AuditRunner(executor or UnavailableExecutor(), factory, settings.audit_timeout_s)
     service = AuditService(factory, runner)
-    lock_path = lock_path_for_database(settings.database_url)
-    controller_lock = ControllerLock(lock_path) if lock_path is not None else None
+    controller_lock = ControllerLock(lock_path_for_database(settings.database_url))
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
-        if controller_lock is None:
-            raise RuntimeError("управляющий процесс требует файловую БД SQLite")
         controller_lock.acquire()  # ControllerLockError → запуск прерывается
         try:
             report = service.recover_after_restart()
@@ -104,6 +106,8 @@ def create_app(settings: Settings | None = None, executor: AuditExecutor | None 
 def app_factory() -> FastAPI:
     """Фабрика для uvicorn (`--factory`).
 
-    Настройки читаются при запуске процесса, а не при импорте модуля.
+    Настройки читаются при запуске процесса, а не при импорте модуля. Здесь же подключается
+    вывод журналов `nulltrace.*` в stderr (B2).
     """
+    configure_logging()
     return create_app()
