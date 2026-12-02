@@ -59,6 +59,10 @@ Frontend доступен по адресу http://127.0.0.1:8080.
 Сервис `migrate` при каждом запуске применяет миграции Alembic к БД в volume `data` и завершается;
 backend стартует только после его успешного завершения. `docker compose down --volumes` **удаляет** БД.
 
+Проверка хранения и hardening запускается в **отдельном** тестовом проекте и не затрагивает рабочую БД:
+`bash .github/scripts/compose-persistence-check.sh` (проект `nulltrace-test`, override `compose.test.yaml`,
+порты `127.0.0.1:18000/18080`, собственный volume; по завершении всё удаляется).
+
 ## Проверки (то же самое выполняет CI)
 
 ```bash

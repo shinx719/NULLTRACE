@@ -28,7 +28,7 @@ def upgrade() -> None:
         sa.Column("enabled", sa.Boolean(), server_default=sa.text("1"), nullable=False),
         sa.Column("created_at", sa.DateTime(), nullable=False),
         sa.CheckConstraint(
-            "length(lab_profile_id) BETWEEN 1 AND 64 AND lab_profile_id NOT GLOB '*[^a-z0-9_-]*'",
+            "length(lab_profile_id) BETWEEN 1 AND 64 AND substr(lab_profile_id, 1, 1) GLOB '[a-z0-9]' AND lab_profile_id NOT GLOB '*[^a-z0-9_-]*'",
             name=op.f("ck_target_lab_profile_id_format"),
         ),
         sa.CheckConstraint("length(name) BETWEEN 1 AND 200", name=op.f("ck_target_name_length")),

@@ -1,38 +1,96 @@
 #!/usr/bin/env bash
-# Проверка T-012 на запущенном стеке Compose:
+# Проверка T-012 в ОТДЕЛЬНОМ тестовом проекте Compose (ревью PR #4).
+#
+# Что проверяется:
 #   1) миграции применены одноразовым сервисом migrate (exit 0, БД на head);
-#   2) backend работает не от root, корневая ФС только для чтения, запись возможна только в /data;
-#   3) данные в SQLite сохраняются после `docker compose down` (без --volumes) и повторного `up`.
-# Запуск из корня репозитория при уже поднятом стеке (`docker compose up --build --detach --wait`).
-# Скрипт оставляет стек запущенным; остановку выполняет вызывающая сторона.
+#   2) hardening по `docker inspect` для migrate, backend и frontend: ReadonlyRootfs, непривилегированный
+#      пользователь, Privileged=false, CapDrop=ALL, no-new-privileges, нет Docker socket среди mounts,
+#      порты только на 127.0.0.1; в backend и migrate единственный mount — тестовый volume в /data;
+#   3) корневая ФС backend недоступна для записи, /data доступен;
+#   4) данные сохраняются после `down` (без --volumes) и повторного `up`.
+#
+# Изоляция: отдельное имя проекта (по умолчанию nulltrace-test) → отдельный volume <project>_data
+# и отдельная сеть. Порты переопределены в compose.test.yaml. Рабочий проект `nulltrace` и его volume
+# не затрагиваются. По завершении (успешном или нет) тестовый проект удаляется вместе с volume.
+#
+# Запуск из корня репозитория: bash .github/scripts/compose-persistence-check.sh
 set -euo pipefail
+
+PROJECT="${NULLTRACE_TEST_PROJECT:-nulltrace-test}"
+[ "${PROJECT}" != "nulltrace" ] || { echo "FAIL: нельзя использовать рабочий проект 'nulltrace'" >&2; exit 1; }
+[[ "${PROJECT}" == *test* ]] || { echo "FAIL: имя тестового проекта должно содержать 'test'" >&2; exit 1; }
+
+dc() { docker compose -p "${PROJECT}" -f compose.yaml -f compose.test.yaml "$@"; }
 
 fail() { echo "FAIL: $*" >&2; exit 1; }
 ok()   { echo "OK:   $*"; }
 
-migrate_exit="$(docker compose ps --all --format '{{.ExitCode}}' migrate)"
+cleanup() {
+  local rc=$?
+  if [ "${rc}" -ne 0 ]; then dc logs --no-color >&2 || true; fi
+  dc down --volumes --remove-orphans >/dev/null 2>&1 || true
+  if docker volume inspect "${PROJECT}_data" >/dev/null 2>&1; then
+    echo "WARN: тестовый volume ${PROJECT}_data не удалён" >&2
+  fi
+}
+trap cleanup EXIT
+
+# Начинаем с чистого состояния тестового проекта.
+dc down --volumes --remove-orphans >/dev/null 2>&1 || true
+
+dc up --build --detach --wait --wait-timeout 180 >/dev/null 2>&1 || fail "up тестового проекта не удался"
+ok "тестовый проект ${PROJECT} запущен (порты 127.0.0.1:18000/18080, volume ${PROJECT}_data)"
+
+# --- 1. миграции ------------------------------------------------------------------------------------
+migrate_exit="$(dc ps --all --format '{{.ExitCode}}' migrate)"
 [ "${migrate_exit}" = "0" ] || fail "сервис migrate завершился с кодом '${migrate_exit}'"
-ok "migrate завершился с кодом 0"
-
-check_out="$(docker compose run --rm --no-deps migrate nulltrace-migrate --check)"
+check_out="$(dc run --rm --no-deps migrate nulltrace-migrate --check 2>/dev/null)"
 [[ "${check_out}" == *"current=0001 head=0001"* ]] || fail "БД не на head: ${check_out}"
-ok "БД на последней ревизии (${check_out})"
+ok "migrate exit 0, БД на последней ревизии (${check_out})"
 
-uid="$(docker compose exec -T backend id -u)"
-[ "${uid}" = "10001" ] || fail "backend работает от uid=${uid}"
-ok "backend работает от uid=10001 (не root)"
+# --- 2. hardening через docker inspect --------------------------------------------------------------
+inspect_service() {
+  local service="$1" expect_data_mount="$2"
+  local cid fmt out
+  cid="$(dc ps --all --quiet "${service}")"
+  [ -n "${cid}" ] || fail "контейнер ${service} не найден"
+  fmt='{{.Config.User}}|{{.HostConfig.ReadonlyRootfs}}|{{.HostConfig.Privileged}}|{{.HostConfig.CapDrop}}|{{.HostConfig.SecurityOpt}}|{{range .Mounts}}{{.Type}}:{{.Source}}:{{.Destination}};{{end}}|{{range $p, $b := .HostConfig.PortBindings}}{{range $b}}{{.HostIp}},{{end}}{{end}}'
+  out="$(docker inspect --format "${fmt}" "${cid}")"
+  IFS='|' read -r user ro priv capdrop secopt mounts hostips <<<"${out}"
 
-if docker compose exec -T backend sh -c 'touch /nulltrace-write-test' 2>/dev/null; then
+  [ -n "${user}" ] && [ "${user}" != "0" ] && [ "${user}" != "root" ] \
+    || fail "${service}: пользователь '${user}' (ожидается непривилегированный)"
+  [ "${ro}" = "true" ] || fail "${service}: ReadonlyRootfs=${ro}"
+  [ "${priv}" = "false" ] || fail "${service}: Privileged=${priv}"
+  [ "${capdrop}" = "[ALL]" ] || fail "${service}: CapDrop=${capdrop}"
+  [[ "${secopt}" == *"no-new-privileges:true"* ]] || fail "${service}: SecurityOpt=${secopt}"
+  [[ "${mounts}" != *docker.sock* ]] || fail "${service}: смонтирован Docker socket"
+  if [ "${expect_data_mount}" = "yes" ]; then
+    [[ "${mounts}" == "volume:"*"/${PROJECT}_data/_data:/data;" ]] \
+      || fail "${service}: mounts='${mounts}' (ожидается только volume ${PROJECT}_data → /data)"
+  else
+    [ -z "${mounts}" ] || fail "${service}: неожиданные mounts '${mounts}'"
+  fi
+  local ip
+  for ip in ${hostips//,/ }; do
+    [ "${ip}" = "127.0.0.1" ] || fail "${service}: порт опубликован на '${ip}'"
+  done
+  ok "${service}: user=${user}, ReadonlyRootfs, Privileged=false, CapDrop=[ALL], no-new-privileges, без docker.sock, порты: ${hostips:-нет}"
+}
+inspect_service migrate yes
+inspect_service backend yes
+inspect_service frontend no
+
+# --- 3. запись в ФС ---------------------------------------------------------------------------------
+if dc exec -T backend sh -c 'touch /nulltrace-write-test' 2>/dev/null; then
   fail "корневая ФС backend доступна для записи"
 fi
-ok "корневая ФС backend только для чтения"
+dc exec -T backend sh -c 'touch /data/.write-test && rm /data/.write-test' || fail "/data недоступен для записи"
+ok "корневая ФС backend только для чтения, /data доступен для записи"
 
-docker compose exec -T backend sh -c 'touch /data/.write-test && rm /data/.write-test' \
-  || fail "/data недоступен для записи"
-ok "/data доступен для записи"
-
-marker="persistence-$(date +%s)-$RANDOM"
-docker compose exec -T backend python - "${marker}" <<'PY'
+# --- 4. сохранность данных после перезапуска --------------------------------------------------------
+marker="persistence-$(date +%s)-${RANDOM}"
+dc exec -T backend python - "${marker}" <<'PY'
 import sys
 from nulltrace.db import Target, engine_from_settings, make_session_factory, session_scope
 
@@ -43,11 +101,12 @@ engine.dispose()
 PY
 ok "записана цель ${marker}"
 
-docker compose down --remove-orphans >/dev/null 2>&1
-docker compose up --detach --wait --wait-timeout 120 >/dev/null 2>&1 || fail "повторный up не удался"
-ok "стек перезапущен (down без --volumes, затем up)"
+dc down --remove-orphans >/dev/null 2>&1
+docker volume inspect "${PROJECT}_data" >/dev/null 2>&1 || fail "volume ${PROJECT}_data пропал после down"
+dc up --detach --wait --wait-timeout 120 >/dev/null 2>&1 || fail "повторный up не удался"
+ok "тестовый стек перезапущен (down без --volumes, затем up)"
 
-found="$(docker compose exec -T backend python - "${marker}" <<'PY'
+found="$(dc exec -T backend python - "${marker}" <<'PY'
 import sys
 from nulltrace.db import Target, engine_from_settings, make_session_factory, session_scope
 
@@ -60,4 +119,4 @@ PY
 [ "${found}" = "1" ] || fail "после перезапуска цель не найдена (count=${found})"
 ok "данные сохранились после перезапуска контейнеров"
 
-echo "Проверка хранения и hardening: ПРОЙДЕНА"
+echo "Проверка хранения и hardening (проект ${PROJECT}): ПРОЙДЕНА"

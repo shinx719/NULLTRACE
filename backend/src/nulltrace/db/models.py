@@ -121,7 +121,10 @@ class Target(Base):
         UniqueConstraint("name"),
         CheckConstraint("length(name) BETWEEN 1 AND 200", name="name_length"),
         CheckConstraint(
-            "length(lab_profile_id) BETWEEN 1 AND 64 AND lab_profile_id NOT GLOB '*[^a-z0-9_-]*'",
+            # Тот же формат, что LAB_PROFILE_ID_RE: первый символ [a-z0-9], далее [a-z0-9_-], до 64.
+            "length(lab_profile_id) BETWEEN 1 AND 64"
+            " AND substr(lab_profile_id, 1, 1) GLOB '[a-z0-9]'"
+            " AND lab_profile_id NOT GLOB '*[^a-z0-9_-]*'",
             name="lab_profile_id_format",
         ),
     )

@@ -108,7 +108,8 @@ jobs:
           [[ "${proxied}" == *'"status":"ok"'* ]]
           page="$(curl -fsS http://127.0.0.1:8080/)"
           [[ "${page}" == *'<div id="root"></div>'* ]]
-      - name: Persistence, migrations and hardening (T-012)
+      # Отдельный тестовый проект Compose (nulltrace-test) с собственным volume и портами; удаляется по завершении.
+      - name: Persistence, migrations and hardening (T-012, isolated test project)
         run: bash .github/scripts/compose-persistence-check.sh
       - name: Logs on failure
         if: failure()
