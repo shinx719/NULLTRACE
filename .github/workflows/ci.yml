@@ -155,8 +155,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # D3: закрытый отказ проверок секрета (secret_scan.py, safe-logs.sh) — отрицательные тесты.
+      - name: Secret checks fail closed (self-test)
+        run: bash lab/scripts/secret-checks-selftest.sh
       # Временные учебные учётные данные только для этого прогона (D-012); удаляются в конце.
       - run: bash lab/scripts/generate-lab-secrets.sh
+      - run: python3 -I lab/scripts/secret_scan.py validate lab/.secrets/lab_credentials.json
       - run: docker compose -f compose.yaml -f compose.lab.yaml config --quiet
       - run: docker compose -f compose.yaml -f compose.lab.yaml up --build --detach --wait --wait-timeout 240
       - name: Lab isolation, hardening, transport, scenarios, stop, connection loss, secrets

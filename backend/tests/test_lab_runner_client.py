@@ -57,6 +57,8 @@ class FakeRunner:
         self.stop_ack = True  # остановка подтверждается при следующем status
         self.busy = False
         self.corrupt: str | None = None  # имя поля ответа, которое будет испорчено
+        self.corrupt_value: Any = "garbage-MARKER-c3"  # чем испортить (любой тип JSON)
+        self.raise_unexpected: BaseException | None = None  # непредвиденное исключение адаптера
 
     def restart(self) -> None:
         with self.lock:
@@ -72,6 +74,8 @@ class FakeRunner:
         with self.lock:
             if self.down:
                 raise RunnerTransportError("ConnectionRefusedError")
+            if self.raise_unexpected is not None:
+                raise self.raise_unexpected
             if request["op"] == "submit" and self.drop_next_submit:
                 self.drop_next_submit = False
                 self.down = True
@@ -83,7 +87,7 @@ class FakeRunner:
                 self.lose_submit_response = False
                 raise RunnerTransportError("TimeoutError")  # обработано, но ответ потерян
             if self.corrupt is not None and self.corrupt in reply:
-                reply = {**reply, self.corrupt: "garbage-MARKER-c3"}
+                reply = {**reply, self.corrupt: self.corrupt_value}
             return reply
 
     def _reply(self, aid: str, state: str, **extra: Any) -> dict[str, Any]:
@@ -639,3 +643,154 @@ def test_invalid_replies_are_uncertainty_not_confirmation(
     assert box["result"].outcome is ExecutionOutcome.STOPPED
     for record in caplog.records:
         assert "MARKER-c3" not in record.getMessage()  # сырые ответы не журналируются
+
+
+# --- D1: тип значения проверяется до принадлежности множеству ------------------------------------
+
+WRONG_TYPES: list[Any] = [["RUNNING"], {"RUNNING": 1}, None, 1, 1.5, True, {"a": [1, {"b": None}]}]
+
+
+@pytest.mark.parametrize("value", WRONG_TYPES)
+@pytest.mark.parametrize("op", ["status", "stop", "submit", "result"])
+def test_wrong_type_state_is_protocol_error(op: str, value: Any) -> None:
+    reply = _status(state=value)
+    if op == "submit":
+        reply["duplicate"] = False
+    with pytest.raises(RunnerProtocolError):  # не TypeError/KeyError
+        validate_reply(op, reply, AID)
+
+
+@pytest.mark.parametrize("value", WRONG_TYPES)
+@pytest.mark.parametrize("op", ["ping", "status", "submit", "result"])
+def test_wrong_type_error_is_protocol_error(op: str, value: Any) -> None:
+    with pytest.raises(RunnerProtocolError):
+        validate_reply(op, {"v": 1, "ok": False, "error": value}, AID)
+
+
+@pytest.mark.parametrize("value", WRONG_TYPES)
+def test_wrong_type_error_code_is_protocol_error(value: Any) -> None:
+    with pytest.raises(RunnerProtocolError):
+        validate_reply("result", _result(outcome="FAILED", error_code=value), AID)
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        _result(outcome=["COMPLETED"]),
+        _result(outcome={"COMPLETED": 1}),
+        _result(outcome=None),
+        _result(steps_total=[8]),
+        _result(steps_passed={"n": 8}),
+        _result(engine_version=["x"]),
+        _status(state="COMPLETED", result=["COMPLETED"]),
+        _status(state="COMPLETED", result=None),
+        _status(instance=[INST]),
+        _status(audit_id={"id": str(AID)}),
+        _status(v=[1]),
+        _status(ok=None),
+    ],
+)
+def test_wrong_type_fields_are_protocol_errors(reply: dict[str, Any]) -> None:
+    with pytest.raises(RunnerProtocolError):
+        validate_reply("result", reply, AID)
+
+
+def _ping(**over: Any) -> dict[str, Any]:
+    base: dict[str, Any] = {
+        "v": 1,
+        "ok": True,
+        "instance": INST,
+        "engine_version": ENGINE,
+        "available": True,
+        "active_audit_id": None,
+    }
+    base.update(over)
+    return base
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        _ping(available="yes"),
+        _ping(available=None),
+        _ping(engine_version=[ENGINE]),
+        _ping(active_audit_id=[str(AID)]),
+        _ping(active_audit_id={"id": str(AID)}),
+    ],
+)
+def test_wrong_type_ping_is_protocol_error(reply: dict[str, Any]) -> None:
+    with pytest.raises(RunnerProtocolError):
+        validate_reply("ping", reply, None)
+
+
+class _RawTransport:
+    def __init__(self, reply: Any) -> None:
+        self.reply = reply
+
+    def call(self, request: dict[str, Any]) -> Any:
+        return self.reply
+
+
+@pytest.mark.parametrize("raw", [[], ["ok"], None, "x", 1, {"v": 1, "ok": True, "instance": []}])
+def test_client_wraps_any_validation_failure(raw: Any) -> None:
+    client = RunnerClient(_RawTransport(raw))
+    with pytest.raises(RunnerProtocolError):
+        client.status(AID)
+    with pytest.raises(RunnerProtocolError):
+        client.ping()
+
+
+def _start_two(client: TestClient, runner: FakeRunner) -> tuple[str, str]:
+    target_id = new_target(client)["id"]
+    audit_id = new_audit(client, target_id)["id"]
+    other_id = new_audit(client, target_id)["id"]
+    assert client.post(f"/v1/audits/{audit_id}/start").status_code == 202
+    wait_accepted(runner)
+    return audit_id, other_id
+
+
+def _assert_slot_held(client: TestClient, audit_id: str, other_id: str) -> None:
+    client.post(f"/v1/audits/{audit_id}/cancel")
+    assert not _runner_of(client).wait_idle(0.3)  # не подтверждение остановки
+    assert client.get(f"/v1/audits/{audit_id}").json()["status"] == "RUNNING"
+    assert client.post(f"/v1/audits/{other_id}/start").status_code in (409, 503)
+    assert client.get(f"/v1/audits/{other_id}").json()["status"] == "QUEUED"
+
+
+@pytest.mark.parametrize("value", [["STOPPED"], {"STOPPED": 1}, None, 1])
+def test_api_wrong_type_state_during_active_job_keeps_slot(
+    lab_client: tuple[TestClient, FakeRunner], value: Any
+) -> None:
+    client, runner = lab_client
+    audit_id, other_id = _start_two(client, runner)
+    runner.corrupt_value = value
+    runner.corrupt = "state"
+    _assert_slot_held(client, audit_id, other_id)
+    runner.corrupt = None
+    assert _runner_of(client).wait_idle(5)
+    assert client.get(f"/v1/audits/{audit_id}").json()["status"] == "CANCELLED"
+
+
+@pytest.mark.parametrize("exc", [KeyError("state"), TypeError("x"), RuntimeError("x")])
+def test_api_unexpected_adapter_exception_keeps_slot(
+    lab_client: tuple[TestClient, FakeRunner], exc: BaseException
+) -> None:
+    client, runner = lab_client
+    audit_id, other_id = _start_two(client, runner)
+    runner.raise_unexpected = exc
+    _assert_slot_held(client, audit_id, other_id)
+    runner.raise_unexpected = None
+    assert _runner_of(client).wait_idle(5)
+    assert client.get(f"/v1/audits/{audit_id}").json()["status"] == "CANCELLED"
+
+
+def test_unexpected_adapter_exception_is_not_stop_confirmation() -> None:
+    runner = FakeRunner()
+    executor = make_executor(runner, grace=0.2)
+    runner.raise_unexpected = KeyError("state")
+    assert executor.confirm_not_running(uuid.uuid4()) is False
+    assert executor.available() is False
+    runner.raise_unexpected = None
+    runner.corrupt_value = ["STOPPED"]
+    runner.corrupt = "state"
+    assert executor.confirm_not_running(uuid.uuid4()) is False

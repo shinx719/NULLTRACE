@@ -10,7 +10,6 @@
 
 from __future__ import annotations
 
-import contextlib
 import json
 import logging
 import os
@@ -22,6 +21,7 @@ from types import FrameType
 
 from lab_runner.engine import LabEngine
 from lab_runner.instance_lock import RunnerInstanceLock, RunnerLockError
+from lab_runner.lifecycle import finish_shutdown
 from lab_runner.scenarios import make_http
 from lab_runner.server import LabSocketServer
 
@@ -84,14 +84,9 @@ def main() -> int:
     try:
         server.serve_forever(poll_interval=0.5)
     finally:
-        engine.begin_shutdown()
-        engine.wait_idle(STOP_GRACE_S)
-        server.server_close()
-        with contextlib.suppress(OSError):
-            socket_path.unlink()
-        lock.release()  # после безопасного завершения; при аварии снимает ОС
-        log.info("lab-runner stopped")
-    return 0
+        # D2: блокировка снимается только при подтверждённой остановке; иначе — ОС при выходе.
+        stopped = finish_shutdown(engine, server, socket_path, lock, STOP_GRACE_S)
+    return 0 if stopped else 2
 
 
 if __name__ == "__main__":

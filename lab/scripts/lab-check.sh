@@ -175,50 +175,37 @@ PY
 [ "${active}" = "None" ] || fail "после восстановления активный прогон: ${active}"
 ok "после восстановления активных прогонов нет"
 
-# --- 7. Секреты не попадают в журналы и хранилища (C4) -------------------------------------------
-# Значения читаются из локального файла и не печатаются; при нарушении выводится только описание.
+# --- 7. Секреты не попадают в журналы и хранилища (C4, D3) ---------------------------------------
+# Значения читаются из локального файла и не печатаются. Закрытый отказ: отсутствующий или
+# некорректный секрет, нечитаемый файл или непроверяемый объект — провал проверки. В отчёт попадают
+# только количества, без имён файлов (имя файла может содержать чувствительное значение).
 SECRET_FILE="lab/.secrets/lab_credentials.json"
-secret_check='
-import json, os, sys
-data = json.load(open(sys.argv[1], encoding="utf-8"))
-needles = {"логин": data["username"].encode(), "пароль": data["password"].encode()}
-target = sys.argv[2]
-paths = []
-if os.path.isdir(target):
-    for root, _dirs, files in os.walk(target):
-        paths.extend(os.path.join(root, f) for f in files)
-else:
-    paths.append(target)
-hits = []
-for path in paths:
-    try:
-        blob = open(path, "rb").read()
-    except OSError:
-        continue
-    for name, value in needles.items():
-        if value in blob:
-            hits.append(f"{name} в {os.path.relpath(path, target) if os.path.isdir(target) else os.path.basename(path)}")
-print("; ".join(hits) if hits else "CLEAN")
-'
-check_secret() {  # check_secret <описание> <файл|каталог>
-  local verdict
-  verdict="$(python3 -c "${secret_check}" "${SECRET_FILE}" "$2")"
-  [ "${verdict}" = "CLEAN" ] || fail "секрет лаборатории найден: $1 (${verdict})"
+SCAN="$(dirname "$0")/secret_scan.py"
+python3 -I "${SCAN}" validate "${SECRET_FILE}" >/dev/null || fail "секрет лаборатории недоступен или некорректен"
+check_secret() {  # check_secret <описание> <файл|каталог> [минимум файлов]
+  local verdict rc=0
+  verdict="$(python3 -I "${SCAN}" scan "${SECRET_FILE}" "$2" --min-files "${3:-1}")" || rc=$?
+  case "${rc}" in
+    0) ;;
+    1) fail "секрет лаборатории найден: $1 (${verdict})" ;;
+    *) fail "проверка невозможна: $1 (закрытый отказ)" ;;
+  esac
+  printf '%s' "${verdict#CLEAN: проверено файлов: }"
 }
 
 dc logs --no-color >"${WORKDIR}/compose.log" 2>&1
-check_secret "журналы всех контейнеров" "${WORKDIR}/compose.log"
+check_secret "журналы всех контейнеров" "${WORKDIR}/compose.log" >/dev/null
 
 mkdir -p "${WORKDIR}/data"
 docker cp "${BE}:/data/." "${WORKDIR}/data/" >/dev/null
-files="$(cd "${WORKDIR}/data" && ls -A | paste -sd, -)"
-check_secret "каталог данных backend (SQLite и связанные файлы: ${files})" "${WORKDIR}/data"
+ndata="$(check_secret "каталог данных backend" "${WORKDIR}/data" 1)"
 
 mkdir -p "${WORKDIR}/sock"
-sockdir="$(docker exec "${LR}" ls -A /run/nulltrace-lab | sort | paste -sd' ' -)"
-[ "${sockdir}" = "runner.lock runner.sock" ] || fail "в volume сокета лишние файлы: ${sockdir}"
+nsock="$(docker exec "${LR}" sh -c 'ls -A /run/nulltrace-lab | wc -l' | tr -d ' ')"
+docker exec "${LR}" test -f /run/nulltrace-lab/runner.lock -a -S /run/nulltrace-lab/runner.sock \
+  && [ "${nsock}" = "2" ] || fail "volume сокета: ожидались только runner.lock и runner.sock (объектов: ${nsock})"
 docker cp "${LR}:/run/nulltrace-lab/runner.lock" "${WORKDIR}/sock/runner.lock" >/dev/null
-check_secret "volume сокета" "${WORKDIR}/sock"
-ok "логин и пароль лаборатории не найдены в журналах всех контейнеров, в каталоге данных backend (${files}) и в volume сокета (runner.lock, runner.sock)"
+check_secret "volume сокета" "${WORKDIR}/sock" 1 >/dev/null
+ok "логин и пароль лаборатории не найдены: журналы всех контейнеров, каталог данных backend (файлов: ${ndata}), volume сокета (runner.lock; runner.sock — сокет без содержимого)"
 
 echo "Проверка лаборатории: ПРОЙДЕНА"

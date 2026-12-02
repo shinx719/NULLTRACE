@@ -136,7 +136,7 @@ class UnixSocketTransport:
             raise RunnerTransportError(type(exc).__name__) from None
         try:
             reply = json.loads(bytes(data))
-        except ValueError:
+        except (ValueError, RecursionError):
             raise RunnerProtocolError("malformed response") from None
         if not isinstance(reply, dict):
             raise RunnerProtocolError("malformed response")
@@ -159,6 +159,11 @@ def _short_str(value: Any, limit: int = 64) -> bool:
     return isinstance(value, str) and len(value) <= limit
 
 
+def _str_in(value: Any, allowed: frozenset[str]) -> bool:
+    """Сначала тип, затем принадлежность (D1): список или словарь не вызывают TypeError."""
+    return isinstance(value, str) and value in allowed
+
+
 def _bad(reason: str) -> RunnerProtocolError:
     return RunnerProtocolError(reason)  # фиксированные описания, без содержимого ответа
 
@@ -174,7 +179,7 @@ def validate_reply(op: str, reply: dict[str, Any], audit_id: uuid.UUID | None) -
     if not isinstance(ok, bool):
         raise _bad("ok flag")
     if not ok:
-        if set(reply) != {"v", "ok", "error"} or reply["error"] not in RUNNER_ERRORS:
+        if set(reply) != {"v", "ok", "error"} or not _str_in(reply["error"], RUNNER_ERRORS):
             raise _bad("error reply")
         raise RunnerRejectedError(str(reply["error"]))
     if not _is_uuid(reply.get("instance")):
@@ -191,6 +196,8 @@ def validate_reply(op: str, reply: dict[str, Any], audit_id: uuid.UUID | None) -
     expected = {"v", "ok", "instance", "audit_id", "state"}
     if op == "submit":
         expected = expected | {"duplicate"}
+    if not isinstance(reply.get("state"), str):
+        raise _bad("state type")
     if op == "result" and reply.get("state") != "UNKNOWN":
         expected = expected | {"result"}
     if set(reply) != expected:
@@ -198,7 +205,7 @@ def validate_reply(op: str, reply: dict[str, Any], audit_id: uuid.UUID | None) -
     if reply["audit_id"] != str(audit_id):
         raise _bad("audit_id")
     state = reply["state"]
-    if state not in STATES:
+    if not _str_in(state, STATES):
         raise _bad("state")
     if op == "submit":
         if not isinstance(reply["duplicate"], bool) or state == "UNKNOWN":
@@ -206,7 +213,7 @@ def validate_reply(op: str, reply: dict[str, Any], audit_id: uuid.UUID | None) -
         if not reply["duplicate"] and state != "RUNNING":
             raise _bad("submit state")
     if op == "result" and state != "UNKNOWN":
-        if state not in TERMINAL:
+        if not _str_in(state, TERMINAL):
             raise _bad("result state")
         _validate_result(reply["result"], state)
     return reply
@@ -223,11 +230,11 @@ def _validate_result(result: Any, state: str) -> None:
     }
     if not isinstance(result, dict) or set(result) != keys:
         raise _bad("result fields")
-    if result["outcome"] != state:
+    if not isinstance(result["outcome"], str) or result["outcome"] != state:
         raise _bad("result outcome")
     code = result["error_code"]
     if state == "FAILED":
-        if code not in RUN_ERROR_CODES:
+        if not _str_in(code, RUN_ERROR_CODES):
             raise _bad("result error_code")
     elif code is not None:
         raise _bad("result error_code")
@@ -243,7 +250,14 @@ class RunnerClient:
         self._transport = transport
 
     def _call(self, op: str, request: dict[str, Any], audit_id: uuid.UUID | None) -> dict[str, Any]:
-        return validate_reply(op, self._transport.call(request), audit_id)
+        reply = self._transport.call(request)
+        try:
+            return validate_reply(op, reply, audit_id)
+        except (RunnerRejectedError, RunnerProtocolError):
+            raise
+        except Exception:
+            # Защита в глубину (D1): любой непредвиденный сбой проверки — неопределённость.
+            raise RunnerProtocolError("invalid reply") from None
 
     def ping(self) -> dict[str, Any]:
         return self._call("ping", {"op": "ping"}, None)
@@ -324,8 +338,8 @@ class LabRunnerExecutor:
 
     def available(self) -> bool:
         try:
-            return bool(self._client.ping()["available"])
-        except (RunnerTransportError, RunnerRejectedError):
+            return self._client.ping()["available"] is True
+        except Exception:
             return False
 
     def execute(self, job: ExecutionJob, stop: threading.Event) -> ExecutionResult:
@@ -386,6 +400,10 @@ class LabRunnerExecutor:
                     log.warning("audit %s: runner rejected job: %s", aid, exc.code)
                     return _start_failed()  # явный отказ в приёме: задание не запускалось
                 log.warning("audit %s: runner rejected request: %s", aid, exc.code)
+            except Exception as exc:
+                # D1: неожиданное исключение адаптера не подтверждает остановку и не освобождает
+                # слот — состояние считается неопределённым, ожидание продолжается.
+                log.warning("audit %s: unexpected adapter error: %s", aid, type(exc).__name__)
             self._sleep(self._poll)
 
     def confirm_not_running(self, audit_id: uuid.UUID) -> bool:
@@ -407,5 +425,7 @@ class LabRunnerExecutor:
                 if reply["instance"] != instance:
                     return True  # исполнитель перезапущен: прежний процесс завершён
             return True
-        except (RunnerTransportError, RunnerRejectedError):
+        except Exception:
+            # D1: отказ, потеря связи, некорректный ответ или непредвиденный сбой адаптера —
+            # не подтверждение остановки.
             return False
