@@ -119,3 +119,69 @@ $ py -c "..."; python --version                                # после
 
 Что ждёт владельца: шаги 1–2 из `infra/wsl/README.md`. Нужны права администратора и перезагрузка,
 а при создании пользователя Ubuntu — пароль, который знает только владелец.
+
+## 7. T-004: результат установки WSL2 + Ubuntu + Docker (2026-12-02)
+
+Шаги 1–2 (WSL и Ubuntu) выполнил владелец. Docker и проверки выполнил Claude через
+`wsl -d Ubuntu-24.04 -u root`. Пароль пользователя Linux не запрашивался и нигде не сохранён.
+
+### Установленные версии (фактические)
+
+| Компонент | Версия | Источник |
+|---|---|---|
+| WSL (пакет Microsoft Store) | 3.0.5.0 | `wsl --version`, `Get-AppxPackage` |
+| Ядро WSL2 | 6.18.58.1-microsoft-standard-WSL2 | `uname -r` |
+| WSLg | 1.0.79 | `wsl --version` |
+| Ubuntu | 24.04.5 LTS (noble) | `lsb_release -a` |
+| Docker Engine (client/server) | 29.10.1 (API 1.57) | `docker version` |
+| Docker Compose plugin | v5.8.1 | `docker compose version` |
+| Docker Buildx plugin | v0.39.1 | `docker buildx version` |
+| containerd | v2.4.2 | `containerd --version` |
+| runc | 1.5.3 | `runc --version` |
+| docker-init | 0.19.0 | `docker version` |
+
+Пакеты взяты из `https://download.docker.com/linux/ubuntu` (stable). Отпечаток ключа подтверждён:
+`9DC858229FC7DD38854AE2D88D81803C0EBFCD88`. Docker Desktop не установлен
+(`C:\Program Files\Docker\Docker` отсутствует, `docker` в Windows PATH отсутствует).
+
+### Размещение на D:
+
+| Что | Факт | Как проверено |
+|---|---|---|
+| Дистрибутив | `D:\WSL\Ubuntu-24.04\ext4.vhdx` (2.14 ГБ после установки) | реестр Lxss `BasePath = D:\WSL\Ubuntu-24.04`, `Get-ChildItem` |
+| Swap | `D:\WSL\swap.vhdx`; в Ubuntu — `/dev/sdc`, 4 ГБ | `.wslconfig`, `swapon --show`, `Get-ChildItem` |
+| Docker data-root | `/var/lib/docker` на `/dev/sdd` (корневая ext4 дистрибутива) | `docker info`, `findmnt` (`verify.sh`) |
+| containerd root | `/var/lib/containerd` на `/dev/sdd` | `containerd config dump`, `findmnt` |
+
+`/dev/sdd` — корневой ext4-диск единственного дистрибутива, BasePath которого лежит на D:. Поэтому данные
+Docker и containerd физически хранятся в `D:\WSL\Ubuntu-24.04\ext4.vhdx`. Соответствие `/dev/sdd` и vhdx
+выведено из этих фактов: изнутри WSL путь к vhdx напрямую не виден.
+
+### Лимиты, systemd и сеть
+
+- `nproc = 6`, `MemTotal = 7944 МиБ` (8 ГБ за вычетом резерва ядра), `Swap = 4096 МиБ`.
+- `/etc/wsl.conf`: `[boot] systemd=true`; `systemctl is-system-running` → `running`; `docker.service`
+  и `containerd.service` активны.
+- Docker API работает только через `/var/run/docker.sock` (`root:docker`, `srw-rw----`). В `daemon.json` нет `hosts`,
+  в ExecStart нет `tcp://`, `DOCKER_HOST` не задан. `ss -ltn` показывает только DNS-резолверы
+  (`127.0.0.53`, `127.0.0.54`, `10.255.255.254:53`), портов dockerd и containerd нет.
+- Защита Windows не менялась: Defender RealTimeProtection = True, брандмауэр включён во всех профилях.
+
+### Свободное место до и после
+
+| Диск | До (§6) | После | Разница |
+|---|---|---|---|
+| C: | 17.10 ГБ (18 365 693 952 Б) | 15.28 ГБ (16 405 569 536 Б) | −1.82 ГБ |
+| D: | 64.37 ГБ (69 118 390 272 Б) | 62.20 ГБ (66 786 242 560 Б) | −2.17 ГБ |
+
+На D: разница совпадает с ростом `ext4.vhdx` и `swap.vhdx`. На C: место заняли пакет WSL и платформа виртуальной машины,
+а также всё, что изменилось в системе между замерами (перезагрузка, обновления, кэши). Отдельно вклад WSL на C: не измерялся.
+
+### Прочее
+
+- `UV_CACHE_DIR` в новой сессии PowerShell равен `D:\uv\cache`. Проверено тремя способами: переменная процесса,
+  реестр пользователя и `uv cache dir`.
+- Системный Python не изменился: `py --version` и `python --version` → 3.15.2; `py -0p` показывает тот же набор интерпретаторов.
+- Пользователь Linux добавлен в группу `docker`: `docker run hello-world` от его имени работает.
+- Особенность Git Bash: при вызове `wsl.exe ... /path` нужен `MSYS_NO_PATHCONV=1`, иначе пути вида `/etc/...`
+  подменяются на пути Git for Windows. В PowerShell этой проблемы нет.

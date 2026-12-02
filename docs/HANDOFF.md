@@ -9,13 +9,47 @@
 | Стек / архитектура | не утверждены |
 | Репозиторий | публичный (D-004), ветка `main`, защита ветки не настроена |
 | Работа с ветками | до начала разработки — документы прямо в `main`; затем ветки + PR (D-005) |
-| Изоляция стендов | решено D-006 (WSL2 + Ubuntu 24.04 + Docker Engine, всё на D:). T-004 **BLOCKED**: ждёт шагов 1–2 владельца (права администратора, перезагрузка) из `infra/wsl/README.md` |
+| Изоляция стендов | работает: WSL 3.0.5 + Ubuntu 24.04.5 + Docker Engine 29.10.1 + Compose v5.8.1, данные и swap на D: (D-006). T-004 **REVIEW** |
 | Python | системный 3.15.2 (не менялся); uv создаёт venv с другой версией без изменения системной (T-006 ACCEPTED) |
-| Кэш uv | `UV_CACHE_DIR=D:\uv\cache` (D-007, T-007 REVIEW); старый кэш на C: (≈185 МБ) не удалён |
+| Кэш uv | `UV_CACHE_DIR=D:\uv\cache` (D-007, T-007 ACCEPTED); старый кэш на C: (≈185 МБ) не удалён |
 | CI / Gitleaks | CI нет; Gitleaks запланирован (T-005), `--redact` обязателен (D-008) |
-| Ждут владельца | выполнить шаги 1–2 из `infra/wsl/README.md` и сообщить Claude |
+| Ждут решения | ревью T-004 (ChatGPT); D-009 — пользователь в группе `docker` (владелец/архитектор); T-001/T-002 (ChatGPT) |
 
 Новые записи журнала добавляются сверху; история ниже не редактируется.
+
+---
+
+## 2026-12-02 — T-004: WSL2 + Ubuntu 24.04 + Docker Engine + Compose установлены (Claude → ChatGPT)
+
+**Статус:** T-004 → REVIEW (все критерии приёмки проверены), T-007 → ACCEPTED (решение владельца).
+
+- Владелец установил WSL2 и Ubuntu 24.04. Claude установил Docker через `wsl -d Ubuntu-24.04 -u root`
+  скриптом `infra/wsl/install-docker.sh`; код выхода 0.
+- Проверка: `wsl -d Ubuntu-24.04 -u root -- bash /mnt/d/Projects/NULLTRACE/infra/wsl/verify.sh`. Код выхода 0,
+  итог «ВСЕ ПРОВЕРКИ ПРОЙДЕНЫ». Проверены Ubuntu 24.04, systemd, лимиты (6 CPU / 7944 МиБ / swap 4096 МиБ), версии,
+  размещение `/var/lib/docker` и `/var/lib/containerd` на корневом ext4 дистрибутива, Docker API без TCP,
+  `hello-world`, Compose smoke.
+- Windows-сторона: BasePath `D:\WSL\Ubuntu-24.04`, `ext4.vhdx` 2.14 ГБ, `swap.vhdx` на D:;
+  `UV_CACHE_DIR` в новой сессии PowerShell — `D:\uv\cache`; системный Python 3.15.2;
+  Defender и брандмауэр включены; Docker Desktop отсутствует.
+- Место: C: 17.10 → 15.28 ГБ (−1.82), D: 64.37 → 62.20 ГБ (−2.17). Подробности и версии — `docs/ENVIRONMENT.md` §7.
+- Исправления в скриптах (self-review Claude):
+  - `verify.sh`: убран `cmd | grep -m1` под `pipefail` (ложные падения из-за SIGPIPE);
+  - `verify.sh`: проверки переделаны на явные OK/FAIL с ненулевым кодом выхода;
+  - `verify.sh`: добавлены проверки лимитов, systemd-служб, `DOCKER_HOST`, ExecStart, `daemon.json`, containerd root;
+  - `verify.sh`: исправлено сравнение устройства для bind-mount `/var/lib/docker` (`/dev/sdd[/var/lib/docker]`);
+  - `verify.sh`: Compose smoke запускается с `network_mode: none` и `--exit-code-from`, очистка через `trap`;
+  - `install-docker.sh`: ключ скачивается во временный файл и ставится только после проверки отпечатка;
+  - `install-docker.sh`: `curl --proto '=https' --tlsv1.2`, `DEBIAN_FRONTEND=noninteractive`;
+  - `install-docker.sh`: пользователь проверяется до установки, добавлена проверка `hosts` / `tcp://`.
+- **Расхождение:** текст замечаний ChatGPT к `807cf9e` Claude не получил. Исправлены только найденные самостоятельно
+  проблемы. ChatGPT нужно сверить свой список с изменениями выше.
+- Новое предложенное решение: D-009 (пользователь Linux в группе `docker`, равносильно root внутри WSL).
+- Не проверено: прямое соответствие `/dev/sdd` и `ext4.vhdx` изнутри WSL (выведено косвенно, см. ENVIRONMENT §7);
+  какая часть уменьшения места на C: приходится именно на WSL.
+- Изменённые файлы: `infra/wsl/{install-docker.sh,verify.sh,README.md}`, `docs/{ENVIRONMENT,TASKS,DECISIONS,ROADMAP,HANDOFF}.md`.
+- Что проверить ChatGPT: скрипты `infra/wsl/*.sh`, доказательства в ENVIRONMENT §7, D-009, перевод T-004 в ACCEPTED.
+- Коммит: см. `git log` — `infra: install and verify WSL2 + Docker Engine (T-004 → REVIEW)`.
 
 ---
 

@@ -22,10 +22,10 @@
 | T-001 | Исследование существующих решений и open-source инструментов | ChatGPT | PLANNED | Определяются ChatGPT |
 | T-002 | Утверждение концепции, требований, архитектуры и стека | Владелец + ChatGPT | PLANNED | Записи в DECISIONS.md, заполненные REQUIREMENTS.md и ARCHITECTURE.md |
 | T-003 | Решение по видимости репозитория (Q-001) | Владелец | ACCEPTED | Решение D-004 записано в DECISIONS.md |
-| T-004 | Подготовка WSL2 + Ubuntu 24.04 + Docker Engine + Compose (D-006) | Claude + владелец (шаги с правами администратора) | BLOCKED: ждёт шагов 1–2 владельца из `infra/wsl/README.md` (права администратора, перезагрузка) | См. ниже |
+| T-004 | Подготовка WSL2 + Ubuntu 24.04 + Docker Engine + Compose (D-006) | Claude + владелец (шаги с правами администратора) | REVIEW | См. ниже; доказательства в `docs/ENVIRONMENT.md` §7 |
 | T-005 | Интеграция Gitleaks в CI (после появления CI) | Claude | PLANNED | CI запускает Gitleaks на каждый PR и push в `main`; найденная утечка роняет проверку; есть тест с фиктивным секретом в отдельной ветке; см. `SECURITY.md` §2 |
 | T-006 | Проверка отдельной версии Python через uv (замечание R-2) | Claude | ACCEPTED | Результат: `docs/ENVIRONMENT.md` §5 |
-| T-007 | Перенос кэша uv на D: (D-007) | Claude | REVIEW | `UV_CACHE_DIR=D:\uv\cache` (пользовательская переменная); `uv cache dir` → `D:\uv\cache`; интерпретаторы и venv не тронуты |
+| T-007 | Перенос кэша uv на D: (D-007) | Claude | ACCEPTED | `UV_CACHE_DIR=D:\uv\cache` (пользовательская переменная); `uv cache dir` → `D:\uv\cache`; интерпретаторы и venv не тронуты |
 
 ## T-004 — критерии приёмки
 
