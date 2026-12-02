@@ -3,6 +3,9 @@ from fastapi.testclient import TestClient
 from nulltrace import __version__
 from nulltrace.main import create_app
 
+# Доверенный хост для изменяющих запросов (T-013: защита Origin/Host). GET от Host не зависит.
+TRUSTED_BASE_URL = "http://127.0.0.1"
+
 
 def test_health_returns_ok() -> None:
     client = TestClient(create_app())
@@ -19,24 +22,48 @@ def test_health_returns_ok() -> None:
 
 
 def test_health_rejects_post() -> None:
-    client = TestClient(create_app())
+    client = TestClient(create_app(), base_url=TRUSTED_BASE_URL)
 
     response = client.post("/health")
 
     assert response.status_code == 405
+    assert response.json()["error"]["code"] == "METHOD_NOT_ALLOWED"
+
+
+# Полный реестр маршрутов: (метод, путь). Служебные маршруты FastAPI (/openapi.json, /docs,
+# /docs/oauth2-redirect, /redoc) создаются автоматически. Новый маршрут добавляется осознанно:
+# вместе с этим списком обновляются README и docs/API.md.
+EXPECTED_API_ROUTES = {
+    ("GET", "/health"),
+    ("GET", "/v1/targets"),
+    ("POST", "/v1/targets"),
+    ("GET", "/v1/targets/{target_id}"),
+    ("PATCH", "/v1/targets/{target_id}"),
+    ("GET", "/v1/audits"),
+    ("POST", "/v1/audits"),
+    ("GET", "/v1/audits/{audit_id}"),
+    ("POST", "/v1/audits/{audit_id}/start"),
+    ("POST", "/v1/audits/{audit_id}/cancel"),
+}
+EXPECTED_SERVICE_PATHS = {"/openapi.json", "/docs", "/docs/oauth2-redirect", "/redoc"}
 
 
 def test_route_inventory_is_explicit() -> None:
-    """Фиксирует полный список маршрутов, включая служебные маршруты FastAPI.
+    app = create_app()
+    schema_paths = app.openapi()["paths"]
+    api_routes = {(method.upper(), path) for path, ops in schema_paths.items() for method in ops}
+    service_paths = {getattr(r, "path", None) for r in app.routes} - {None, "/health"}
 
-    Новый маршрут должен появляться осознанно: этот тест придётся обновить вместе с README.
-    """
-    paths = {getattr(route, "path", None) for route in create_app().routes}
-
-    assert paths == {"/health", "/openapi.json", "/docs", "/docs/oauth2-redirect", "/redoc"}
+    assert api_routes == EXPECTED_API_ROUTES
+    assert service_paths == EXPECTED_SERVICE_PATHS
+    # DELETE в T-013 не реализуется.
+    assert not any(method == "DELETE" for method, _ in api_routes)
 
 
 def test_unknown_route_returns_404() -> None:
     client = TestClient(create_app())
 
-    assert client.get("/scan").status_code == 404
+    response = client.get("/scan")
+
+    assert response.status_code == 404
+    assert response.json() == {"error": {"code": "NOT_FOUND", "message": "Объект не найден."}}

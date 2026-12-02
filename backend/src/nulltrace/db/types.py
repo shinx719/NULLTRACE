@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from typing import Any
 
-from sqlalchemy import DateTime
+from sqlalchemy import DateTime, case, literal
 from sqlalchemy.engine import Dialect
 from sqlalchemy.types import TypeDecorator
 
@@ -35,3 +36,14 @@ class UTCDateTime(TypeDecorator[datetime]):
         if value is None:
             return None
         return value.replace(tzinfo=UTC)
+
+
+def finish_time_expr(started_at: Any, now: datetime) -> Any:
+    """`finished_at` для финализирующего UPDATE: не раньше `started_at`.
+
+    Защищает CHECK `finished_at >= started_at` от расхождения часов (например, после перезапуска
+    с переведёнными часами): тогда `finished_at = started_at`.
+    Для QUEUED (`started_at IS NULL`) — `now`.
+    """
+    now_param = literal(now, UTCDateTime())
+    return case((started_at > now_param, started_at), else_=now_param)
