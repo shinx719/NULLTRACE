@@ -34,6 +34,10 @@ jobs:
           echo "${GITLEAKS_SHA256}  ${RUNNER_TEMP}/${archive}" | sha256sum --check --strict
           tar -xzf "${RUNNER_TEMP}/${archive}" -C "${RUNNER_TEMP}" gitleaks
           "${RUNNER_TEMP}/gitleaks" version
+      # T-005: отрицательный self-test во временном репозитории вне checkout. Проверяет exit code 1 и
+      # маскирование случайного фиктивного секрета. Значение и сырой вывод не печатаются.
+      - name: Gitleaks negative self-test (fake secret must be detected and redacted)
+        run: bash .github/scripts/gitleaks-selftest.sh "${RUNNER_TEMP}/gitleaks" .gitleaks.toml
       # D-008: --redact обязателен; сырой отчёт не сохраняется и не выгружается как артефакт.
       - name: Scan full git history
         run: |

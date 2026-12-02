@@ -12,7 +12,7 @@
 
 | Каталог | Что внутри |
 |---|---|
-| `backend/` | Python 3.12, FastAPI; единственный endpoint — `GET /health`; зависимости зафиксированы в `uv.lock` |
+| `backend/` | Python 3.12, FastAPI; собственный endpoint один — `GET /health`, плюс служебные маршруты, которые FastAPI создаёт автоматически: `/openapi.json`, `/docs`, `/docs/oauth2-redirect`, `/redoc` (см. [`backend/README.md`](backend/README.md)); зависимости зафиксированы в `uv.lock` |
 | `frontend/` | React + TypeScript + Vite + Tailwind CSS; зависимости зафиксированы в `package-lock.json` |
 | `compose.yaml` | backend и frontend (nginx), порты только на `127.0.0.1` |
 | `.github/workflows/ci.yml` | Gitleaks, ruff/mypy/pytest, eslint/prettier/tsc/build, сборка Compose и smoke-тест |
@@ -70,4 +70,8 @@ npm run lint && npm run format:check && npm run typecheck && npm run build
 - Docker socket в контейнеры не передаётся, privileged не используется.
 - Сброшены все capabilities, включены `no-new-privileges` и `read_only`, процессы работают не от root.
 - В CI Gitleaks проверяет всю историю с `--redact`. Версия бинарника закреплена, SHA256 проверяется (D-008).
+  Перед сканированием выполняется отрицательный self-test: во временном репозитории со случайным фиктивным секретом
+  проверяется, что Gitleaks его находит и маскирует.
+- Bridge-сеть Compose подходит для каркаса, но для будущих учебных стендов её недостаточно (см. `docs/SECURITY.md` §2a).
+- Базовые Docker-образы пока закреплены по тегу, до v0.1.0 будут закреплены по digest (T-010).
 - Секреты в репозиторий не коммитятся, локальные значения хранятся в `.env` (файл в `.gitignore`).

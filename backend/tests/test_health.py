@@ -26,6 +26,16 @@ def test_health_rejects_post() -> None:
     assert response.status_code == 405
 
 
+def test_route_inventory_is_explicit() -> None:
+    """Фиксирует полный список маршрутов, включая служебные маршруты FastAPI.
+
+    Новый маршрут должен появляться осознанно: этот тест придётся обновить вместе с README.
+    """
+    paths = {getattr(route, "path", None) for route in create_app().routes}
+
+    assert paths == {"/health", "/openapi.json", "/docs", "/docs/oauth2-redirect", "/redoc"}
+
+
 def test_unknown_route_returns_404() -> None:
     client = TestClient(create_app())
 

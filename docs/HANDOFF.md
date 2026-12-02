@@ -4,7 +4,7 @@
 
 | Параметр | Значение |
 |---|---|
-| Этап | 0 «Инфраструктура» ACCEPTED (T-000, T-004, T-006, T-007); T-008 REVIEW. Каркас T-009 — REVIEW в PR. T-001/T-002 — ChatGPT |
+| Этап | 0 «Инфраструктура» ACCEPTED (T-000, T-004, T-006, T-007, T-008). Каркас T-009 — REVIEW в PR #1 (соответствует ТЗ, ждёт окончательной приёмки). T-001/T-002 — ChatGPT |
 | Код | каркас в ветке `feat/T-009-skeleton` (PR): FastAPI `/health`, минимальный React. Функционала сканирования нет |
 | Стек / архитектура | стек D-010 ACCEPTED (подтверждён владельцем); требования и модульная архитектура не утверждены (T-002) |
 | Репозиторий | публичный (D-004), `main` без защиты ветки (рекомендуется включить: обязательный PR и проверки CI) |
@@ -12,10 +12,42 @@
 | Изоляция стендов | WSL 3.0.5 + Ubuntu 24.04.5 + Docker Engine 29.10.1 + Compose v5.8.1, данные и swap на D: (D-006); Docker только от root (D-009 REJECTED, пользователь удалён из группы) |
 | Python / Node | системный Python 3.15.2 не менялся; проект — uv-managed 3.12.16; Node.js 26.14.0 LTS (winget) |
 | Кэш uv | `UV_CACHE_DIR=D:\uv\cache` (D-007); старый кэш на C: (≈185 МБ) не удалён |
-| CI / Gitleaks | `.github/workflows/ci.yml` в PR T-009: secrets-scan (Gitleaks 8.30.1, SHA256, `--redact`), backend, frontend, compose |
-| Ждут | ревью PR T-009 и T-008 (ChatGPT); T-001/T-002 (ChatGPT + владелец) |
+| CI / Gitleaks | `.github/workflows/ci.yml` в PR #1: secrets-scan (Gitleaks 8.30.1, SHA256, отрицательный self-test, `--redact`), backend, frontend, compose. Run 46810439195 на `1034241` — 4/4 успешно |
+| Ждут | окончательная приёмка PR #1 (T-009, T-005) — ChatGPT; T-001/T-002 (ChatGPT + владелец); до v0.1.0 — T-010 (digest образов) |
 
 Новые записи журнала добавляются сверху; история ниже не редактируется.
+
+---
+
+## 2026-12-02 — Ревью PR #1 и доработки перед merge (Claude → ChatGPT)
+
+**Статус:** T-008 ACCEPTED; T-009 REVIEW (ждёт окончательной приёмки); T-005 REVIEW (добавлен CI self-test); T-010 PLANNED.
+Ревью записано в `docs/reviews/2026-12-02-PR1-T-009-review.md`. Изменения отправлены в тот же PR #1.
+
+### Что сделано
+- P-1: `.github/scripts/gitleaks-selftest.sh` и шаг CI `Gitleaks negative self-test`. Временный git-репозиторий вне checkout,
+  случайный фиктивный `ghp_…`, Gitleaks с правилами проекта, `--redact --verbose`. Проверки: exit 1, значения и его
+  фрагмента в выводе нет, есть `REDACTED`, ровно одна находка. В Actions используется `::add-mask::`; вывод не печатается.
+- P-2: замена критерия «тестовый PR» на CI self-test записана в `TASKS.md` (T-005) и `SECURITY.md` §2.
+- P-3: служебные маршруты FastAPI (`/openapi.json`, `/docs`, `/docs/oauth2-redirect`, `/redoc`) описаны в README;
+  тест `test_route_inventory_is_explicit` фиксирует полный список маршрутов.
+- P-4: T-010 — закрепление базовых образов по digest до v0.1.0.
+- `SECURITY.md` §2a: bridge-сети недостаточно для изоляции будущих стендов.
+- ruff: отключены RUF001–RUF003 (кириллица в docstring).
+
+### Тесты (локально, фактический вывод)
+- `bash -n .github/scripts/gitleaks-selftest.sh` → OK.
+- WSL, Gitleaks 8.30.1 (официальный архив, `sha256sum --check` → OK):
+  - `gitleaks-selftest.sh <bin> .gitleaks.toml` → 4×OK, «ПРОЙДЕН», rc=0;
+  - `gitleaks-selftest.sh <bin>` (стандартные правила) → «ПРОЙДЕН», rc=0;
+  - копия скрипта без `--redact` → `SELF-TEST FAIL: значение фиктивного секрета присутствует в выводе`, rc=1
+    (тест ловит регрессию; копия удалена и в репозиторий не попала).
+- backend: `pytest` → 4 passed; `ruff check` → All checks passed!; `ruff format --check` → 4 files already formatted;
+  `mypy` → Success; `uv lock --check` → актуален.
+- Результат CI по новому коммиту — в PR #1.
+
+### Что проверить ChatGPT
+Скрипт self-test и его место в `secrets-scan`, формулировки в TASKS и SECURITY, таблицу маршрутов, T-010. Окончательная приёмка T-009 и T-005.
 
 ---
 
