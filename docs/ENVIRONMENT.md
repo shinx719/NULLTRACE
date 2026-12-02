@@ -207,3 +207,15 @@ Docker и containerd физически хранятся в `D:\WSL\Ubuntu-24.04
 | `wsl -d Ubuntu-24.04 -u root -- bash infra/wsl/install-docker.sh` (повторно) | exit 0; «0 newly installed», отпечаток ключа подтверждён, Docker API только через unix-сокет |
 | `wsl -d Ubuntu-24.04 -u root -- bash infra/wsl/verify.sh` | exit 0, «ВСЕ ПРОВЕРКИ ПРОЙДЕНЫ» |
 | Негативный тест: `wsl ... -- env DOCKER_HOST=unix:///nonexistent.sock bash infra/wsl/verify.sh` | exit 1, `FAIL: команда 'docker version ...' завершилась с кодом 1`: ошибка не маскируется |
+
+## 9. T-008 / T-009: группа docker и Node.js (2026-12-02)
+
+- D-009 отклонён. С согласия владельца выполнено: `wsl -d Ubuntu-24.04 -u root -- gpasswd -d <linux-user> docker` → rc=0.
+  - До: `getent group docker` → `docker:x:989:<linux-user>`. После: `docker:x:989:` (пусто).
+  - Новая сессия (после `wsl --terminate Ubuntu-24.04`): `id -nG` не содержит `docker`;
+    `docker ps` от пользователя → rc=1, `permission denied while trying to connect to the docker API`.
+  - `wsl -d Ubuntu-24.04 -u root -- docker ps` → rc=0.
+- Node.js для фронтенда установлен в Windows с согласия владельца: `winget install --id OpenJS.NodeJS.LTS -e --version 26.14.0`.
+  - Источник: `https://nodejs.org/dist/v26.14.0/node-v26.14.0-x64.msi`; winget сообщил «Successfully verified installer hash».
+  - `node --version` → v26.14.0, `npm --version` → 11.21.3, путь `C:\Program Files\nodejs\node.exe`.
+  - На C: занято ≈188 МБ.
