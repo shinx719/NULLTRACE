@@ -2,51 +2,81 @@
 # Проверка T-012 в ОТДЕЛЬНОМ тестовом проекте Compose (ревью PR #4).
 #
 # Что проверяется:
-#   1) миграции применены одноразовым сервисом migrate (exit 0, БД на head);
+#   1) миграции применены одноразовым сервисом migrate (exit 0, ревизия БД = head; номер ревизии не зашит);
 #   2) hardening по `docker inspect` для migrate, backend и frontend: ReadonlyRootfs, непривилегированный
 #      пользователь, Privileged=false, CapDrop=ALL, no-new-privileges, нет Docker socket среди mounts,
 #      порты только на 127.0.0.1; в backend и migrate единственный mount — тестовый volume в /data;
 #   3) корневая ФС backend недоступна для записи, /data доступен;
-#   4) данные сохраняются после `down` (без --volumes) и повторного `up`.
+#   4) данные сохраняются после `down` (без --volumes) и повторного `up`;
+#   5) после завершения тестовые ресурсы (контейнеры, volume, сеть) действительно удалены.
 #
-# Изоляция: отдельное имя проекта (по умолчанию nulltrace-test) → отдельный volume <project>_data
-# и отдельная сеть. Порты переопределены в compose.test.yaml. Рабочий проект `nulltrace` и его volume
-# не затрагиваются. По завершении (успешном или нет) тестовый проект удаляется вместе с volume.
+# Изоляция: уникальное имя проекта `nulltrace-test-<время>-<pid>-<случайное>` → собственные volume и сеть.
+# Порты переопределены в compose.test.yaml. Скрипт удаляет только ресурсы, созданные им самим:
+# если проект с таким именем уже существует, скрипт завершается без каких-либо удалений.
+# Рабочий проект `nulltrace` и другие проекты не затрагиваются.
 #
 # Запуск из корня репозитория: bash .github/scripts/compose-persistence-check.sh
 set -euo pipefail
 
-PROJECT="${NULLTRACE_TEST_PROJECT:-nulltrace-test}"
-[ "${PROJECT}" != "nulltrace" ] || { echo "FAIL: нельзя использовать рабочий проект 'nulltrace'" >&2; exit 1; }
-[[ "${PROJECT}" == *test* ]] || { echo "FAIL: имя тестового проекта должно содержать 'test'" >&2; exit 1; }
+PROJECT="${NULLTRACE_TEST_PROJECT:-nulltrace-test-$(date +%Y%m%d%H%M%S)-$$-${RANDOM}}"
+if [[ ! "${PROJECT}" =~ ^nulltrace-test-[a-z0-9-]+$ ]]; then
+  echo "FAIL: имя тестового проекта должно соответствовать ^nulltrace-test-[a-z0-9-]+\$: '${PROJECT}'" >&2
+  exit 1
+fi
 
 dc() { docker compose -p "${PROJECT}" -f compose.yaml -f compose.test.yaml "$@"; }
 
 fail() { echo "FAIL: $*" >&2; exit 1; }
 ok()   { echo "OK:   $*"; }
 
+project_resources() {
+  # Все ресурсы с меткой этого проекта Compose: контейнеры, volume, сети.
+  local label="com.docker.compose.project=${PROJECT}"
+  docker ps --all --quiet --filter "label=${label}"
+  docker volume ls --quiet --filter "label=${label}"
+  docker network ls --quiet --filter "label=${label}"
+}
+
+# Защита от удаления чужого: проект с таким именем не должен существовать до запуска.
+existing="$(project_resources)"
+[ -z "${existing}" ] || fail "проект ${PROJECT} уже существует — скрипт его не трогает"
+
+OWNED=0
 cleanup() {
   local rc=$?
+  [ "${OWNED}" -eq 1 ] || exit "${rc}"
   if [ "${rc}" -ne 0 ]; then dc logs --no-color >&2 || true; fi
   dc down --volumes --remove-orphans >/dev/null 2>&1 || true
-  if docker volume inspect "${PROJECT}_data" >/dev/null 2>&1; then
-    echo "WARN: тестовый volume ${PROJECT}_data не удалён" >&2
+  local left
+  left="$(project_resources)"
+  if [ -n "${left}" ]; then
+    echo "FAIL: очистка не удалась, остались ресурсы проекта ${PROJECT}:" >&2
+    printf '%s\n' "${left}" >&2
+    exit 1
   fi
+  echo "OK:   тестовые ресурсы проекта ${PROJECT} удалены (контейнеры, volume, сеть)"
+  exit "${rc}"
 }
 trap cleanup EXIT
 
-# Начинаем с чистого состояния тестового проекта.
-dc down --volumes --remove-orphans >/dev/null 2>&1 || true
-
+OWNED=1
 dc up --build --detach --wait --wait-timeout 180 >/dev/null 2>&1 || fail "up тестового проекта не удался"
 ok "тестовый проект ${PROJECT} запущен (порты 127.0.0.1:18000/18080, volume ${PROJECT}_data)"
 
 # --- 1. миграции ------------------------------------------------------------------------------------
 migrate_exit="$(dc ps --all --format '{{.ExitCode}}' migrate)"
 [ "${migrate_exit}" = "0" ] || fail "сервис migrate завершился с кодом '${migrate_exit}'"
-check_out="$(dc run --rm --no-deps migrate nulltrace-migrate --check 2>/dev/null)"
-[[ "${check_out}" == *"current=0001 head=0001"* ]] || fail "БД не на head: ${check_out}"
-ok "migrate exit 0, БД на последней ревизии (${check_out})"
+check_rc=0
+check_out="$(dc run --rm --no-deps migrate nulltrace-migrate --check 2>/dev/null)" || check_rc=$?
+[ "${check_rc}" -eq 0 ] || fail "nulltrace-migrate --check: код ${check_rc} (${check_out})"
+if [[ "${check_out}" =~ current=([^[:space:]]+)\ head=([^[:space:]]+) ]]; then
+  current="${BASH_REMATCH[1]}"
+  head="${BASH_REMATCH[2]}"
+else
+  fail "неожиданный вывод nulltrace-migrate --check: ${check_out}"
+fi
+[ "${head}" != "None" ] && [ "${current}" = "${head}" ] || fail "ревизия БД ${current} ≠ head ${head}"
+ok "migrate exit 0, ревизия БД = head (${current})"
 
 # --- 2. hardening через docker inspect --------------------------------------------------------------
 inspect_service() {
@@ -82,10 +112,11 @@ inspect_service backend yes
 inspect_service frontend no
 
 # --- 3. запись в ФС ---------------------------------------------------------------------------------
-if dc exec -T backend sh -c 'touch /nulltrace-write-test' 2>/dev/null; then
+if dc exec -T backend sh -c 'touch /nulltrace-write-test' </dev/null 2>/dev/null; then
   fail "корневая ФС backend доступна для записи"
 fi
-dc exec -T backend sh -c 'touch /data/.write-test && rm /data/.write-test' || fail "/data недоступен для записи"
+dc exec -T backend sh -c 'touch /data/.write-test && rm /data/.write-test' </dev/null \
+  || fail "/data недоступен для записи"
 ok "корневая ФС backend только для чтения, /data доступен для записи"
 
 # --- 4. сохранность данных после перезапуска --------------------------------------------------------

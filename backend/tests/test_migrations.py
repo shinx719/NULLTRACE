@@ -30,14 +30,17 @@ def test_clean_database_is_created_by_migration(db_url: str, tmp_path: Path) -> 
 
     assert db_file.exists()
     assert _tables(db_url) == EXPECTED_TABLES
-    assert current_revision(db_url) == head_revision(db_url) == "0001"
+    head = head_revision(db_url)
+    assert head is not None
+    assert current_revision(db_url) == head
 
 
 def test_repeated_upgrade_is_noop(db_url: str) -> None:
     upgrade(db_url)
+    first = current_revision(db_url)
     upgrade(db_url)
 
-    assert current_revision(db_url) == "0001"
+    assert current_revision(db_url) == first == head_revision(db_url)
     assert _tables(db_url) == EXPECTED_TABLES
 
 
@@ -69,10 +72,12 @@ def test_migrate_cli_uses_configured_url(
 ) -> None:
     monkeypatch.setenv(DATABASE_URL_ENV, db_url)
 
+    head = head_revision(db_url)
     assert main(["--check"]) == 1
+    assert f"current=None head={head}" in capsys.readouterr().out
     assert main([]) == 0
     assert main(["--check"]) == 0
-    assert "current=0001 head=0001" in capsys.readouterr().out
+    assert f"current={head} head={head}" in capsys.readouterr().out
 
 
 def test_tests_never_touch_working_storage(tmp_path: Path) -> None:

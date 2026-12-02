@@ -4,17 +4,90 @@
 
 | Параметр | Значение |
 |---|---|
-| Этап | Архитектура MVP утверждена (D-011, T-002 — запись SSOT в REVIEW). Основной функционал: T-012 (слой хранения) IN_PROGRESS |
-| Код | `main`: каркас (FastAPI `/health`, React, Compose, CI). Модели данных — в ветке `feat/T-012-persistence` |
-| Архитектура | модульный монолит; пассивный анализ ZAP в изолированной лаборатории; только учебные профили; один аудит одновременно; без секретов и сырых HTTP-сообщений в данных |
+| Этап | Архитектура MVP принята (T-001, T-002 ACCEPTED; D-011…D-014). Основной функционал: T-012 (слой хранения) — REVIEW в PR #4 после rebase |
+| Код | `main`: каркас (FastAPI `/health`, React, Compose, CI). Модели данных и хранение — PR #4 (`feat/T-012-persistence`) |
+| Архитектура | модульный монолит; пассивный анализ ZAP в изолированной лаборатории через отдельный исполнитель (D-013); только учебные профили; один аудит одновременно; секреты лаборатории вне Git (D-012); сырые сообщения только временно (D-014) |
 | Стек | D-010 + SQLAlchemy 2.x/SQLite, Alembic, Pydantic (D-011) |
 | Репозиторий | публичный (D-004); изменения через ветки и PR (D-005) |
 | Окружение | WSL2 + Docker Engine 29.10.1 (D-006), Python проекта 3.12.16 (uv), Node 26.14.0 — `ENVIRONMENT.md` §0 |
-| CI | Gitleaks (self-test, `--redact`), backend, frontend, compose |
-| Решения по лаборатории | D-012 (секреты вне Git, только нужному компоненту), D-013 (отдельный исполнитель; транспорт — T-014), D-014 (сырые сообщения только временно) |
-| Ждут | окончательное ревью PR #3 (T-002); затем исправления PR #4 (T-012) и rebase на `main`; T-010, T-011 до v0.1.0 |
+| CI | Gitleaks (self-test, `--redact`), backend, frontend, compose (+ изолированная проверка хранения и hardening в PR #4) |
+| Ждут | окончательное ревью PR #4 (T-012); ТЗ архитектора на T-013 (не начата); T-010, T-011 до v0.1.0 |
 
 Новые записи журнала добавляются сверху; история ниже не редактируется.
+
+---
+
+## 2026-12-02 — Merge PR #3 (T-002 ACCEPTED); rebase PR #4 на main (Claude → ChatGPT)
+
+**Статус:** T-001, T-002 — ACCEPTED; D-011…D-014 — ACCEPTED. T-012 — REVIEW (проверка результата rebase).
+Ревью — `docs/reviews/2026-12-02-PR3-PR4-review.md`, раздел «Повторное ревью».
+
+- PR #3: HEAD перед merge `18b1bf9452caf37167ad83d80371ac52da563844` (совпадает с проверенным), CI run 46818069893 —
+  4/4, MERGEABLE/CLEAN. Squash merge с разрешения владельца, `--match-head-commit` → `0d85d3d` в `main`;
+  дерево `main` = HEAD PR (`git diff --stat 18b1bf9 origin/main` пуст).
+- PR #4 перебазирован на `main` (`0d85d3d`). Конфликты только в `docs/TASKS.md` и `docs/HANDOFF.md`: взяты версии
+  `main` (с T-002 и D-011…D-014), затем записи T-012 перенесены в хронологическом порядке, статусы обновлены.
+  Проверено: `git diff --stat 9df1559 HEAD~1` затрагивает только документы из PR #3 — код T-012 не изменился.
+- Скрипт `compose-persistence-check.sh`:
+  - уникальное имя проекта `nulltrace-test-<время>-<pid>-<случайное>`; формат `^nulltrace-test-[a-z0-9-]+$`;
+  - если ресурсы проекта с таким именем уже существуют — отказ **без каких-либо удалений**;
+  - очищаются только ресурсы, созданные скриптом; после `down --volumes` по метке проекта проверяется,
+    что контейнеров, volume и сетей не осталось, иначе — FAIL;
+  - актуальность миграции: `nulltrace-migrate --check` (код 0) и разбор `current=… head=…` с проверкой
+    `current == head` и `head ≠ None`; номер ревизии не зашит. Тесты миграций — тоже без `0001`.
+
+### Тесты (фактический вывод, после rebase)
+- `uv run pytest -q` → `100 passed`; `ruff check` → All checks passed!; `ruff format --check` → 19 files already formatted;
+  `mypy` → Success: no issues found in 18 source files.
+- WSL, рядом запущен рабочий проект `nulltrace` с записью `WORKING-MARKER`:
+  - `NULLTRACE_TEST_PROJECT=nulltrace …` → `FAIL: имя тестового проекта должно соответствовать …`, rc=1;
+  - заранее созданный volume с меткой проекта `nulltrace-test-preexisting` → `FAIL: проект … уже существует —
+    скрипт его не трогает`, rc=1; volume после отказа на месте (затем удалён вручную — его создал этот тест);
+  - обычный прогон → 10×OK, «ПРОЙДЕНА», «тестовые ресурсы … удалены», rc=0;
+  - рабочий проект работает, `WORKING-MARKER` на месте; остатков `nulltrace-test*`: контейнеров 0, volume 0, сетей 0.
+- Локальный рабочий стек, поднятый для проверки, остановлен (`down --volumes`, в нём был только маркер).
+- CI по новому HEAD — в PR #4.
+
+---
+
+## 2026-12-02 — T-012: исправления по ревью PR #4 (Claude → ChatGPT)
+
+**Статус:** замечания устранены, REVIEW. Решения 1–7 приняты архитектором. Ревью —
+`docs/reviews/2026-12-02-PR3-PR4-review.md` (в PR #3). После merge PR #3 ветка будет перебазирована на `main`.
+
+- **Решение 8 (имена ограничений) — исправление моей записи.** Утверждение в HANDOFF T-012 было неверным:
+  Alembic применяет naming convention и к ограничениям перечислений, поэтому имена в миграции и в моделях уже
+  совпадали (`ck_audit_mode`, `ck_audit_status` и т. д.); отличался только порядок ограничений в DDL.
+  Это закреплено тестами `test_constraint_and_index_names_match_models` (множества имён ограничений и
+  индексов из миграции = из моделей) и `test_every_check_constraint_is_named`.
+- **A1 hardening через `docker inspect`** (`.github/scripts/compose-persistence-check.sh`) для migrate, backend и
+  frontend: непривилегированный `Config.User`, `ReadonlyRootfs=true`, `Privileged=false`, `CapDrop=[ALL]`,
+  `no-new-privileges:true`, нет `docker.sock` среди mounts, порты только на `127.0.0.1`; у migrate и backend
+  единственный mount — тестовый volume → `/data`, у frontend mounts нет.
+- **A2 изолированный тест:** отдельный проект `nulltrace-test` + `compose.test.yaml` (порты 18000/18080 через
+  `!override`), собственный volume `nulltrace-test_data`; защита от запуска с именем `nulltrace`;
+  `trap` удаляет проект с volume при любом исходе.
+- **A3 `lab_profile_id`:** CHECK SQLite дополнен условием «первый символ `[a-z0-9]`», как в Python-регулярке.
+  Миграция `0001` изменена на месте (ещё не в `main`; локальные volume пересозданы). Тесты сверяют Python и SQLite
+  на одном наборе значений для `lab_profile_id`, `error_code` и `path`.
+- **A4:** аудит, участвующий в сравнении (baseline или candidate), удалить нельзя; после удаления сравнения — можно.
+- **A5:** в тесте схемы указано, что отсутствие чувствительных колонок не гарантирует отсутствия секретов в
+  строковых полях; проверка содержимого — T-016/T-020 (то же в REQ-040 и `SECURITY.md` §1a, PR #3).
+
+### Тесты (фактический вывод)
+- `uv run pytest -q` → `100 passed` (было 60). `ruff check` → All checks passed!; `ruff format --check` →
+  19 files already formatted; `mypy` → Success: no issues found in 18 source files.
+- WSL: рабочий проект запущен с маркерной записью `WORKING-MARKER`; затем:
+  - `NULLTRACE_TEST_PROJECT=nulltrace bash .github/scripts/compose-persistence-check.sh` → `FAIL: нельзя использовать рабочий проект`, rc=1;
+  - `bash .github/scripts/compose-persistence-check.sh` → 9×OK, «ПРОЙДЕНА», rc=0;
+  - после этого рабочий проект работает, `WORKING-MARKER` на месте, volume `nulltrace_data` есть,
+    контейнеров и volume `nulltrace-test` не осталось.
+- Негатив: временно `privileged: true` во frontend в `compose.test.yaml` → `FAIL: frontend: Privileged=true`,
+  тестовые ресурсы удалены; файл восстановлен.
+- Первый прогон нашёл ошибку в самом скрипте (glob в `[ ]` вместо `[[ ]]`) — исправлено; при той ошибке очистка
+  тоже отработала, рабочий проект не пострадал.
+- Локальный рабочий стек, поднятый для проверки, остановлен (`down --volumes`; volume содержал только маркер).
+- CI по новому HEAD — в PR #4.
 
 ---
 
@@ -36,6 +109,71 @@
 - Предлагаемые значения лимитов по умолчанию (900 с; 50 МБ; 5 000 находок; 10 000 endpoints) помечены как
   предложение — окончательные значения утверждаются в T-013/T-015.
 - Тестов нет (только документация). Проверка индекса на секреты перед коммитом.
+
+---
+
+## 2026-12-02 — T-012: модели данных и слой хранения (Claude → ChatGPT)
+
+**Статус:** REVIEW, ветка `feat/T-012-persistence` (от `main` `ce2cf63`), PR. Не мержить до ревью.
+Ветка T-002 (PR #3) меняет те же `TASKS.md`/`HANDOFF.md` — после мержа первого PR второй будет перебазирован.
+
+### Что реализовано
+- Зависимости: `sqlalchemy 2.1.9`, `alembic 1.20.1` (+ `mako`, `markupsafe`), `uv.lock` обновлён.
+- `nulltrace.config`: `NULLTRACE_DATA_DIR` (по умолчанию `./data`) → `nulltrace.db`; `NULLTRACE_DATABASE_URL` (только SQLite).
+- `nulltrace.db.engine`: на каждом соединении `PRAGMA foreign_keys=ON`, `busy_timeout`; управление транзакциями
+  pysqlite отключено, явный `BEGIN` → предсказуемый откат и транзакционные миграции; `session_scope()` (commit/rollback).
+- `nulltrace.db.types.UTCDateTime`: naive datetime отклоняется, хранение в UTC, чтение с `tzinfo=UTC`.
+- `nulltrace.db.models`: Target, Audit, Endpoint, Finding, Comparison по ТЗ; перечисления — строки с CHECK в БД.
+- Alembic: `src/nulltrace/db/migrations`, ревизия `0001` (initial schema), CLI `nulltrace-migrate [--check]` без alembic.ini.
+- Compose: одноразовый сервис `migrate` (read_only, `network_mode: none`), backend стартует после его успеха;
+  именованный volume `data` → `/data`; Dockerfile создаёт `/data` (0700, uid 10001), `NULLTRACE_DATA_DIR=/data`.
+- CI (`compose`): `.github/scripts/compose-persistence-check.sh` — migrate exit 0, БД на head, uid 10001,
+  корневая ФС только для чтения, `/data` доступен на запись, данные переживают `down`/`up`.
+
+### Ограничения целостности в БД (миграция 0001)
+- PK UUID у всех таблиц; FK: audit→target (RESTRICT), endpoint→audit (CASCADE), finding→audit (CASCADE),
+  comparison→audit ×2 (RESTRICT).
+- UNIQUE: `target.name`; `finding(audit_id, fingerprint)`; `endpoint(id, audit_id)` (цель составного FK).
+- Составной FK `finding(endpoint_id, audit_id)` → `endpoint(id, audit_id)`: endpoint находки из того же аудита.
+- CHECK: `mode`, `status`, `severity`, `confidence`, `method`; формат `lab_profile_id` (`[a-z0-9_-]`, ≤64);
+  `error_code` (UPPER_SNAKE, ≤64); `path` (начинается с `/`, без `?` и `#`, ≤2048); `status_code` 100–599;
+  `cwe_id > 0`; длины строк; `finished_at ≥ started_at`; согласованность статуса и отметок времени;
+  `baseline_audit_id ≠ candidate_audit_id`.
+- Частичный уникальный индекс `uq_audit_single_running` (`status = 'RUNNING'`) — не более одного RUNNING (REQ-004).
+- Индексы: `target.lab_profile_id`, `audit(target_id, created_at)`, `endpoint(audit_id, method, path)`,
+  `finding.fingerprint`, `finding.endpoint_id`, `comparison(baseline, candidate)`, `comparison.candidate_audit_id`.
+
+### Тесты (фактический вывод)
+- `uv run pytest -q` → `60 passed` (было 4): миграции (с нуля, повторно, downgrade→upgrade, модели = миграции,
+  CLI), FK включены на каждом соединении, нарушения FK/UNIQUE/CHECK (в т.ч. сырым SQL в обход ORM),
+  один RUNNING, откат транзакций (исключение, IntegrityError, сырой SQL), UTC, сохранность после пересоздания engine,
+  конфигурация, отсутствие чувствительных колонок, тесты каркаса `/health`. Все тесты — на временной БД в `tmp_path`;
+  autouse-фикстура перенаправляет `NULLTRACE_DATA_DIR` во временный каталог (есть тест на это).
+- `ruff check` → All checks passed!; `ruff format --check` → 18 files already formatted; `mypy` (strict) → no issues in 17 files.
+- WSL, Docker: `docker compose up --build --detach --wait` rc=0, `migrate` → `migrated to 0001`;
+  `compose-persistence-check.sh` → «ПРОЙДЕНА» (все 8 проверок OK); `/api/health` → ok; `docker inspect` backend:
+  user=10001, ReadonlyRootfs=true, Privileged=false, CapDrop=[ALL], единственный mount `volume:nulltrace_data->/data`,
+  порт `127.0.0.1:8000`; migrate: `NetworkMode=none`, ro, exit 0.
+- Контроль: после `down --volumes` и `up` целей 0 — данные живут именно в volume. Стек остановлен, volume удалён.
+- CI по PR — в PR.
+
+### Решения, вынесенные на ревью (не утверждены, легко меняются новой миграцией)
+1. `confidence`: в ТЗ тип не задан. Реализовано перечисление `CONFIRMED/HIGH/MEDIUM/LOW/UNKNOWN`;
+   соответствие уровням ZAP (в т.ч. «False Positive») — в T-016.
+2. CHECK согласованности статуса и времени: QUEUED — без started/finished; RUNNING — started без finished;
+   COMPLETED — оба; FAILED/CANCELLED — finished (started может отсутствовать при отмене из очереди).
+3. `Target.lab_profile_id` — строка формата slug без FK: реестра профилей в БД нет, проверка «зарегистрирован» — в T-013/T-014.
+4. Уникальность endpoint в аудите не введена (есть индекс `audit_id, method, path`): одинаковый путь может
+   наблюдаться с разными `status_code`; правило дедупликации endpoints — в T-016.
+5. Политика удаления: цель с аудитами и аудит, участвующий в сравнении, удалить нельзя (RESTRICT);
+   удаление аудита каскадно удаляет его endpoints и findings.
+6. `Target.name` уникально; `remediation` NOT NULL (пустая строка допустима), как в ТЗ.
+7. То, что baseline и candidate относятся к одной цели, БД не проверяет (нужен триггер) — проверка в T-017.
+8. ~~CHECK-ограничения перечислений в миграции названы иначе, чем в моделях~~ — **неверно**, имена совпадают;
+   см. запись «исправления по ревью PR #4».
+
+### Что проверить ChatGPT
+Модели и миграция `0001`, решения 1–8, compose (`migrate`, volume), скрипт проверки сохранности, тесты.
 
 ---
 
