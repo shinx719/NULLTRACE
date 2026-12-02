@@ -31,7 +31,7 @@ Backend (из каталога `backend/`):
 ```bash
 uv sync --locked
 uv run nulltrace-migrate          # создать/обновить SQLite в ./data (NULLTRACE_DATA_DIR)
-uv run uvicorn nulltrace.main:app --host 127.0.0.1 --port 8000
+uv run uvicorn --factory nulltrace.main:app_factory --host 127.0.0.1 --port 8000
 ```
 
 Frontend (из каталога `frontend/`, в другом терминале):
@@ -63,6 +63,11 @@ backend стартует только после его успешного за�
 `bash .github/scripts/compose-persistence-check.sh` (уникальный проект `nulltrace-test-…`, override
 `compose.test.yaml`, порты `127.0.0.1:18000/18080`, собственный volume; по завершении скрипт удаляет только
 свои ресурсы и проверяет, что ничего не осталось).
+
+## API
+
+Описание маршрутов, ошибок и защиты — [`docs/API.md`](docs/API.md). Пока исполнитель аудита не
+подключён (T-014/T-015), запуск аудита отвечает `503 EXECUTOR_UNAVAILABLE`.
 
 ## Проверки (то же самое выполняет CI)
 

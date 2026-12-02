@@ -7,18 +7,43 @@
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 from pathlib import Path
 
 DATA_DIR_ENV = "NULLTRACE_DATA_DIR"
 DATABASE_URL_ENV = "NULLTRACE_DATABASE_URL"
+AUDIT_TIMEOUT_ENV = "NULLTRACE_AUDIT_TIMEOUT_S"
+TRUSTED_ORIGINS_ENV = "NULLTRACE_TRUSTED_ORIGINS"
+ALLOWED_HOSTS_ENV = "NULLTRACE_ALLOWED_HOSTS"
+
 DEFAULT_DATA_DIR = Path("data")
 DATABASE_FILENAME = "nulltrace.db"
+
+# REQ-015: значение по умолчанию — предложение архитектора; допустимый диапазон ограничен.
+DEFAULT_AUDIT_TIMEOUT_S = 900.0
+MIN_AUDIT_TIMEOUT_S = 1.0
+MAX_AUDIT_TIMEOUT_S = 6 * 3600.0
+
+# Origin фронтенда (nginx) и dev-сервера Vite. Только localhost.
+DEFAULT_TRUSTED_ORIGINS = (
+    "http://127.0.0.1:8080",
+    "http://localhost:8080",
+    "http://127.0.0.1:5173",
+    "http://localhost:5173",
+)
+# Имена хостов (без порта), допустимые в заголовке Host изменяющих запросов.
+# `backend` — имя сервиса в сети Compose. Запросы от nginx фронтенда приходят
+# с Host исходного запроса.
+DEFAULT_ALLOWED_HOSTS = ("127.0.0.1", "localhost", "backend")
 
 
 @dataclass(frozen=True, slots=True)
 class Settings:
     database_url: str
+    audit_timeout_s: float = DEFAULT_AUDIT_TIMEOUT_S
+    trusted_origins: tuple[str, ...] = field(default=DEFAULT_TRUSTED_ORIGINS)
+    allowed_hosts: tuple[str, ...] = field(default=DEFAULT_ALLOWED_HOSTS)
 
 
 def sqlite_url_for(path: Path) -> str:
@@ -26,12 +51,46 @@ def sqlite_url_for(path: Path) -> str:
     return f"sqlite:///{path.resolve().as_posix()}"
 
 
-def load_settings(environ: dict[str, str] | None = None) -> Settings:
+def _parse_timeout(raw: str | None) -> float:
+    if raw is None or raw.strip() == "":
+        return DEFAULT_AUDIT_TIMEOUT_S
+    try:
+        value = float(raw)
+    except ValueError:
+        raise ValueError(f"{AUDIT_TIMEOUT_ENV}: ожидается число секунд") from None
+    if not (MIN_AUDIT_TIMEOUT_S <= value <= MAX_AUDIT_TIMEOUT_S):
+        raise ValueError(
+            f"{AUDIT_TIMEOUT_ENV}: допустимо от {MIN_AUDIT_TIMEOUT_S:g}"
+            f" до {MAX_AUDIT_TIMEOUT_S:g} с"
+        )
+    return value
+
+
+def _parse_list(raw: str | None, default: tuple[str, ...], env_name: str) -> tuple[str, ...]:
+    if raw is None or raw.strip() == "":
+        return default
+    items = tuple(item.strip() for item in raw.split(",") if item.strip())
+    if not items or any(item == "*" for item in items):
+        raise ValueError(f"{env_name}: нужен явный список, '*' запрещён")
+    return items
+
+
+def load_settings(environ: Mapping[str, str] | None = None) -> Settings:
     env = os.environ if environ is None else environ
     url = env.get(DATABASE_URL_ENV)
     if url:
         if not url.startswith("sqlite"):
             raise ValueError(f"{DATABASE_URL_ENV}: поддерживается только SQLite (D-011)")
-        return Settings(database_url=url)
-    data_dir = Path(env.get(DATA_DIR_ENV) or DEFAULT_DATA_DIR)
-    return Settings(database_url=sqlite_url_for(data_dir / DATABASE_FILENAME))
+    else:
+        data_dir = Path(env.get(DATA_DIR_ENV) or DEFAULT_DATA_DIR)
+        url = sqlite_url_for(data_dir / DATABASE_FILENAME)
+    return Settings(
+        database_url=url,
+        audit_timeout_s=_parse_timeout(env.get(AUDIT_TIMEOUT_ENV)),
+        trusted_origins=_parse_list(
+            env.get(TRUSTED_ORIGINS_ENV), DEFAULT_TRUSTED_ORIGINS, TRUSTED_ORIGINS_ENV
+        ),
+        allowed_hosts=_parse_list(
+            env.get(ALLOWED_HOSTS_ENV), DEFAULT_ALLOWED_HOSTS, ALLOWED_HOSTS_ENV
+        ),
+    )

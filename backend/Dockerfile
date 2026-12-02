@@ -29,4 +29,5 @@ EXPOSE 8000
 HEALTHCHECK --interval=10s --timeout=3s --start-period=5s --retries=3 \
   CMD ["python", "-c", "import sys, urllib.request; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2).status == 200 else 1)"]
 # 0.0.0.0 — интерфейс внутри контейнера. На хосте порт публикуется только на 127.0.0.1 (см. compose.yaml).
-CMD ["uvicorn", "nulltrace.main:app", "--host", "0.0.0.0", "--port", "8000", "--no-server-header"]
+# --no-access-log: журнал доступа Uvicorn пишет query-строки; вместо него — nulltrace.access без query.
+CMD ["uvicorn", "--factory", "nulltrace.main:app_factory", "--host", "0.0.0.0", "--port", "8000", "--no-server-header", "--no-access-log"]
