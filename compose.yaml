@@ -1,0 +1,43 @@
+# NULLTRACE — базовая конфигурация Docker Compose (каркас T-009).
+# Правила безопасности (D-010, SECURITY.md):
+#   - порты публикуются только на 127.0.0.1;
+#   - Docker socket в контейнеры не передаётся, privileged не используется;
+#   - все capabilities сброшены, no-new-privileges, корневая ФС только для чтения;
+#   - процессы работают от непривилегированных пользователей.
+name: nulltrace
+
+x-hardening: &hardening
+  read_only: true
+  cap_drop: ["ALL"]
+  security_opt: ["no-new-privileges:true"]
+  restart: unless-stopped
+
+services:
+  backend:
+    <<: *hardening
+    build:
+      context: ./backend
+    image: nulltrace-backend:dev
+    ports:
+      - "127.0.0.1:8000:8000"
+    tmpfs:
+      - /tmp
+    networks: [app]
+
+  frontend:
+    <<: *hardening
+    build:
+      context: ./frontend
+    image: nulltrace-frontend:dev
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:8080:8080"
+    tmpfs:
+      - /tmp
+    networks: [app]
+
+networks:
+  app:
+    driver: bridge

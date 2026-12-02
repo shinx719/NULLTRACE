@@ -1,0 +1,5 @@
+# Конфигурация Gitleaks (T-005 / D-008). Стандартные правила; исключения — только точечные и с обоснованием.
+title = "NULLTRACE gitleaks config"
+
+[extend]
+useDefault = true
