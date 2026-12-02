@@ -78,7 +78,7 @@ def cmd_scenarios(client: RunnerClient, executor: LabRunnerExecutor) -> None:
             steps=f"{reply['steps_passed']}/{reply['steps_total']}",
             engine_version=result.engine_version,
         )
-        again = client.submit(job)
+        again = client.submit(job, str(client.ping()["instance"]))
         if again.get("duplicate") is not True or again.get("state") != "COMPLETED":
             fail("resubmit started a second run")
         emit(check="idempotent_resubmit", mode=mode.value, duplicate=True)
@@ -95,13 +95,15 @@ def cmd_scenarios(client: RunnerClient, executor: LabRunnerExecutor) -> None:
         ),
     ):
         try:
-            client.submit(bad)
+            client.submit(bad, str(client.ping()["instance"]))
             fail(f"{name} accepted")
         except RunnerRejectedError as exc:
             emit(check="rejected", case=name, code=exc.code)
+    instance = str(client.ping()["instance"])
     raw = UnixSocketTransport(client_path()).call(
         {
             "op": "submit",
+            "instance": instance,
             "job": {
                 "audit_id": str(uuid.uuid4()),
                 "lab_profile_id": PROFILE.id,
@@ -114,6 +116,27 @@ def cmd_scenarios(client: RunnerClient, executor: LabRunnerExecutor) -> None:
     if raw.get("ok") is not False or raw.get("error") != "BAD_REQUEST":
         fail("arbitrary url accepted")
     emit(check="rejected", case="arbitrary_url_field", code=raw["error"])
+    # C1: submit, адресованный другому экземпляру, отклоняется и не запускается.
+    other = new_job(AuditMode.BLACK_BOX)
+    try:
+        client.submit(other, str(uuid.uuid4()))
+        fail("submit to another instance accepted")
+    except RunnerRejectedError as exc:
+        emit(check="rejected", case="instance_mismatch", code=exc.code)
+    if client.status(other.audit_id)["state"] != "UNKNOWN":
+        fail("instance-mismatched job was recorded")
+    # C1: stop до submit оставляет «надгробие»; запоздавший submit не запускает прогон.
+    late = new_job(AuditMode.GRAY_BOX)
+    if client.stop(late.audit_id)["state"] != "STOPPED":
+        fail("tombstone not created")
+    dup = client.submit(late, instance)
+    if (
+        dup["duplicate"] is not True
+        or dup["state"] != "STOPPED"
+        or client.ping()["active_audit_id"]
+    ):
+        fail("late submit after stop started a run")
+    emit(check="tombstone", late_submit="duplicate", state="STOPPED")
 
 
 def cmd_stop(client: RunnerClient, executor: LabRunnerExecutor) -> None:
@@ -164,7 +187,7 @@ def cmd_timeout(client: RunnerClient, executor: LabRunnerExecutor) -> None:
 
 def cmd_orphan(client: RunnerClient, executor: LabRunnerExecutor) -> None:
     job = new_job(AuditMode.GRAY_BOX)
-    client.submit(job)  # задание «прежнего backend»
+    client.submit(job, str(client.ping()["instance"]))  # задание «прежнего backend»
     if wait_state(client, job.audit_id, {"RUNNING"}, 5) != "RUNNING":
         fail("orphan not running")
     if not executor.confirm_not_running(job.audit_id):

@@ -12,6 +12,11 @@
 set -euo pipefail
 
 dc() { docker compose -f compose.yaml -f compose.lab.yaml "$@"; }
+
+# Временные файлы проверки удаляются при любом исходе (C4).
+WORKDIR="$(mktemp -d)"
+cleanup() { rm -rf "${WORKDIR}"; }
+trap cleanup EXIT
 fail() { echo "FAIL: $*" >&2; exit 1; }
 ok()   { echo "OK:   $*"; }
 
@@ -119,8 +124,22 @@ ok "внутри lab: публичные страницы 200, закрытая 
 
 # --- 5. Транспорт и сценарии (backend → сокет → lab-runner) -------------------------------------
 sock_mode="$(docker exec "${LR}" stat -c '%a %u %g' /run/nulltrace-lab/runner.sock)"
+lock_holder="$(docker exec "${LR}" python -c "import fcntl,os; fd=os.open('/run/nulltrace-lab/runner.lock', os.O_RDWR)
+try:
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB); print('FREE')
+except OSError:
+    print('HELD')")"
+[ "${lock_holder}" = "HELD" ] || fail "блокировка экземпляра lab-runner не удерживается"
 [ "${sock_mode}" = "660 10002 10010" ] || fail "права сокета: ${sock_mode}"
 ok "сокет /run/nulltrace-lab/runner.sock: 0660, 10002:10010"
+# C2: второй экземпляр исполнителя на том же volume не стартует и не трогает активный сокет.
+second_rc=0
+dc run --rm --no-deps -T lab-runner >"${WORKDIR}/second.log" 2>&1 </dev/null || second_rc=$?
+[ "${second_rc}" -ne 0 ] || fail "второй экземпляр lab-runner запустился"
+grep -q "another lab-runner instance holds the lock" "${WORKDIR}/second.log" || fail "второй экземпляр завершился не из-за блокировки"
+docker exec "${LR}" python -c "import socket; s=socket.socket(socket.AF_UNIX); s.settimeout(2); s.connect('/run/nulltrace-lab/runner.sock'); s.sendall(b'{\"v\":1,\"op\":\"ping\"}\n'); assert b'\"ok\":true' in s.recv(4096)" || fail "сокет первого экземпляра перестал отвечать"
+ok "второй экземпляр lab-runner отклонён блокировкой (код ${second_rc}); сокет первого экземпляра работает"
+
 for sub in scenarios stop timeout orphan; do
   out="$(docker exec "${BE}" python -m nulltrace.lab.lab_check "${sub}")" || { echo "${out}" >&2; fail "lab_check ${sub}"; }
   printf '%s\n' "${out}" | sed 's/^/      /'
@@ -128,7 +147,7 @@ done
 ok "сценарии BLACK_BOX/GRAY_BOX, идемпотентность, отказы, остановка, тайм-аут и recovery подтверждены"
 
 # --- 6. Потеря связи и восстановление исполнителя -----------------------------------------------
-log="$(mktemp)"
+log="${WORKDIR}/hold.log"
 docker exec "${BE}" python -m nulltrace.lab.lab_check hold >"${log}" 2>&1 &
 hold_pid=$!
 for _ in $(seq 1 50); do grep -q '"SUBMITTED"' "${log}" && break; sleep 0.2; done
@@ -142,7 +161,6 @@ dc start lab-runner >/dev/null 2>&1
 wait "${hold_pid}" || { cat "${log}" >&2; fail "hold завершился с ошибкой"; }
 result="$(grep '"RESULT"' "${log}")"
 [[ "${result}" == *'"outcome": "FAILED"'* && "${result}" == *'"AUDIT_INTERRUPTED"'* ]] || fail "после восстановления: ${result}"
-rm -f "${log}"
 ok "после перезапуска исполнителя задание подтверждено прерванным (AUDIT_INTERRUPTED); второго прогона нет"
 active="$(docker exec -i "${BE}" python - <<'PY'
 from nulltrace.lab.runner_client import RunnerClient, UnixSocketTransport
@@ -157,21 +175,50 @@ PY
 [ "${active}" = "None" ] || fail "после восстановления активный прогон: ${active}"
 ok "после восстановления активных прогонов нет"
 
-# --- 7. Секреты не попадают в журналы и хранилища -----------------------------------------------
-creds="$(cat lab/.secrets/lab_credentials.json)"
-user="$(sed -E 's/.*"username":"([^"]+)".*/\1/' <<<"${creds}")"
-pass="$(sed -E 's/.*"password":"([^"]+)".*/\1/' <<<"${creds}")"
-[ -n "${user}" ] && [ -n "${pass}" ] || fail "не удалось прочитать локальный секрет для проверки"
-logs="$(dc logs --no-color 2>&1)"
-grep -qF -- "${pass}" <<<"${logs}" && fail "пароль лаборатории в журналах"
-grep -qF -- "${user}" <<<"${logs}" && fail "логин лаборатории в журналах"
-dbcopy="$(mktemp)"
-docker cp "${BE}:/data/nulltrace.db" "${dbcopy}" >/dev/null
-grep -qaF -- "${pass}" "${dbcopy}" && fail "пароль лаборатории в БД"
-rm -f "${dbcopy}"
-sockdir="$(docker exec "${LR}" ls -A /run/nulltrace-lab)"
-[ "${sockdir}" = "runner.sock" ] || fail "в volume сокета лишние файлы: ${sockdir}"
-unset creds user pass
-ok "учётные данные лаборатории не найдены в журналах всех контейнеров и в БД; volume сокета содержит только сокет"
+# --- 7. Секреты не попадают в журналы и хранилища (C4) -------------------------------------------
+# Значения читаются из локального файла и не печатаются; при нарушении выводится только описание.
+SECRET_FILE="lab/.secrets/lab_credentials.json"
+secret_check='
+import json, os, sys
+data = json.load(open(sys.argv[1], encoding="utf-8"))
+needles = {"логин": data["username"].encode(), "пароль": data["password"].encode()}
+target = sys.argv[2]
+paths = []
+if os.path.isdir(target):
+    for root, _dirs, files in os.walk(target):
+        paths.extend(os.path.join(root, f) for f in files)
+else:
+    paths.append(target)
+hits = []
+for path in paths:
+    try:
+        blob = open(path, "rb").read()
+    except OSError:
+        continue
+    for name, value in needles.items():
+        if value in blob:
+            hits.append(f"{name} в {os.path.relpath(path, target) if os.path.isdir(target) else os.path.basename(path)}")
+print("; ".join(hits) if hits else "CLEAN")
+'
+check_secret() {  # check_secret <описание> <файл|каталог>
+  local verdict
+  verdict="$(python3 -c "${secret_check}" "${SECRET_FILE}" "$2")"
+  [ "${verdict}" = "CLEAN" ] || fail "секрет лаборатории найден: $1 (${verdict})"
+}
+
+dc logs --no-color >"${WORKDIR}/compose.log" 2>&1
+check_secret "журналы всех контейнеров" "${WORKDIR}/compose.log"
+
+mkdir -p "${WORKDIR}/data"
+docker cp "${BE}:/data/." "${WORKDIR}/data/" >/dev/null
+files="$(cd "${WORKDIR}/data" && ls -A | paste -sd, -)"
+check_secret "каталог данных backend (SQLite и связанные файлы: ${files})" "${WORKDIR}/data"
+
+mkdir -p "${WORKDIR}/sock"
+sockdir="$(docker exec "${LR}" ls -A /run/nulltrace-lab | sort | paste -sd' ' -)"
+[ "${sockdir}" = "runner.lock runner.sock" ] || fail "в volume сокета лишние файлы: ${sockdir}"
+docker cp "${LR}:/run/nulltrace-lab/runner.lock" "${WORKDIR}/sock/runner.lock" >/dev/null
+check_secret "volume сокета" "${WORKDIR}/sock"
+ok "логин и пароль лаборатории не найдены в журналах всех контейнеров, в каталоге данных backend (${files}) и в volume сокета (runner.lock, runner.sock)"
 
 echo "Проверка лаборатории: ПРОЙДЕНА"

@@ -175,9 +175,21 @@ def create_app(credentials: LabCredentials | None = None) -> FastAPI:
         body = await request.body()
         if len(body) > MAX_FORM_BYTES:
             return _page("Ошибка", "<p>Слишком большой запрос.</p>", 413)
-        form = parse_qs(body.decode("utf-8", errors="replace"), max_num_fields=4)
-        username = (form.get("username") or [""])[0]
-        password = (form.get("password") or [""])[0]
+        # Некорректное тело формы (не UTF-8, слишком много полей, повторы, не form-urlencoded)
+        # отклоняется как 400 без подробностей и без журналирования содержимого.
+        if request.headers.get("content-type", "").split(";")[0].strip().lower() != (
+            "application/x-www-form-urlencoded"
+        ):
+            return _page("Ошибка", "<p>Некорректный запрос.</p>", 400)
+        try:
+            form = parse_qs(body.decode("utf-8"), max_num_fields=4, strict_parsing=bool(body))
+        except (UnicodeDecodeError, ValueError):
+            return _page("Ошибка", "<p>Некорректный запрос.</p>", 400)
+        usernames, passwords = form.get("username", []), form.get("password", [])
+        if len(usernames) > 1 or len(passwords) > 1:
+            return _page("Ошибка", "<p>Некорректный запрос.</p>", 400)
+        username = usernames[0] if usernames else ""
+        password = passwords[0] if passwords else ""
         user_ok = hmac.compare_digest(username.encode(), creds.username.encode())
         pass_ok = hmac.compare_digest(password.encode(), creds.password.encode())
         if not (user_ok and pass_ok):

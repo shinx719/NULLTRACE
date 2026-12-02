@@ -21,6 +21,7 @@ from pathlib import Path
 from types import FrameType
 
 from lab_runner.engine import LabEngine
+from lab_runner.instance_lock import RunnerInstanceLock, RunnerLockError
 from lab_runner.scenarios import make_http
 from lab_runner.server import LabSocketServer
 
@@ -54,26 +55,42 @@ def main() -> int:
     creds_path = os.environ.get("LAB_CREDENTIALS_FILE", DEFAULT_CREDENTIALS)
     step_delay = min(max(float(os.environ.get("LAB_STEP_DELAY_S", "0")), 0.0), 2.0)
 
+    lock = RunnerInstanceLock(socket_path.parent)
+    try:
+        lock.acquire()  # до подготовки сокета (C2)
+    except RunnerLockError:
+        log.error("another lab-runner instance holds the lock; exiting")
+        return 1
+
     engine = LabEngine(
         lambda: make_http(target), lambda: credentials_loader(creds_path), step_delay
     )
-    server = LabSocketServer(socket_path, engine)
+    server = LabSocketServer(socket_path, engine, lock)
     log.info("lab-runner started, instance %s", engine.instance_id)
 
-    def shutdown(_signum: int, _frame: FrameType | None) -> None:
-        threading.Thread(target=server.shutdown, daemon=True).start()
+    def graceful_stop() -> None:
+        # Сначала прекращаем приём заданий и останавливаем активный прогон, продолжая отвечать на
+        # status/stop/result, чтобы backend получил подтверждение; затем закрываем сервер.
+        engine.begin_shutdown()
+        stopped = engine.wait_idle(STOP_GRACE_S)
+        log.info("shutdown: active job confirmed stopped: %s", stopped)
+        server.shutdown()
 
-    signal.signal(signal.SIGTERM, shutdown)
-    signal.signal(signal.SIGINT, shutdown)
+    def on_signal(_signum: int, _frame: FrameType | None) -> None:
+        threading.Thread(target=graceful_stop, daemon=True).start()
+
+    signal.signal(signal.SIGTERM, on_signal)
+    signal.signal(signal.SIGINT, on_signal)
     try:
         server.serve_forever(poll_interval=0.5)
     finally:
-        engine.stop_all()
-        stopped = engine.wait_idle(STOP_GRACE_S)
+        engine.begin_shutdown()
+        engine.wait_idle(STOP_GRACE_S)
         server.server_close()
         with contextlib.suppress(OSError):
             socket_path.unlink()
-        log.info("lab-runner stopped (jobs confirmed stopped: %s)", stopped)
+        lock.release()  # после безопасного завершения; при аварии снимает ОС
+        log.info("lab-runner stopped")
     return 0
 
 

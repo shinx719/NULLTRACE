@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import threading
 import urllib.error
 import urllib.parse
@@ -129,6 +130,25 @@ def run_scenario(
     исполнителя, а не заданием.
     """
     steps = scenario.steps(mode)
+    session = {"open": False}
+    try:
+        return _run_steps(steps, http, credentials, stop, step_delay_s, session)
+    finally:
+        if session["open"]:
+            # Остановка или ошибка GRAY_BOX после входа: учебная сессия закрывается на сервере,
+            # чтобы состояние прогона не влияло на следующий (лучшая попытка, с тайм-аутом).
+            with contextlib.suppress(OSError):
+                http("POST", "/logout", b"")
+
+
+def _run_steps(
+    steps: tuple[Step, ...],
+    http: HttpCall,
+    credentials: tuple[str, str] | None,
+    stop: threading.Event,
+    step_delay_s: float,
+    session: dict[str, bool],
+) -> ScenarioOutcome:
     passed = 0
     for step in steps:
         if stop.is_set() or (step_delay_s > 0 and stop.wait(step_delay_s)):
@@ -148,6 +168,10 @@ def run_scenario(
             return ScenarioOutcome("FAILED", "LAB_TARGET_UNREACHABLE", len(steps), passed)
         if status != step.expect:
             return ScenarioOutcome("FAILED", "SCENARIO_FAILED", len(steps), passed)
+        if step.login:
+            session["open"] = True
+        elif step.method == "POST" and step.path == "/logout":
+            session["open"] = False
         passed += 1
     if stop.is_set():
         return ScenarioOutcome("STOPPED", None, len(steps), passed)

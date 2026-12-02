@@ -161,9 +161,10 @@ jobs:
       - run: docker compose -f compose.yaml -f compose.lab.yaml up --build --detach --wait --wait-timeout 240
       - name: Lab isolation, hardening, transport, scenarios, stop, connection loss, secrets
         run: bash lab/scripts/lab-check.sh
-      - name: Logs on failure
+      # C4: при провале журналы выводятся только с маскированием учебных учётных данных.
+      - name: Logs on failure (redacted)
         if: failure()
-        run: docker compose -f compose.yaml -f compose.lab.yaml logs --no-color
+        run: bash lab/scripts/safe-logs.sh
       - if: always()
         run: docker compose -f compose.yaml -f compose.lab.yaml down --volumes --remove-orphans
       - if: always()

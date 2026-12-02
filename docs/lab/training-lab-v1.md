@@ -21,7 +21,7 @@
 | GET | `/about` | 200 | 200 | О компании |
 | GET | `/services` | 200 | 200 | Каталог услуг |
 | GET | `/login` | 200 | 200 | Форма входа |
-| POST | `/login` | 303 → `/account` при верных данных, 401 при неверных, 413 при теле > 4 КиБ | — | Вход (form-urlencoded) |
+| POST | `/login` | 303 → `/account` при верных данных, 401 при неверных, 400 при некорректном теле (не form-urlencoded, не UTF-8, лишние или повторные поля), 413 при теле > 4 КиБ | — | Вход (form-urlencoded) |
 | POST | `/logout` | 303 → `/` | 303 → `/`, сессия удаляется на сервере | Выход |
 | GET | `/account` | 401 | 200 | Личный кабинет |
 | GET | `/account/profile` | 401 | 200 | Профиль вымышленного сотрудника |
@@ -45,6 +45,8 @@
 **GRAY_BOX** (12 шагов): четыре публичных шага → `POST /login` (учебная учётная запись) 303 →
 `GET /account` 200 → `GET /account/profile` 200 → `GET /account/documents` 200 →
 `GET /account/documents/doc-001` 200 → `GET /account/stats` 200 → `POST /logout` 303 → `GET /account` 401.
+
+При остановке или ошибке GRAY_BOX после входа исполнитель выполняет `POST /logout` (сессия закрывается на сервере).
 
 Результат прогона: `outcome` (COMPLETED/FAILED/STOPPED), `error_code` (`SCENARIO_FAILED`,
 `LAB_TARGET_UNREACHABLE`, `CREDENTIALS_UNAVAILABLE`, `EXECUTOR_ERROR`), `engine_version`

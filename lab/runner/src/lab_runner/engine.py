@@ -30,7 +30,8 @@ MAX_RECORDS = 1000
 
 @dataclass
 class JobRecord:
-    job: Job
+    audit_id: uuid.UUID
+    job: Job | None  # None — «надгробие»: stop пришёл раньше submit, прогон не запускался
     state: JobState = JobState.RUNNING
     stop: threading.Event = field(default_factory=threading.Event)
     outcome: ScenarioOutcome | None = None
@@ -51,6 +52,7 @@ class LabEngine:
         self._lock = threading.Lock()
         self._records: OrderedDict[uuid.UUID, JobRecord] = OrderedDict()
         self._active: uuid.UUID | None = None
+        self._closing = False
 
     # --- запросы -------------------------------------------------------------------------------
 
@@ -65,7 +67,11 @@ class LabEngine:
             "active_audit_id": str(active) if active else None,
         }
 
-    def submit(self, job: Job) -> dict[str, object]:
+    def submit(self, job: Job, instance: str | None) -> dict[str, object]:
+        # C1: задание адресовано конкретному экземпляру. Неопределённый submit, отправленный
+        # прежнему экземпляру, не выполнится в новом как новое задание.
+        if instance != self.instance_id:
+            raise ProtocolError(ErrorCode.INSTANCE_MISMATCH)
         scenario = SCENARIOS.get(job.lab_profile_id)
         if scenario is None:
             raise ProtocolError(ErrorCode.UNKNOWN_PROFILE)
@@ -74,9 +80,11 @@ class LabEngine:
         with self._lock:
             existing = self._records.get(job.audit_id)
             if existing is not None:
-                if existing.job != job:
+                if existing.job is not None and existing.job != job:
                     raise ProtocolError(ErrorCode.BAD_REQUEST)
-                return self._state_reply(existing, duplicate=True)
+                return self._state_reply(existing, duplicate=True)  # в т. ч. «надгробие»
+            if self._closing:
+                raise ProtocolError(ErrorCode.SHUTTING_DOWN)
             if self._active is not None:
                 raise ProtocolError(ErrorCode.BUSY)
             credentials: tuple[str, str] | None = None
@@ -84,7 +92,7 @@ class LabEngine:
                 credentials = self._credentials_loader()
                 if credentials is None:
                     raise ProtocolError(ErrorCode.CREDENTIALS_UNAVAILABLE)
-            record = JobRecord(job=job)
+            record = JobRecord(audit_id=job.audit_id, job=job)
             thread = threading.Thread(
                 target=self._run,
                 args=(record, credentials),
@@ -99,18 +107,38 @@ class LabEngine:
             log.info("job %s accepted (%s)", job.audit_id, job.mode)
             return self._state_reply(record, duplicate=False)
 
+    def _unknown(self, audit_id: uuid.UUID) -> dict[str, object]:
+        return {
+            "ok": True,
+            "instance": self.instance_id,
+            "audit_id": str(audit_id),
+            "state": JobState.UNKNOWN.value,
+        }
+
     def status(self, audit_id: uuid.UUID) -> dict[str, object]:
         with self._lock:
             record = self._records.get(audit_id)
             if record is None:
-                return {"ok": True, "instance": self.instance_id, "state": JobState.UNKNOWN.value}
+                return self._unknown(audit_id)
             return self._state_reply(record)
 
     def stop(self, audit_id: uuid.UUID) -> dict[str, object]:
         with self._lock:
             record = self._records.get(audit_id)
             if record is None:
-                return {"ok": True, "instance": self.instance_id, "state": JobState.UNKNOWN.value}
+                # «Надгробие»: прогон не запускался и уже не запустится в этом экземпляре —
+                # запоздавший submit с этим audit_id вернёт duplicate/STOPPED (согласованность
+                # принятия задания и отмены, C1).
+                record = JobRecord(
+                    audit_id=audit_id,
+                    job=None,
+                    state=JobState.STOPPED,
+                    outcome=ScenarioOutcome("STOPPED", None, 0, 0),
+                )
+                self._records[audit_id] = record
+                self._evict()
+                log.info("job %s stop before submit (tombstone)", audit_id)
+                return self._state_reply(record)
             if record.state is JobState.RUNNING:
                 record.state = JobState.STOPPING
                 record.stop.set()
@@ -121,7 +149,7 @@ class LabEngine:
         with self._lock:
             record = self._records.get(audit_id)
             if record is None:
-                return {"ok": True, "instance": self.instance_id, "state": JobState.UNKNOWN.value}
+                return self._unknown(audit_id)
             if record.state not in TERMINAL_STATES or record.outcome is None:
                 raise ProtocolError(ErrorCode.NOT_FINISHED)
             out = record.outcome
@@ -130,7 +158,7 @@ class LabEngine:
                 "outcome": out.outcome,
                 "error_code": out.error_code,
                 "engine_version": ENGINE_VERSION,
-                "scenario_version": record.job.scenario_version,
+                "scenario_version": record.job.scenario_version if record.job else "",
                 "steps_total": out.steps_total,
                 "steps_passed": out.steps_passed,
             }
@@ -145,6 +173,12 @@ class LabEngine:
         thread.join(timeout)
         return not thread.is_alive()
 
+    def begin_shutdown(self) -> None:
+        """Прекратить приём новых заданий (C2); остановить активный прогон."""
+        with self._lock:
+            self._closing = True
+        self.stop_all()
+
     def stop_all(self) -> None:
         with self._lock:
             for record in self._records.values():
@@ -158,7 +192,7 @@ class LabEngine:
         reply: dict[str, object] = {
             "ok": True,
             "instance": self.instance_id,
-            "audit_id": str(record.job.audit_id),
+            "audit_id": str(record.audit_id),
             "state": record.state.value,
         }
         if duplicate is not None:
@@ -175,18 +209,21 @@ class LabEngine:
                 return
 
     def _run(self, record: JobRecord, credentials: tuple[str, str] | None) -> None:
+        job = record.job
+        if job is None:  # pragma: no cover - «надгробия» не запускаются
+            return
         try:
-            scenario = SCENARIOS[record.job.lab_profile_id]
+            scenario = SCENARIOS[job.lab_profile_id]
             outcome = run_scenario(
                 scenario,
-                record.job.mode,
+                job.mode,
                 self._http_factory(),
                 credentials,
                 record.stop,
                 self._step_delay_s,
             )
         except Exception as exc:  # прогон не должен ронять исполнитель
-            log.warning("job %s failed: %s", record.job.audit_id, type(exc).__name__)
+            log.warning("job %s failed: %s", record.audit_id, type(exc).__name__)
             outcome = ScenarioOutcome("FAILED", "EXECUTOR_ERROR", 0, 0)
         finally:
             credentials = None  # не держать учётные данные дольше прогона
@@ -197,8 +234,8 @@ class LabEngine:
                 )
             record.outcome = outcome
             record.state = JobState(outcome.outcome)
-            if self._active == record.job.audit_id:
+            if self._active == record.audit_id:
                 self._active = None
         log.info(
-            "job %s finished: %s %s", record.job.audit_id, outcome.outcome, outcome.error_code or ""
+            "job %s finished: %s %s", record.audit_id, outcome.outcome, outcome.error_code or ""
         )

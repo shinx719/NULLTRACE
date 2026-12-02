@@ -3,8 +3,8 @@
 - Сокет создаётся в выделенном каталоге (общий volume только для backend и lab-runner)
   с правами 0660 (общая группа gid 10010). Сеть для обмена не используется.
 - Каждое соединение: один запрос ≤ 4 КиБ, тайм-аут ввода-вывода 5 с, один ответ.
-- Если по пути сокета уже отвечает другой процесс, старт отклоняется (чужой активный сокет не
-  удаляется). Удаляется только «мёртвый» файл сокета, к которому нельзя подключиться.
+- Единственность экземпляра обеспечивает блокировка `instance_lock` (C2), взятая до подготовки
+  сокета: второй экземпляр не стартует и чужой активный сокет не удаляет.
 """
 
 from __future__ import annotations
@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from lab_runner.engine import LabEngine
+from lab_runner.instance_lock import RunnerInstanceLock
 from lab_runner.protocol import (
     IO_TIMEOUT_S,
     MAX_MESSAGE_BYTES,
@@ -63,7 +64,7 @@ def dispatch(engine: LabEngine, request: Request) -> dict[str, Any]:
     if request.op == "ping":
         return engine.ping()
     if request.op == "submit" and request.job is not None:
-        return engine.submit(request.job)
+        return engine.submit(request.job, request.instance)
     if request.audit_id is None:
         raise ProtocolError(ErrorCode.BAD_REQUEST)
     if request.op == "status":
@@ -106,7 +107,9 @@ class LabSocketServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer
     daemon_threads = True
     allow_reuse_address = False
 
-    def __init__(self, path: Path, engine: LabEngine) -> None:
+    def __init__(self, path: Path, engine: LabEngine, lock: RunnerInstanceLock) -> None:
+        if not lock.held:
+            raise SocketInUseError("сокет создаётся только под блокировкой экземпляра")
         self.engine = engine
         prepare_socket_path(path)
         super().__init__(str(path), _Handler)
@@ -114,17 +117,13 @@ class LabSocketServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer
 
 
 def prepare_socket_path(path: Path) -> None:
+    """Подготовить путь сокета. Вызывается только под блокировкой экземпляра (C2).
+
+    Под блокировкой другой живой экземпляр невозможен, поэтому оставшийся файл сокета принадлежит
+    завершившемуся процессу и заменяется. Файл другого типа по этому пути не трогается.
+    """
     if not path.exists() and not path.is_symlink():
         return
     if not stat.S_ISSOCK(os.lstat(path).st_mode):
         raise SocketInUseError("по пути сокета находится не сокет")
-    probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    probe.settimeout(1.0)
-    try:
-        probe.connect(str(path))
-    except OSError:
-        path.unlink()  # «мёртвый» сокет прежнего экземпляра
-        return
-    finally:
-        probe.close()
-    raise SocketInUseError("по пути сокета уже отвечает другой процесс")
+    path.unlink()

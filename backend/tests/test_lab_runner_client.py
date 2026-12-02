@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import socket
 import threading
 import uuid
@@ -23,8 +24,11 @@ from nulltrace.db.models import AuditMode
 from nulltrace.lab.runner_client import (
     LabRunnerExecutor,
     RunnerClient,
+    RunnerProtocolError,
+    RunnerRejectedError,
     RunnerTransportError,
     UnixSocketTransport,
+    validate_reply,
 )
 from tests.api_helpers import BASE_URL, build_app, new_audit, new_target
 
@@ -32,76 +36,121 @@ ENGINE = "lab-runner/0.1.0+scenario-only"
 
 
 class FakeRunner:
+    """Имитация lab-runner с полной схемой ответов протокола v1.
+
+    Моделирует: привязку submit к экземпляру (INSTANCE_MISMATCH), «надгробия» при stop до submit,
+    потерю связи, потерю ответа после обработки, задержанную доставку submit, перезапуск.
+    """
+
     def __init__(self) -> None:
         self.lock = threading.Lock()
         self.instance = str(uuid.uuid4())
         self.jobs: dict[str, dict[str, Any]] = {}
         self.runs = 0
         self.down = False
-        self.lose_next_response = False
+        self.lose_next_response = False  # следующий запрос обработан, но ответ потерян
+        self.lose_submit_response = False  # следующий submit обработан, но ответ потерян
+        # Следующий submit «застрял» в транспорте (см. deliver_late), связь при этом обрывается.
+        self.drop_next_submit = False
+        self.delayed: list[dict[str, Any]] = []
         self.auto_finish = True  # задание завершается при первом status
         self.stop_ack = True  # остановка подтверждается при следующем status
         self.busy = False
+        self.corrupt: str | None = None  # имя поля ответа, которое будет испорчено
 
     def restart(self) -> None:
         with self.lock:
             self.instance = str(uuid.uuid4())
             self.jobs.clear()
 
+    def deliver_late(self) -> dict[str, Any]:
+        """Доставить ранее «застрявший» submit (запоздавший запрос)."""
+        with self.lock:
+            return self._handle(self.delayed.pop(0))
+
     def call(self, request: dict[str, Any]) -> dict[str, Any]:
         with self.lock:
             if self.down:
                 raise RunnerTransportError("ConnectionRefusedError")
+            if request["op"] == "submit" and self.drop_next_submit:
+                self.drop_next_submit = False
+                self.down = True
+                self.delayed.append(request)
+                raise RunnerTransportError("TimeoutError")  # не доставлен (пока)
             reply = self._handle(request)
-            if self.lose_next_response:
+            if self.lose_next_response or (request["op"] == "submit" and self.lose_submit_response):
                 self.lose_next_response = False
+                self.lose_submit_response = False
                 raise RunnerTransportError("TimeoutError")  # обработано, но ответ потерян
+            if self.corrupt is not None and self.corrupt in reply:
+                reply = {**reply, self.corrupt: "garbage-MARKER-c3"}
             return reply
 
+    def _reply(self, aid: str, state: str, **extra: Any) -> dict[str, Any]:
+        return {
+            "v": 1,
+            "ok": True,
+            "instance": self.instance,
+            "audit_id": aid,
+            "state": state,
+            **extra,
+        }
+
     def _handle(self, req: dict[str, Any]) -> dict[str, Any]:
-        base = {"v": 1, "ok": True, "instance": self.instance}
         op = req["op"]
         if op == "ping":
-            return {**base, "available": True}
+            return {
+                "v": 1,
+                "ok": True,
+                "instance": self.instance,
+                "engine_version": ENGINE,
+                "available": True,
+                "active_audit_id": None,
+            }
         if op == "submit":
+            if req.get("instance") != self.instance:
+                return {"v": 1, "ok": False, "error": "INSTANCE_MISMATCH"}
             aid = req["job"]["audit_id"]
             if aid in self.jobs:
-                return {**base, "state": self.jobs[aid]["state"], "duplicate": True}
+                return self._reply(aid, self.jobs[aid]["state"], duplicate=True)
             if self.busy:
                 return {"v": 1, "ok": False, "error": "BUSY"}
             self.jobs[aid] = {"state": "RUNNING"}
             self.runs += 1
-            return {**base, "state": "RUNNING", "duplicate": False}
+            return self._reply(aid, "RUNNING", duplicate=False)
         aid = req["audit_id"]
         job = self.jobs.get(aid)
+        if op == "stop" and job is None:
+            self.jobs[aid] = {"state": "STOPPED", "tombstone": True}  # «надгробие»
+            return self._reply(aid, "STOPPED")
         if job is None:
-            return {**base, "state": "UNKNOWN"}
+            return self._reply(aid, "UNKNOWN")
         if op == "stop":
             if job["state"] == "RUNNING":
                 job["state"] = "STOPPING"
-            return {**base, "state": job["state"]}
+            return self._reply(aid, job["state"])
         if op == "status":
             if job["state"] == "RUNNING" and self.auto_finish:
                 job["state"] = "COMPLETED"
             elif job["state"] == "STOPPING" and self.stop_ack:
                 job["state"] = "STOPPED"
-            return {**base, "state": job["state"]}
+            return self._reply(aid, job["state"])
         if op == "result":
             if job["state"] not in ("COMPLETED", "FAILED", "STOPPED"):
                 return {"v": 1, "ok": False, "error": "NOT_FINISHED"}
             outcome = job["state"]
-            return {
-                **base,
-                "state": outcome,
-                "result": {
+            return self._reply(
+                aid,
+                outcome,
+                result={
                     "outcome": outcome,
                     "error_code": job.get("error_code"),
                     "engine_version": ENGINE,
                     "scenario_version": "training-lab-v1/scenario-1",
-                    "steps_total": 8,
-                    "steps_passed": 8,
+                    "steps_total": 0 if job.get("tombstone") else 8,
+                    "steps_passed": 0 if job.get("tombstone") else 8,
                 },
-            }
+            )
         return {"v": 1, "ok": False, "error": "BAD_REQUEST"}
 
 
@@ -250,14 +299,16 @@ def test_confirm_not_running() -> None:
 
     runner.auto_finish = False
     j = job()
-    runner.call({"op": "submit", "job": {"audit_id": str(j.audit_id)}})
+    runner.call({"op": "submit", "instance": runner.instance, "job": {"audit_id": str(j.audit_id)}})
     assert executor.confirm_not_running(j.audit_id) is True  # остановлено и подтверждено
     assert runner.jobs[str(j.audit_id)]["state"] == "STOPPED"
 
     runner.stop_ack = False
     j2 = job()
     runner.jobs.clear()
-    runner.call({"op": "submit", "job": {"audit_id": str(j2.audit_id)}})
+    runner.call(
+        {"op": "submit", "instance": runner.instance, "job": {"audit_id": str(j2.audit_id)}}
+    )
     assert executor.confirm_not_running(j2.audit_id) is False  # остановка не подтверждена
 
 
@@ -375,3 +426,216 @@ def test_transport_rejects_oversized_request() -> None:
 def test_transport_message_format() -> None:
     payload = json.dumps({"v": 1, "op": "ping"}, separators=(",", ":"))
     assert payload == '{"v":1,"op":"ping"}'
+
+
+# --- ревью PR #6, C1: неопределённый submit ----------------------------------------------
+
+
+def test_lost_submit_response_then_runner_restart_is_not_rerun() -> None:
+    """submit принят, ответ потерян, исполнитель перезапущен: повторного выполнения нет."""
+    runner = FakeRunner()
+    runner.auto_finish = False
+    runner.lose_submit_response = True
+    orig_call = runner.call
+    state = {"restarted": False}
+
+    def call(request: dict[str, Any]) -> dict[str, Any]:
+        try:
+            return orig_call(request)
+        except RunnerTransportError:
+            if request["op"] == "submit" and not state["restarted"]:
+                runner.restart()  # исполнитель перезапущен до повторной попытки
+                state["restarted"] = True
+            raise
+
+    runner.call = call  # type: ignore[method-assign]
+    result = make_executor(runner).execute(job(), threading.Event())
+    assert (result.outcome, result.error_code) == (
+        ExecutionOutcome.FAILED,
+        ErrorCode.AUDIT_INTERRUPTED,
+    )
+    assert runner.runs == 1  # в новом экземпляре задание не запускалось
+    assert runner.jobs == {}
+
+
+def test_cancel_with_unconfirmed_submit_and_late_submit() -> None:
+    """Отмена при неподтверждённом submit; запоздалый submit после остановки не запускается."""
+    runner = FakeRunner()
+    runner.drop_next_submit = True  # submit «застрял» в транспорте
+    stop = threading.Event()
+    j = job(AuditMode.GRAY_BOX)
+    box = run_async(make_executor(runner), j, stop)
+    for _ in range(500):
+        if runner.delayed:
+            break
+        threading.Event().wait(0.01)
+    assert runner.delayed  # submit отправлен, ответа нет, связь потеряна
+    stop.set()  # отмена до подтверждения приёма
+    threading.Event().wait(0.05)
+    assert box["thread"].is_alive()  # без связи отмена не подтверждена
+    runner.down = False  # связь восстановлена: stop создаёт «надгробие»
+    box["thread"].join(5)
+    assert box["result"].outcome is ExecutionOutcome.STOPPED
+    late = runner.deliver_late()  # запоздалый submit дошёл после stop
+    assert late["duplicate"] is True and late["state"] == "STOPPED"
+    assert runner.runs == 0  # прогон не запускался
+
+
+def test_retry_after_lost_response_goes_to_same_instance_only() -> None:
+    runner = FakeRunner()
+    runner.lose_submit_response = True
+    seen: list[str | None] = []
+    orig_call = runner.call
+
+    def call(request: dict[str, Any]) -> dict[str, Any]:
+        if request["op"] == "submit":
+            seen.append(request.get("instance"))
+        return orig_call(request)
+
+    runner.call = call  # type: ignore[method-assign]
+    result = make_executor(runner).execute(job(), threading.Event())
+    assert result.outcome is ExecutionOutcome.COMPLETED
+    assert len(seen) >= 2 and len(set(seen)) == 1 and seen[0] == runner.instance
+    assert runner.runs == 1
+
+
+def test_transport_error_on_unconfirmed_submit_keeps_slot(db_url: str) -> None:
+    runner = FakeRunner()
+    runner.drop_next_submit = True
+    runner.auto_finish = False
+    client = TestClient(build_app(db_url, make_executor(runner, grace=0.5)), base_url=BASE_URL)
+    client.__enter__()
+    try:
+        target_id = new_target(client)["id"]
+        audit_id = new_audit(client, target_id)["id"]
+        other_id = new_audit(client, target_id)["id"]
+        assert client.post(f"/v1/audits/{audit_id}/start").status_code == 202
+        # submit «застрял», связь потеряна: ответа нет
+        assert not _runner_of(client).wait_idle(0.3)  # слот не освобождён
+        assert (
+            client.post(f"/v1/audits/{other_id}/start").status_code == 503
+        )  # исполнитель недоступен
+        assert client.get(f"/v1/audits/{audit_id}").json()["status"] == "RUNNING"
+        runner.down = False
+        assert client.post(f"/v1/audits/{other_id}/start").status_code == 409  # второго прогона нет
+        assert client.get(f"/v1/audits/{audit_id}").json()["status"] == "RUNNING"
+    finally:
+        runner.down = False
+        runner.auto_finish = True
+        runner.delayed.clear()
+        client.__exit__(None, None, None)
+
+
+def test_runner_busy_means_no_second_active_run() -> None:
+    runner = FakeRunner()
+    runner.busy = True
+    result = make_executor(runner).execute(job(), threading.Event())
+    assert result.error_code is ErrorCode.EXECUTOR_START_FAILED
+    assert runner.runs == 0
+
+
+# --- ревью PR #6, C3: строгая валидация ответов ---------------------------------------------------
+
+AID = uuid.uuid4()
+INST = str(uuid.uuid4())
+
+
+def _status(**over: Any) -> dict[str, Any]:
+    base: dict[str, Any] = {
+        "v": 1,
+        "ok": True,
+        "instance": INST,
+        "audit_id": str(AID),
+        "state": "RUNNING",
+    }
+    base.update(over)
+    return base
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        _status(v=True),
+        _status(v=2),
+        _status(ok="yes"),
+        _status(instance="not-a-uuid"),
+        _status(instance=INST.upper()),
+        _status(audit_id=str(uuid.uuid4())),
+        _status(state="DONE"),
+        _status(extra="field"),
+        {"v": 1, "ok": True, "audit_id": str(AID), "state": "RUNNING"},
+        {"v": 1, "ok": False, "error": "SOMETHING_NEW"},
+        {"v": 1, "ok": False, "error": "BUSY", "detail": "x"},
+    ],
+)
+def test_invalid_status_replies_are_protocol_errors(reply: dict[str, Any]) -> None:
+    with pytest.raises(RunnerProtocolError):
+        validate_reply("status", reply, AID)
+
+
+def test_known_error_reply_is_rejection() -> None:
+    with pytest.raises(RunnerRejectedError) as exc:
+        validate_reply("submit", {"v": 1, "ok": False, "error": "BUSY"}, AID)
+    assert exc.value.code == "BUSY"
+
+
+def _result(**over: Any) -> dict[str, Any]:
+    res: dict[str, Any] = {
+        "outcome": "COMPLETED",
+        "error_code": None,
+        "engine_version": ENGINE,
+        "scenario_version": "training-lab-v1/scenario-1",
+        "steps_total": 8,
+        "steps_passed": 8,
+    }
+    res.update(over)
+    return _status(state=res["outcome"], result=res)
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        _status(state="COMPLETED", result={"outcome": "COMPLETED"}),
+        {**_result(), "state": "FAILED"},  # исход не совпадает с состоянием
+        _result(outcome="FAILED", error_code="RM_RF"),  # неизвестный код
+        _result(error_code="SCENARIO_FAILED"),  # код при COMPLETED
+        _result(steps_passed=9),
+        _result(steps_total=True),
+        _result(engine_version="x" * 65),
+        {**_result(), "state": "RUNNING"},
+    ],
+)
+def test_invalid_result_replies_are_protocol_errors(reply: dict[str, Any]) -> None:
+    with pytest.raises(RunnerProtocolError):
+        validate_reply("result", reply, AID)
+
+
+def test_submit_and_ping_schema() -> None:
+    ok_submit = _status(duplicate=False)
+    assert validate_reply("submit", ok_submit, AID) is ok_submit
+    with pytest.raises(RunnerProtocolError):
+        validate_reply("submit", _status(), AID)  # нет duplicate
+    with pytest.raises(RunnerProtocolError):
+        validate_reply("submit", _status(duplicate=False, state="COMPLETED"), AID)
+    with pytest.raises(RunnerProtocolError):
+        validate_reply("ping", {"v": 1, "ok": True, "instance": INST}, None)
+
+
+def test_invalid_replies_are_uncertainty_not_confirmation(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    runner = FakeRunner()
+    runner.auto_finish = False
+    stop = threading.Event()
+    box = run_async(make_executor(runner), job(), stop)
+    wait_accepted(runner)
+    runner.corrupt = "state"  # исполнитель отвечает мусором
+    stop.set()
+    threading.Event().wait(0.15)
+    assert box["thread"].is_alive()  # некорректный ответ ≠ подтверждение
+    runner.corrupt = None
+    box["thread"].join(5)
+    assert box["result"].outcome is ExecutionOutcome.STOPPED
+    for record in caplog.records:
+        assert "MARKER-c3" not in record.getMessage()  # сырые ответы не журналируются

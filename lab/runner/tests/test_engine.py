@@ -85,7 +85,7 @@ def test_scenarios_complete_and_are_deterministic(
     for _ in range(2):
         target.calls.clear()
         j = job(mode)
-        engine.submit(j)
+        engine.submit(j, engine.instance_id)
         res = finish(engine, j)
         assert res["state"] == "COMPLETED"
         runs.append(list(target.calls))
@@ -96,14 +96,14 @@ def test_scenarios_complete_and_are_deterministic(
 
 def test_black_box_never_logs_in(engine: LabEngine, target: FakeTarget) -> None:
     j = job("BLACK_BOX")
-    engine.submit(j)
+    engine.submit(j, engine.instance_id)
     finish(engine, j)
     assert ("POST", "/login") not in target.calls
 
 
 def test_result_is_safe(engine: LabEngine) -> None:
     j = job("GRAY_BOX")
-    engine.submit(j)
+    engine.submit(j, engine.instance_id)
     res = finish(engine, j)
     result = res["result"]
     assert isinstance(result, dict)
@@ -122,45 +122,45 @@ def test_result_is_safe(engine: LabEngine) -> None:
 
 def test_unknown_profile_and_scenario_mismatch(engine: LabEngine) -> None:
     with pytest.raises(ProtocolError) as e1:
-        engine.submit(job(profile="juice-shop"))
+        engine.submit(job(profile="juice-shop"), engine.instance_id)
     assert e1.value.code is ErrorCode.UNKNOWN_PROFILE
     with pytest.raises(ProtocolError) as e2:
-        engine.submit(job(scenario="training-lab-v1/scenario-9"))
+        engine.submit(job(scenario="training-lab-v1/scenario-9"), engine.instance_id)
     assert e2.value.code is ErrorCode.SCENARIO_MISMATCH
 
 
 def test_duplicate_submit_does_not_run_twice(engine: LabEngine, target: FakeTarget) -> None:
     target.gate.clear()
     j = job()
-    first = engine.submit(j)
-    second = engine.submit(j)
+    first = engine.submit(j, engine.instance_id)
+    second = engine.submit(j, engine.instance_id)
     assert first["duplicate"] is False and second["duplicate"] is True
     target.gate.set()
     finish(engine, j)
-    third = engine.submit(j)  # и после завершения повтор не запускает прогон
+    third = engine.submit(j, engine.instance_id)  # и после завершения повтор не запускает прогон
     assert third["duplicate"] is True and third["state"] == "COMPLETED"
     assert target.calls.count(("GET", "/")) == 1
 
 
 def test_same_audit_id_with_different_job_rejected(engine: LabEngine) -> None:
     j = job()
-    engine.submit(j)
+    engine.submit(j, engine.instance_id)
     with pytest.raises(ProtocolError):
-        engine.submit(Job(j.audit_id, PROFILE, "GRAY_BOX", SCENARIO))
+        engine.submit(Job(j.audit_id, PROFILE, "GRAY_BOX", SCENARIO), engine.instance_id)
 
 
 def test_only_one_active_run(engine: LabEngine, target: FakeTarget) -> None:
     target.gate.clear()
-    engine.submit(job())
+    engine.submit(job(), engine.instance_id)
     with pytest.raises(ProtocolError) as exc:
-        engine.submit(job())
+        engine.submit(job(), engine.instance_id)
     assert exc.value.code is ErrorCode.BUSY
 
 
 def test_stop_is_confirmed_only_after_thread_ends(engine: LabEngine, target: FakeTarget) -> None:
     target.gate.clear()  # прогон «завис» на шаге
     j = job()
-    engine.submit(j)
+    engine.submit(j, engine.instance_id)
     assert engine.stop(j.audit_id)["state"] == "STOPPING"
     assert engine.status(j.audit_id)["state"] == "STOPPING"  # поток ещё работает
     with pytest.raises(ProtocolError) as exc:
@@ -173,15 +173,19 @@ def test_stop_is_confirmed_only_after_thread_ends(engine: LabEngine, target: Fak
 
 def test_unknown_audit_and_instance_id(engine: LabEngine) -> None:
     other = uuid.uuid4()
-    assert engine.status(other) == {"ok": True, "instance": engine.instance_id, "state": "UNKNOWN"}
-    assert engine.stop(other)["state"] == "UNKNOWN"
+    assert engine.status(other) == {
+        "ok": True,
+        "instance": engine.instance_id,
+        "audit_id": str(other),
+        "state": "UNKNOWN",
+    }
     assert LabEngine(lambda: lambda m, p, b: 200, lambda: None).instance_id != engine.instance_id
 
 
 def test_gray_box_without_credentials_rejected(target: FakeTarget) -> None:
     eng = LabEngine(target.http, lambda: None)
     with pytest.raises(ProtocolError) as exc:
-        eng.submit(job("GRAY_BOX"))
+        eng.submit(job("GRAY_BOX"), eng.instance_id)
     assert exc.value.code is ErrorCode.CREDENTIALS_UNAVAILABLE
 
 
@@ -203,7 +207,7 @@ def test_scenario_failure_codes() -> None:
 def test_credentials_not_logged(engine: LabEngine, caplog: pytest.LogCaptureFixture) -> None:
     caplog.set_level(logging.DEBUG)
     j = job("GRAY_BOX")
-    engine.submit(j)
+    engine.submit(j, engine.instance_id)
     finish(engine, j)
     for record in caplog.records:
         assert CREDS[0] not in record.getMessage() and CREDS[1] not in record.getMessage()
@@ -231,3 +235,75 @@ def test_step_delay_is_interrupted_by_stop() -> None:
 
     out = run_scenario(TRAINING_LAB_V1, "BLACK_BOX", http, None, stop, step_delay_s=5.0)
     assert out.outcome == "STOPPED" and calls == ["/"]
+
+
+# --- ревью PR #6: C1, C2, сессия ------------------------------------------------------------------
+
+
+def test_submit_to_other_instance_is_rejected(engine: LabEngine, target: FakeTarget) -> None:
+    with pytest.raises(ProtocolError) as exc:
+        engine.submit(job(), str(uuid.uuid4()))
+    assert exc.value.code is ErrorCode.INSTANCE_MISMATCH
+    assert target.calls == []
+
+
+def test_stop_before_submit_leaves_tombstone(engine: LabEngine, target: FakeTarget) -> None:
+    j = job("GRAY_BOX")
+    stopped = engine.stop(j.audit_id)  # отмена при неподтверждённом submit
+    assert stopped["state"] == "STOPPED"
+    late = engine.submit(j, engine.instance_id)  # запоздалый submit после запроса остановки
+    assert late["duplicate"] is True and late["state"] == "STOPPED"
+    assert target.calls == []  # прогон не запускался
+    assert engine.ping()["active_audit_id"] is None
+    res = engine.result(j.audit_id)["result"]
+    assert isinstance(res, dict) and res["outcome"] == "STOPPED" and res["steps_total"] == 0
+
+
+def test_shutdown_rejects_new_jobs_but_answers_status(
+    engine: LabEngine, target: FakeTarget
+) -> None:
+    target.gate.clear()
+    j = job()
+    engine.submit(j, engine.instance_id)
+    engine.begin_shutdown()
+    with pytest.raises(ProtocolError) as exc:
+        engine.submit(job(), engine.instance_id)
+    assert exc.value.code is ErrorCode.SHUTTING_DOWN
+    assert engine.status(j.audit_id)["state"] == "STOPPING"
+    target.gate.set()
+    assert engine.wait_idle(5)
+    assert engine.status(j.audit_id)["state"] == "STOPPED"
+
+
+def test_gray_box_cancel_closes_lab_session() -> None:
+    stop = threading.Event()
+    calls: list[tuple[str, str]] = []
+
+    def http(m: str, p: str, b: bytes | None) -> int:
+        calls.append((m, p))
+        if p == "/login" and m == "POST":
+            return 303
+        if p == "/account":
+            stop.set()  # отмена после входа
+            return 200
+        return 200
+
+    out = run_scenario(TRAINING_LAB_V1, "GRAY_BOX", http, CREDS, stop)
+    assert out.outcome == "STOPPED"
+    assert calls[-1] == ("POST", "/logout")  # сессия закрыта на сервере
+
+
+def test_gray_box_failure_after_login_closes_session() -> None:
+    calls: list[tuple[str, str]] = []
+
+    def http(m: str, p: str, b: bytes | None) -> int:
+        calls.append((m, p))
+        if (m, p) == ("POST", "/login"):
+            return 303
+        if p == "/account/profile":
+            return 500
+        return 200
+
+    out = run_scenario(TRAINING_LAB_V1, "GRAY_BOX", http, CREDS, threading.Event())
+    assert out.error_code == "SCENARIO_FAILED"
+    assert calls[-1] == ("POST", "/logout")

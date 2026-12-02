@@ -150,3 +150,20 @@ def test_load_credentials(tmp_path: Path) -> None:
     bad.write_text(json.dumps({"username": "", "password": "p"}), encoding="utf-8")
     with pytest.raises(ValueError, match="некорректен"):
         load_credentials(bad)
+
+
+@pytest.mark.parametrize(
+    ("body", "content_type"),
+    [
+        (b"a=1&b=2&c=3&d=4&e=5&f=6", "application/x-www-form-urlencoded"),  # слишком много полей
+        (b"username=\xff\xfe&password=x", "application/x-www-form-urlencoded"),  # не UTF-8
+        (b"username=a&username=b&password=x", "application/x-www-form-urlencoded"),  # повтор
+        (b"garbage-without-equals", "application/x-www-form-urlencoded"),
+        (b'{"username": "a", "password": "b"}', "application/json"),
+        (b"username=a&password=b", "text/plain"),
+    ],
+)
+def test_malformed_login_body_is_400(client: TestClient, body: bytes, content_type: str) -> None:
+    r = client.post("/login", content=body, headers={"content-type": content_type})
+    assert r.status_code == 400
+    assert client.get("/account").status_code == 401
