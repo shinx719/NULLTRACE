@@ -30,6 +30,7 @@ Backend (из каталога `backend/`):
 
 ```bash
 uv sync --locked
+uv run nulltrace-migrate          # создать/обновить SQLite в ./data (NULLTRACE_DATA_DIR)
 uv run uvicorn nulltrace.main:app --host 127.0.0.1 --port 8000
 ```
 
@@ -50,10 +51,18 @@ npm run dev
 docker compose up --build --detach --wait
 curl http://127.0.0.1:8000/health        # backend
 curl http://127.0.0.1:8080/api/health    # через nginx frontend
-docker compose down
+docker compose down                      # данные SQLite остаются в volume nulltrace_data
 ```
 
 Frontend доступен по адресу http://127.0.0.1:8080.
+
+Сервис `migrate` при каждом запуске применяет миграции Alembic к БД в volume `data` и завершается;
+backend стартует только после его успешного завершения. `docker compose down --volumes` **удаляет** БД.
+
+Проверка хранения и hardening запускается в **отдельном** тестовом проекте и не затрагивает рабочую БД:
+`bash .github/scripts/compose-persistence-check.sh` (уникальный проект `nulltrace-test-…`, override
+`compose.test.yaml`, порты `127.0.0.1:18000/18080`, собственный volume; по завершении скрипт удаляет только
+свои ресурсы и проверяет, что ничего не осталось).
 
 ## Проверки (то же самое выполняет CI)
 

@@ -2,6 +2,18 @@
 
 Каркас (T-009): FastAPI-приложение, в котором есть только `GET /health`. Функционала сканирования нет.
 
+## Хранение данных (T-012)
+
+- SQLite + SQLAlchemy 2.x, миграции Alembic (`src/nulltrace/db/migrations`), начальная ревизия `0001`.
+- Путь к БД: `NULLTRACE_DATA_DIR` (по умолчанию `./data`) → `<dir>/nulltrace.db`; для особых случаев
+  `NULLTRACE_DATABASE_URL` (только `sqlite…`).
+- `uv run nulltrace-migrate` — применить миграции; `uv run nulltrace-migrate --check` — код 1, если БД не на head.
+- Внешние ключи SQLite включаются на каждом соединении; транзакции начинаются явным `BEGIN`.
+- Все даты — UTC (`UTCDateTime`: значения без часового пояса отклоняются).
+- Новая миграция: `uv run python -c "from alembic import command; from nulltrace.db.migrate import alembic_config;
+  command.revision(alembic_config('sqlite:///./data/dev.db'), message='...', autogenerate=True)"` на БД,
+  приведённой к head; тест `test_models_match_migrations` ловит забытые миграции.
+
 ## Маршруты
 
 | Маршрут | Происхождение | Назначение |

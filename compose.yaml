@@ -1,9 +1,10 @@
-# NULLTRACE — базовая конфигурация Docker Compose (каркас T-009).
-# Правила безопасности (D-010, SECURITY.md):
+# NULLTRACE — конфигурация Docker Compose.
+# Правила безопасности (D-010, D-011, SECURITY.md):
 #   - порты публикуются только на 127.0.0.1;
 #   - Docker socket в контейнеры не передаётся, privileged не используется;
 #   - все capabilities сброшены, no-new-privileges, корневая ФС только для чтения;
-#   - процессы работают от непривилегированных пользователей.
+#   - процессы работают от непривилегированных пользователей;
+#   - запись разрешена только в /data (именованный volume с SQLite) и tmpfs /tmp.
 name: nulltrace
 
 x-hardening: &hardening
@@ -13,13 +14,32 @@ x-hardening: &hardening
   restart: unless-stopped
 
 services:
+  # Одноразовый сервис: применяет миграции Alembic к БД в volume и завершается (T-012).
+  migrate:
+    <<: *hardening
+    restart: "no"
+    build:
+      context: ./backend
+    image: nulltrace-backend:dev
+    command: ["nulltrace-migrate"]
+    volumes:
+      - data:/data
+    tmpfs:
+      - /tmp
+    network_mode: none
+
   backend:
     <<: *hardening
     build:
       context: ./backend
     image: nulltrace-backend:dev
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
     ports:
       - "127.0.0.1:8000:8000"
+    volumes:
+      - data:/data
     tmpfs:
       - /tmp
     networks: [app]
@@ -41,3 +61,7 @@ services:
 networks:
   app:
     driver: bridge
+
+volumes:
+  # Постоянное хранилище SQLite (REQ-041). Удаляется только явно: docker compose down --volumes.
+  data:
