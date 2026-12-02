@@ -35,6 +35,7 @@ def test_health_rejects_post() -> None:
 # вместе с этим списком обновляются README и docs/API.md.
 EXPECTED_API_ROUTES = {
     ("GET", "/health"),
+    ("GET", "/v1/lab-profiles"),
     ("GET", "/v1/targets"),
     ("POST", "/v1/targets"),
     ("GET", "/v1/targets/{target_id}"),

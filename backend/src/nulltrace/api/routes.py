@@ -15,13 +15,15 @@ from nulltrace.api.schemas import (
     AuditOut,
     AuditPage,
     ErrorResponse,
+    LabProfileOut,
     TargetCreate,
     TargetOut,
     TargetPage,
     TargetUpdate,
 )
 from nulltrace.audits.service import AuditService
-from nulltrace.db.models import Audit
+from nulltrace.db.models import Audit, AuditMode
+from nulltrace.lab.registry import list_profiles
 
 ERRORS: dict[int | str, dict[str, object]] = {
     code: {"model": ErrorResponse} for code in (403, 404, 409, 422, 503)
@@ -44,6 +46,24 @@ def _audit_out(service: AuditService, audit: Audit) -> AuditOut:
     out = AuditOut.model_validate(audit)
     out.cancel_requested = service.cancel_requested(audit.id)
     return out
+
+
+# --- учебные профили -------------------------------------------------------------------------
+
+
+@router.get("/lab-profiles", response_model=list[LabProfileOut], tags=["lab"])
+def get_lab_profiles() -> list[LabProfileOut]:
+    return [
+        LabProfileOut(
+            id=p.id,
+            name=p.display_name,
+            description=p.description,
+            scenario_version=p.scenario_version,
+            supported_modes=[AuditMode(m) for m in p.supported_modes],
+            available=p.available,
+        )
+        for p in list_profiles()
+    ]
 
 
 # --- цели --------------------------------------------------------------------------------------

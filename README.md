@@ -64,6 +64,18 @@ backend стартует только после его успешного за�
 `compose.test.yaml`, порты `127.0.0.1:18000/18080`, собственный volume; по завершении скрипт удаляет только
 свои ресурсы и проверяет, что ничего не осталось).
 
+## Учебная лаборатория (T-014)
+
+```bash
+bash lab/scripts/generate-lab-secrets.sh                                   # локальные учебные учётные данные (вне Git)
+docker compose -f compose.yaml -f compose.lab.yaml up --build --detach --wait
+bash lab/scripts/lab-check.sh                                              # изоляция, транспорт, сценарии
+docker compose -f compose.yaml -f compose.lab.yaml down --volumes
+```
+
+Описание профиля и сценариев — [`docs/lab/training-lab-v1.md`](docs/lab/training-lab-v1.md). Лаборатория работает
+только во внутренней сети без выхода наружу; запуск аудита из API до T-015 отвечает 503.
+
 ## API
 
 Описание маршрутов, ошибок и защиты — [`docs/API.md`](docs/API.md). Пока исполнитель аудита не

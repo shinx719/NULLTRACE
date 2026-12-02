@@ -56,6 +56,17 @@ class AuditCreate(StrictInput):
     mode: AuditMode
 
 
+class LabProfileOut(BaseModel):
+    """Только безопасные данные для интерфейса: без адресов, секретов и путей файлов."""
+
+    id: str
+    name: str
+    description: str
+    scenario_version: str
+    supported_modes: list[AuditMode]
+    available: bool
+
+
 class TargetOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 

@@ -1,0 +1,47 @@
+[project]
+name = "nulltrace-training-app"
+version = "1.0.0"
+description = "NULLTRACE Training Lab: учебное приложение профиля training-lab-v1 (только вымышленные данные)"
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "fastapi>=0.165,<0.166",
+    "uvicorn>=0.55,<0.56",
+]
+
+[dependency-groups]
+dev = [
+    "httpx2>=2.17,<2.18",
+    "mypy>=2.4,<2.5",
+    "pytest>=9.2,<9.3",
+    "ruff>=0.17.6,<0.18",
+]
+
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/training_app"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra --strict-markers"
+filterwarnings = ["error"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "W", "F", "I", "B", "UP", "S", "N", "SIM", "RUF"]
+ignore = ["RUF001", "RUF002", "RUF003"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+files = ["src", "tests"]

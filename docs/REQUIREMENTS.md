@@ -95,4 +95,5 @@
 | Требования | Где реализовано | Статус |
 |---|---|---|
 | REQ-011, REQ-012 (хранение), REQ-023, REQ-024 (схема), REQ-041, REQ-042, REQ-043 (backend) | T-012 | ACCEPTED |
-| REQ-001, REQ-003, REQ-004, REQ-010, REQ-011, REQ-012, REQ-013 (фиксация версий), REQ-014, REQ-015 | T-013 (`docs/API.md`, `ARCHITECTURE.md` §7) | REVIEW |
+| REQ-001, REQ-003, REQ-004, REQ-010, REQ-011, REQ-012, REQ-013 (фиксация версий), REQ-014, REQ-015 | T-013 (`docs/API.md`, `ARCHITECTURE.md` §7) | ACCEPTED |
+| REQ-001 (реестр и `/v1/lab-profiles`), REQ-002, REQ-021, REQ-043, REQ-044, REQ-045 (лаборатория) | T-014 (`ARCHITECTURE.md` §8, `docs/lab/training-lab-v1.md`) | REVIEW |
