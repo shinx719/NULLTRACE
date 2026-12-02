@@ -22,10 +22,12 @@
 | T-001 | Исследование существующих решений и open-source инструментов | ChatGPT | PLANNED | Определяются ChatGPT |
 | T-002 | Утверждение концепции, требований, архитектуры и стека | Владелец + ChatGPT | PLANNED | Записи в DECISIONS.md, заполненные REQUIREMENTS.md и ARCHITECTURE.md |
 | T-003 | Решение по видимости репозитория (Q-001) | Владелец | ACCEPTED | Решение D-004 записано в DECISIONS.md |
-| T-004 | Подготовка WSL2 + Ubuntu 24.04 + Docker Engine + Compose (D-006) | Claude + владелец (шаги с правами администратора) | REVIEW | См. ниже; доказательства в `docs/ENVIRONMENT.md` §7 |
+| T-004 | Подготовка WSL2 + Ubuntu 24.04 + Docker Engine + Compose (D-006) | Claude + владелец (шаги с правами администратора) | ACCEPTED (с замечаниями → T-008) | См. ниже; ревью `docs/reviews/2026-12-02-T-004-review.md` |
 | T-005 | Интеграция Gitleaks в CI (после появления CI) | Claude | PLANNED | CI запускает Gitleaks на каждый PR и push в `main`; найденная утечка роняет проверку; есть тест с фиктивным секретом в отдельной ветке; см. `SECURITY.md` §2 |
 | T-006 | Проверка отдельной версии Python через uv (замечание R-2) | Claude | ACCEPTED | Результат: `docs/ENVIRONMENT.md` §5 |
 | T-007 | Перенос кэша uv на D: (D-007) | Claude | ACCEPTED | `UV_CACHE_DIR=D:\uv\cache` (пользовательская переменная); `uv cache dir` → `D:\uv\cache`; интерпретаторы и venv не тронуты |
+| T-008 | Остаточные замечания ревью T-004 (R-1…R-5) | Claude | IN_PROGRESS: R-1, R-3, R-4, R-5 выполнены; R-2 (удаление пользователя из группы `docker`) ждёт согласия владельца | `verify.sh` и `install-docker.sh` без проверок через конвейеры, оба проходят; пользователь не в группе `docker` (проверка в новой сессии); в документации и скриптах нет путей к репозиторию |
+| T-009 | Каркас приложения (backend/frontend, uv + lock, FastAPI `/health`, React, Compose, тест, линтеры, CI + Gitleaks, README) | Claude | PLANNED: ждёт подтверждения стека D-010 владельцем | Определены архитектором; работа в ветке + PR, без мержа до ревью |
 
 ## T-004 — критерии приёмки
 

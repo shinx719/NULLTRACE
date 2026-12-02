@@ -185,3 +185,25 @@ Docker и containerd физически хранятся в `D:\WSL\Ubuntu-24.04
 - Пользователь Linux добавлен в группу `docker`: `docker run hello-world` от его имени работает.
 - Особенность Git Bash: при вызове `wsl.exe ... /path` нужен `MSYS_NO_PATHCONV=1`, иначе пути вида `/etc/...`
   подменяются на пути Git for Windows. В PowerShell этой проблемы нет.
+
+## 8. T-008: точные версии пакетов и повторная проверка (2026-12-02)
+
+`dpkg-query -W -f='${Package} ${Version}\n' ...`:
+
+| Пакет | Версия |
+|---|---|
+| docker-ce | 5:29.10.1-1~ubuntu.24.04~noble |
+| docker-ce-cli | 5:29.10.1-1~ubuntu.24.04~noble |
+| docker-compose-plugin | 5.8.1-1~ubuntu.24.04~noble |
+| docker-buildx-plugin | 0.39.1-1~ubuntu.24.04~noble |
+| containerd.io | 2.4.2-4~ubuntu.24.04~noble |
+| docker-ce-rootless-extras | 5:29.10.1-1~ubuntu.24.04~noble (подтянут зависимостью, не используется) |
+
+Проверки после переписывания скриптов (команды выполнялись из корня репозитория):
+
+| Команда | Результат |
+|---|---|
+| `bash -n infra/wsl/install-docker.sh`, `bash -n infra/wsl/verify.sh` | синтаксис корректен |
+| `wsl -d Ubuntu-24.04 -u root -- bash infra/wsl/install-docker.sh` (повторно) | exit 0; «0 newly installed», отпечаток ключа подтверждён, Docker API только через unix-сокет |
+| `wsl -d Ubuntu-24.04 -u root -- bash infra/wsl/verify.sh` | exit 0, «ВСЕ ПРОВЕРКИ ПРОЙДЕНЫ» |
+| Негативный тест: `wsl ... -- env DOCKER_HOST=unix:///nonexistent.sock bash infra/wsl/verify.sh` | exit 1, `FAIL: команда 'docker version ...' завершилась с кодом 1`: ошибка не маскируется |
