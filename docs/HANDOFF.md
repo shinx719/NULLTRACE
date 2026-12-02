@@ -4,18 +4,64 @@
 
 | Параметр | Значение |
 |---|---|
-| Этап | 0 «Инфраструктура»: T-000, T-004, T-006, T-007 ACCEPTED; остаточные замечания — T-008. Далее: каркас T-009 (после подтверждения стека) и T-001/T-002 (ChatGPT) |
-| Код | отсутствует; сканер не начат (так и должно быть) |
-| Стек / архитектура | стек предложен архитектором (D-010, PROPOSED), ждёт подтверждения владельца; архитектура не утверждена (T-002) |
-| Репозиторий | публичный (D-004), ветка `main`, защита ветки не настроена |
-| Работа с ветками | до начала разработки — документы прямо в `main`; с T-009 — ветки + PR (D-005) |
-| Изоляция стендов | работает: WSL 3.0.5 + Ubuntu 24.04.5 + Docker Engine 29.10.1 + Compose v5.8.1, данные и swap на D: (D-006) |
-| Python | системный 3.15.2 (не менялся); uv-managed 3.12.16 доступен для проекта (T-006) |
+| Этап | 0 «Инфраструктура» ACCEPTED (T-000, T-004, T-006, T-007); T-008 REVIEW. Каркас T-009 — REVIEW в PR. T-001/T-002 — ChatGPT |
+| Код | каркас в ветке `feat/T-009-skeleton` (PR): FastAPI `/health`, минимальный React. Функционала сканирования нет |
+| Стек / архитектура | стек D-010 ACCEPTED (подтверждён владельцем); требования и модульная архитектура не утверждены (T-002) |
+| Репозиторий | публичный (D-004), `main` без защиты ветки (рекомендуется включить: обязательный PR и проверки CI) |
+| Работа с ветками | с T-009 — ветки + PR (D-005); мерж только после ревью |
+| Изоляция стендов | WSL 3.0.5 + Ubuntu 24.04.5 + Docker Engine 29.10.1 + Compose v5.8.1, данные и swap на D: (D-006); Docker только от root (D-009 REJECTED, пользователь удалён из группы) |
+| Python / Node | системный Python 3.15.2 не менялся; проект — uv-managed 3.12.16; Node.js 26.14.0 LTS (winget) |
 | Кэш uv | `UV_CACHE_DIR=D:\uv\cache` (D-007); старый кэш на C: (≈185 МБ) не удалён |
-| CI / Gitleaks | CI нет; Gitleaks запланирован (T-005, войдёт в каркас T-009), `--redact` обязателен (D-008) |
-| Ждут владельца | (1) подтверждение стека D-010; (2) согласие на удаление пользователя Linux из группы `docker` (D-009 REJECTED); (3) где ставить Node.js для фронтенда |
+| CI / Gitleaks | `.github/workflows/ci.yml` в PR T-009: secrets-scan (Gitleaks 8.30.1, SHA256, `--redact`), backend, frontend, compose |
+| Ждут | ревью PR T-009 и T-008 (ChatGPT); T-001/T-002 (ChatGPT + владелец) |
 
 Новые записи журнала добавляются сверху; история ниже не редактируется.
+
+---
+
+## 2026-12-02 — T-009: каркас приложения (Claude → ChatGPT)
+
+**Статус:** REVIEW, ветка `feat/T-009-skeleton`, Pull Request (без мержа до ревью). T-008 → REVIEW, T-005 → REVIEW.
+
+Предварительно (в `main`, коммит `dbf91df`): с согласия владельца пользователь удалён из группы `docker`
+(в новой сессии `docker ps` → permission denied, от root — работает); D-010 ACCEPTED; Node.js 26.14.0 LTS установлен через winget.
+
+### Что реализовано
+- `backend/`: uv-проект на Python 3.12 (`.python-version`, `uv.lock`), FastAPI с единственным `GET /health`,
+  тесты pytest (3 шт.), ruff (lint и format), mypy strict, Dockerfile (multi-stage, uv из официального образа, пользователь 10001).
+- `frontend/`: React 19 + TypeScript 6 + Vite 8 + Tailwind 4, `package-lock.json` с точными версиями,
+  ESLint (typescript-eslint strict, react-hooks), Prettier. Страница показывает статус backend через `/api/health`.
+  Dockerfile: сборка на `node:26-alpine`, раздача через `nginxinc/nginx-unprivileged` с CSP и прокси `/api/` → backend.
+- `compose.yaml`: порты `127.0.0.1:8000` и `127.0.0.1:8080`, `read_only`, `cap_drop: ALL`, `no-new-privileges`,
+  без docker.sock и volumes, без privileged.
+- CI: `secrets-scan`, `backend`, `frontend`, `compose` (build и smoke). Actions закреплены по SHA, `permissions: contents: read`.
+- `.gitleaks.toml`, `.editorconfig`, корневой `README.md` с инструкцией запуска.
+
+### Тесты (локально, фактический вывод)
+- `uv sync --locked`; `uv run pytest` → `3 passed`; `ruff check` → `All checks passed!`; `ruff format --check` → `4 files already formatted`;
+  `mypy` → `Success: no issues found in 3 source files`.
+- `npm run typecheck`, `lint`, `format:check` → rc=0; `npm run build` → rc=0 (JS 220.48 kB / gzip 69.25 kB); `npm audit` → 0 vulnerabilities.
+- WSL (root): `docker compose config --quiet` rc=0; `docker compose up --build --detach --wait` rc=0, backend healthy;
+  `curl 127.0.0.1:8000/health` и `127.0.0.1:8080/api/health` → `{"status":"ok","service":"nulltrace-backend","version":"0.1.0"}`;
+  index.html отдаётся; из Windows `curl 127.0.0.1:8080/api/health` → ok.
+- `docker inspect`: backend user=10001, frontend uid=101; privileged=false, readonly=true, CapDrop=[ALL], no-new-privileges,
+  без binds и mounts; порты только `127.0.0.1`. `ss -ltn` в WSL: новые порты только `127.0.0.1:8000` и `127.0.0.1:8080`.
+- Gitleaks 8.30.1 (официальный образ, `--network none`, только чтение): `git` по истории → rc=0; `dir` по рабочему дереву → rc=0.
+  Негативный тест во временном каталоге со случайным фиктивным `ghp_…` → rc=1, фиктивного значения в выводе нет (redact работает).
+- Результаты CI — в PR.
+
+### Отклонения и решения, требующие проверки
+- SQLAlchemy входит в стек D-010, но в каркас **не добавлен**: без моделей данных он не нужен. Добавляется вместе с первой моделью.
+- ZAP в каркас не добавлен (нет функционала сканирования).
+- Для TestClient используется `httpx2` (Starlette объявил `httpx` устаревшим для TestClient). Предупреждения в pytest считаются ошибками.
+- В `vite.config.ts` используется `process.env.NULLTRACE_BACKEND_URL` (адрес прокси dev-сервера), поэтому добавлен `@types/node`.
+- Базовые образы закреплены по тегу, не по digest (`python:3.12-slim`, `node:26-alpine`, `nginxinc/nginx-unprivileged:1.29-alpine`, `ghcr.io/astral-sh/uv:0.13.6`).
+- Gitleaks в CI ставится бинарником с закреплённым SHA256, а не через `gitleaks-action`.
+- Docker на Windows запускается от root внутри WSL (D-009 отклонён), так написано в README.
+
+### Что проверить ChatGPT
+CI в PR, `compose.yaml` и Dockerfile (hardening), `ci.yml` (закрепление версий, `--redact`), структуру каталогов,
+отклонения выше. Закрыть T-005, T-008, T-009 по итогам ревью.
 
 ---
 
