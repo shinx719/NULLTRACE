@@ -6,9 +6,9 @@
    `NULLTRACE_TRUSTED_ORIGINS`, `Origin: null` отклоняется. Без `Origin` отклоняется
    `Sec-Fetch-Site: cross-site/same-site`. Иначе 403 `FORBIDDEN_ORIGIN`. CORS не включается.
 3. **Размер тела** ≤ `MAX_BODY_BYTES` (64 КиБ). Проверяется по `Content-Length` и по фактически
-   полученным байтам (в том числе chunked, без `Content-Length`): тело читается целиком **до** вызова
-   приложения, поэтому лимит действует и для маршрутов без схемы тела (start/cancel). Иначе 413
-   `PAYLOAD_TOO_LARGE`, бизнес-операция не выполняется.
+   полученным байтам (в том числе chunked, без `Content-Length`): тело читается целиком
+   **до** вызова приложения, поэтому лимит действует и для маршрутов без схемы тела
+   (start/cancel). Иначе 413 `PAYLOAD_TOO_LARGE`, бизнес-операция не выполняется.
 4. **Неожиданные исключения** перехватываются здесь и не доходят до Starlette/Uvicorn: ответ 500
    `INTERNAL_ERROR`, в журнал — только имя типа исключения, без текста и traceback.
 5. **Журнал доступа** (`nulltrace.access`): метод, **шаблон маршрута** (например,
@@ -108,7 +108,8 @@ class ApiGuardMiddleware:
                 return
 
             # B3: тело читается целиком ДО вызова приложения и бизнес-операции — в том числе для
-            # маршрутов без схемы тела (start/cancel). Превышение лимита — 413 без вызова приложения.
+            # маршрутов без схемы тела (start/cancel). Превышение лимита — 413 без вызова
+            # приложения.
             body = await self._read_body(receive)
             if body is None:
                 await _send_error(send_tracked, ErrorCode.PAYLOAD_TOO_LARGE)

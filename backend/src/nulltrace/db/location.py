@@ -39,12 +39,16 @@ def resolve_sqlite_database(database_url: str) -> Path:
     if url.drivername not in SUPPORTED_DRIVERS:
         raise UnsupportedDatabaseUrlError("поддерживается только SQLite (sqlite:///<файл>)")
     if url.username or url.password or url.host or url.port:
-        raise UnsupportedDatabaseUrlError("URL SQLite не должен содержать пользователя, хост и порт")
+        raise UnsupportedDatabaseUrlError(
+            "URL SQLite не должен содержать пользователя, хост и порт"
+        )
     if url.query:
         raise UnsupportedDatabaseUrlError("параметры в URL SQLite не поддерживаются")
     database = url.database
     if not database or database == ":memory:" or database.startswith("file:"):
-        raise UnsupportedDatabaseUrlError("нужен путь к файлу БД (память и URI-режим не поддерживаются)")
+        raise UnsupportedDatabaseUrlError(
+            "нужен путь к файлу БД (память и URI-режим не поддерживаются)"
+        )
     path = Path(database).resolve()
     if path.is_dir():
         raise UnsupportedDatabaseUrlError("путь к БД указывает на каталог")
