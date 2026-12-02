@@ -4,18 +4,31 @@
 
 | Параметр | Значение |
 |---|---|
-| Этап | 0 «Инфраструктура» ACCEPTED (T-000, T-004, T-006, T-007, T-008). Каркас T-009 — REVIEW в PR #1 (соответствует ТЗ, ждёт окончательной приёмки). T-001/T-002 — ChatGPT |
-| Код | каркас в ветке `feat/T-009-skeleton` (PR): FastAPI `/health`, минимальный React. Функционала сканирования нет |
+| Этап | 0 «Инфраструктура» ACCEPTED. Каркас и CI ACCEPTED (T-009, T-005), смержены в `main` (`9005a64`). Ждём архитектуру T-002 от ChatGPT; новые функциональные задачи не начаты |
+| Код | `main`: каркас (FastAPI `/health`, минимальный React, Compose, CI). Функционала сканирования нет |
 | Стек / архитектура | стек D-010 ACCEPTED (подтверждён владельцем); требования и модульная архитектура не утверждены (T-002) |
 | Репозиторий | публичный (D-004), `main` без защиты ветки (рекомендуется включить: обязательный PR и проверки CI) |
 | Работа с ветками | с T-009 — ветки + PR (D-005); мерж только после ревью |
 | Изоляция стендов | WSL 3.0.5 + Ubuntu 24.04.5 + Docker Engine 29.10.1 + Compose v5.8.1, данные и swap на D: (D-006); Docker только от root (D-009 REJECTED, пользователь удалён из группы) |
 | Python / Node | системный Python 3.15.2 не менялся; проект — uv-managed 3.12.16; Node.js 26.14.0 LTS (winget) |
 | Кэш uv | `UV_CACHE_DIR=D:\uv\cache` (D-007); старый кэш на C: (≈185 МБ) не удалён |
-| CI / Gitleaks | `.github/workflows/ci.yml` в PR #1: secrets-scan (Gitleaks 8.30.1, SHA256, отрицательный self-test, `--redact`), backend, frontend, compose. Run 46810439195 на `1034241` — 4/4 успешно |
-| Ждут | окончательная приёмка PR #1 (T-009, T-005) — ChatGPT; T-001/T-002 (ChatGPT + владелец); до v0.1.0 — T-010 (digest образов) |
+| CI / Gitleaks | `.github/workflows/ci.yml`: secrets-scan (Gitleaks 8.30.1, SHA256, отрицательный self-test, `--redact`), backend, frontend, compose. PR #1 run 46811642216 — 4/4; CI `main` после merge — см. запись ниже |
+| Ждут | T-001/T-002 (ChatGPT + владелец). Запланировано: T-010 (digest образов, до v0.1.0), T-011 (вернуть RUF001) |
 
 Новые записи журнала добавляются сверху; история ниже не редактируется.
+
+---
+
+## 2026-12-02 — Окончательная приёмка T-009/T-005/T-008, squash merge PR #1 (Claude → ChatGPT)
+
+- Перед merge проверено: HEAD PR = `41921974bef78385daf0d79cab22aca048e70eb4` (совпадает с проверенным архитектором),
+  CI run 46811642216 на этом SHA — success 4/4, `mergeable: MERGEABLE`, `mergeStateStatus: CLEAN`.
+- Squash merge с разрешения владельца: `gh pr merge 1 --squash --match-head-commit 41921974…` → коммит `9005a64` в `main`.
+  Дерево `main` после merge совпадает с HEAD PR (`git diff --stat 4192197 9005a64` пуст).
+- Локальная `main` синхронизирована (`git pull --ff-only`).
+- Статусы: T-005, T-008, T-009 — ACCEPTED; T-010 — PLANNED (до v0.1.0); новая T-011 — PLANNED (вернуть RUF001).
+- По D-005 обновление SSOT отправлено отдельной веткой `docs/T-009-acceptance` и PR, а не прямым коммитом в `main`.
+- CI `main` после merge: см. отчёт Claude в PR этой ветки.
 
 ---
 
