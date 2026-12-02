@@ -16,8 +16,9 @@
   после запроса; используется при завершении приложения (shutdown);
 - `confirm_not_running(audit_id)` — подтверждение, что задание аудита не выполняется
   (используется при восстановлении после перезапуска backend);
-- результат — `ExecutionResult`: исход, безопасный код ошибки, фактическая версия движка.
-  Никаких находок, сырых данных и текстов исключений.
+- результат — `ExecutionResult`: исход, безопасный код ошибки, фактическая версия движка и
+  (T-015) наблюдения анализа `Observations` — только перечисления, идентификаторы правил, числа и
+  разрешённые пути. Сырых HTTP-данных, свободного текста движка и текстов исключений нет.
 
 Реальный исполнитель и транспорт обмена — T-014/T-015. Здесь — контракт и исполнитель
 «недоступен», который используется по умолчанию.
@@ -32,7 +33,7 @@ from dataclasses import dataclass
 from typing import Protocol, runtime_checkable
 
 from nulltrace.core.errors import ErrorCode
-from nulltrace.db.models import AuditMode
+from nulltrace.db.models import AuditMode, Confidence, HttpMethod, Severity
 
 
 @dataclass(frozen=True, slots=True)
@@ -49,11 +50,43 @@ class ExecutionOutcome(enum.StrEnum):
     STOPPED = "STOPPED"  # остановлен по запросу (отмена или тайм-аут)
 
 
+@dataclass(frozen=True, slots=True, order=True)
+class ObservedEndpoint:
+    """Запрос сценария, наблюдавшийся движком: метод, путь (без query) и код ответа.
+
+    Посещение не означает доступность ресурса: 401/403 — посещён, но не доступен.
+    """
+
+    method: HttpMethod
+    path: str
+    status: int
+
+
+@dataclass(frozen=True, slots=True)
+class ObservedFinding:
+    """Находка пассивного анализа: идентификатор правила, уровни и endpoint — без текста движка."""
+
+    engine: str
+    rule_ref: str  # alertRef ZAP: `<pluginId>` или `<pluginId>-<n>`
+    plugin_id: int
+    severity: Severity
+    confidence: Confidence
+    cwe_id: int | None
+    endpoint: ObservedEndpoint
+
+
+@dataclass(frozen=True, slots=True)
+class Observations:
+    endpoints: tuple[ObservedEndpoint, ...] = ()
+    findings: tuple[ObservedFinding, ...] = ()
+
+
 @dataclass(frozen=True, slots=True)
 class ExecutionResult:
     outcome: ExecutionOutcome
     engine_version: str
     error_code: ErrorCode | None = None
+    observations: Observations | None = None  # только при COMPLETED с движком анализа
 
 
 @runtime_checkable

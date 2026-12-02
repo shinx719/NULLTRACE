@@ -23,14 +23,28 @@
 экземпляра, не более 1000 записей (вытесняются только завершённые). Между экземплярами
 идемпотентность обеспечивает адресация `instance`, а не память исполнителя.
 
-`LabRunnerExecutor` в рабочей конфигурации T-014 **не подключается**: запуск аудита отвечает
-503 EXECUTOR_UNAVAILABLE до движка анализа (T-015).
+Наблюдения анализа (T-015, D-019). `result` содержит сводку `observations`
+(`endpoints`, `findings`, `pages`, `digest`) либо null. После конечного COMPLETED клиент получает
+страницы операцией `observations` у **того же** экземпляра и проверяет: audit_id, экземпляр, номер
+и число страниц, схему каждого элемента, количество элементов, лимиты (REQ-046) и SHA-256 всех
+элементов в порядке страниц. Любое несоответствие — FAILED/ANALYSIS_FAILED: задание уже завершено
+(остановка подтверждена), поэтому слот освобождается без ложного COMPLETED и без частичных данных.
+
+Неоднозначный отказ (ревью PR #6). Если ответ на submit потерян, а повторный submit получил отказ,
+первый submit мог быть принят. Слот не освобождается: клиент отправляет `stop` тому же экземпляру
+(«надгробие» или остановка прогона) и ждёт конечного состояния; ответ нового экземпляра означает,
+что адресат завершён.
+
+`LabRunnerExecutor` подключается при `NULLTRACE_EXECUTOR=lab` (Compose лаборатории). По умолчанию
+запуск аудита отвечает 503 EXECUTOR_UNAVAILABLE.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
+import re
 import socket
 import threading
 import time
@@ -38,8 +52,16 @@ import uuid
 from collections.abc import Callable
 from typing import Any, Protocol
 
-from nulltrace.audits.executor import ExecutionJob, ExecutionOutcome, ExecutionResult
+from nulltrace.audits.executor import (
+    ExecutionJob,
+    ExecutionOutcome,
+    ExecutionResult,
+    Observations,
+    ObservedEndpoint,
+    ObservedFinding,
+)
 from nulltrace.core.errors import ErrorCode
+from nulltrace.db.models import Confidence, HttpMethod, Severity
 
 log = logging.getLogger("nulltrace.lab.runner_client")
 
@@ -65,6 +87,7 @@ RUNNER_ERRORS = frozenset(
         "INTERNAL",
         "INSTANCE_MISMATCH",
         "SHUTTING_DOWN",
+        "ENGINE_UNAVAILABLE",
     }
 )
 REJECTIONS_BEFORE_START = frozenset(
@@ -75,16 +98,41 @@ REJECTIONS_BEFORE_START = frozenset(
         "CREDENTIALS_UNAVAILABLE",
         "SHUTTING_DOWN",
         "BAD_REQUEST",
+        "ENGINE_UNAVAILABLE",
     }
 )
 RUN_ERROR_CODES = frozenset(
-    {"SCENARIO_FAILED", "LAB_TARGET_UNREACHABLE", "CREDENTIALS_UNAVAILABLE", "EXECUTOR_ERROR"}
+    {
+        "SCENARIO_FAILED",
+        "LAB_TARGET_UNREACHABLE",
+        "CREDENTIALS_UNAVAILABLE",
+        "EXECUTOR_ERROR",
+        "ANALYSIS_FAILED",
+        "LIMIT_EXCEEDED",
+    }
 )
 # Коды прогона исполнителя → коды результата аудита backend.
 RUNNER_CODES = {
     "SCENARIO_FAILED": ErrorCode.SCENARIO_FAILED,
     "LAB_TARGET_UNREACHABLE": ErrorCode.LAB_TARGET_UNREACHABLE,
+    "ANALYSIS_FAILED": ErrorCode.ANALYSIS_FAILED,
+    "LIMIT_EXCEEDED": ErrorCode.LIMIT_EXCEEDED,
 }
+
+# Наблюдения анализа (T-015): лимиты на аудит (REQ-046) и схема элементов страниц.
+MAX_ENDPOINTS = 10000
+MAX_FINDINGS = 5000
+MAX_PAGES = 10000
+FETCH_ATTEMPTS = 20  # попыток получить страницу при потере связи
+ANALYSIS_ENGINE = "zap"
+PATH_RE = re.compile(r"/[A-Za-z0-9._~/-]{0,511}")
+RULE_REF_RE = re.compile(r"[1-9][0-9]{0,9}(-[1-9][0-9]{0,3})?")
+DIGEST_RE = re.compile(r"[0-9a-f]{64}")
+OBS_METHODS = frozenset({"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"})
+OBS_SEVERITIES = frozenset({"HIGH", "MEDIUM", "LOW", "INFO"})
+OBS_CONFIDENCES = frozenset({"CONFIRMED", "HIGH", "MEDIUM", "LOW"})
+ENDPOINT_KEYS = frozenset({"t", "m", "p", "s"})
+FINDING_KEYS = frozenset({"t", "r", "pl", "rk", "cf", "cwe", "m", "p", "s"})
 
 
 class RunnerTransportError(Exception):
@@ -200,6 +248,8 @@ def validate_reply(op: str, reply: dict[str, Any], audit_id: uuid.UUID | None) -
         raise _bad("state type")
     if op == "result" and reply.get("state") != "UNKNOWN":
         expected = expected | {"result"}
+    if op == "observations" and reply.get("state") != "UNKNOWN":
+        expected = expected | {"page", "pages", "items"}
     if set(reply) != expected:
         raise _bad("fields")
     if reply["audit_id"] != str(audit_id):
@@ -216,7 +266,73 @@ def validate_reply(op: str, reply: dict[str, Any], audit_id: uuid.UUID | None) -
         if not _str_in(state, TERMINAL):
             raise _bad("result state")
         _validate_result(reply["result"], state)
+    if op == "observations" and state != "UNKNOWN":
+        if state != "COMPLETED":
+            raise _bad("observations state")
+        page, pages, items = reply["page"], reply["pages"], reply["items"]
+        if type(page) is not int or type(pages) is not int or not 0 <= page < pages <= MAX_PAGES:
+            raise _bad("observations page")
+        if not isinstance(items, list):
+            raise _bad("observations items")
+        for item in items:
+            _validate_item(item)
     return reply
+
+
+def _int_in(value: Any, low: int, high: int) -> bool:
+    return type(value) is int and low <= value <= high
+
+
+def _validate_item(item: Any) -> None:
+    """Элемент страницы наблюдений: только перечисления, числа и разрешённые пути."""
+    if not isinstance(item, dict):
+        raise _bad("item")
+    kind = item.get("t")
+    keys = ENDPOINT_KEYS if kind == "E" else FINDING_KEYS if kind == "F" else None
+    if keys is None or set(item) != keys:
+        raise _bad("item fields")
+    path = item["p"]
+    if (
+        not _str_in(item["m"], OBS_METHODS)
+        or not isinstance(path, str)
+        or not PATH_RE.fullmatch(path)
+        or not _int_in(item["s"], 100, 599)
+    ):
+        raise _bad("item endpoint")
+    if kind == "F":
+        ref, plugin, cwe = item["r"], item["pl"], item["cwe"]
+        if (
+            not isinstance(ref, str)
+            or not RULE_REF_RE.fullmatch(ref)
+            or not _int_in(plugin, 1, 9_999_999_999)
+            or ref.split("-")[0] != str(plugin)
+            or not _str_in(item["rk"], OBS_SEVERITIES)
+            or not _str_in(item["cf"], OBS_CONFIDENCES)
+            or not (cwe is None or _int_in(cwe, 1, 999_999))
+        ):
+            raise _bad("item finding")
+
+
+def _validate_summary(summary: Any, state: str) -> None:
+    if summary is None:
+        return
+    if state != "COMPLETED":
+        raise _bad("observations without completion")
+    if not isinstance(summary, dict) or set(summary) != {
+        "endpoints",
+        "findings",
+        "pages",
+        "digest",
+    }:
+        raise _bad("observations fields")
+    if (
+        not _int_in(summary["endpoints"], 0, MAX_ENDPOINTS)
+        or not _int_in(summary["findings"], 0, MAX_FINDINGS)
+        or not _int_in(summary["pages"], 1, MAX_PAGES)
+        or not isinstance(summary["digest"], str)
+        or not DIGEST_RE.fullmatch(summary["digest"])
+    ):
+        raise _bad("observations values")
 
 
 def _validate_result(result: Any, state: str) -> None:
@@ -227,6 +343,7 @@ def _validate_result(result: Any, state: str) -> None:
         "scenario_version",
         "steps_total",
         "steps_passed",
+        "observations",
     }
     if not isinstance(result, dict) or set(result) != keys:
         raise _bad("result fields")
@@ -243,6 +360,7 @@ def _validate_result(result: Any, state: str) -> None:
     total, passed = result["steps_total"], result["steps_passed"]
     if any(type(x) is not int for x in (total, passed)) or not (0 <= passed <= total <= MAX_STEPS):
         raise _bad("result steps")
+    _validate_summary(result["observations"], state)
 
 
 class RunnerClient:
@@ -284,13 +402,65 @@ class RunnerClient:
     def result(self, audit_id: uuid.UUID) -> dict[str, Any]:
         return self._call("result", {"op": "result", "audit_id": str(audit_id)}, audit_id)
 
+    def observations(self, audit_id: uuid.UUID, page: int) -> dict[str, Any]:
+        request = {"op": "observations", "audit_id": str(audit_id), "page": page}
+        return self._call("observations", request, audit_id)
 
-def _to_result(reply: dict[str, Any]) -> ExecutionResult:
+
+class ObservationsError(Exception):
+    """Наблюдения не получены или не прошли проверку. Задание уже завершено."""
+
+    def __init__(self, code: ErrorCode = ErrorCode.ANALYSIS_FAILED) -> None:
+        super().__init__(code.value)
+        self.code = code
+
+
+def _canonical(item: dict[str, Any]) -> bytes:
+    """Каноническая форма элемента — как в `lab_runner.results.canonical`."""
+    return json.dumps(item, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode()
+
+
+def _endpoint_of(item: dict[str, Any]) -> ObservedEndpoint:
+    return ObservedEndpoint(HttpMethod(item["m"]), item["p"], item["s"])
+
+
+def build_observations(items: list[dict[str, Any]]) -> Observations:
+    """Проверенные элементы → наблюдения. Каждая находка ссылается на наблюдаемый endpoint."""
+    endpoints: list[ObservedEndpoint] = []
+    findings: list[ObservedFinding] = []
+    seen_findings: set[tuple[str, str, str]] = set()
+    for item in items:
+        endpoint = _endpoint_of(item)
+        if item["t"] == "E":
+            endpoints.append(endpoint)
+            continue
+        key = (item["r"], item["m"], item["p"])
+        if key in seen_findings:
+            raise ObservationsError()  # предварительный ключ находки повторяется
+        seen_findings.add(key)
+        findings.append(
+            ObservedFinding(
+                engine=ANALYSIS_ENGINE,
+                rule_ref=item["r"],
+                plugin_id=item["pl"],
+                severity=Severity(item["rk"]),
+                confidence=Confidence(item["cf"]),
+                cwe_id=item["cwe"],
+                endpoint=endpoint,
+            )
+        )
+    known = set(endpoints)
+    if len(known) != len(endpoints) or any(f.endpoint not in known for f in findings):
+        raise ObservationsError()
+    return Observations(tuple(endpoints), tuple(findings))
+
+
+def _to_result(reply: dict[str, Any], observations: Observations | None = None) -> ExecutionResult:
     result = reply["result"]
     engine = str(result["engine_version"] or ENGINE_VERSION_FALLBACK)[:64]
     outcome = result["outcome"]
     if outcome == "COMPLETED":
-        return ExecutionResult(ExecutionOutcome.COMPLETED, engine)
+        return ExecutionResult(ExecutionOutcome.COMPLETED, engine, observations=observations)
     if outcome == "STOPPED":
         return ExecutionResult(ExecutionOutcome.STOPPED, engine)
     code = RUNNER_CODES.get(str(result["error_code"]), ErrorCode.EXECUTOR_ERROR)
@@ -322,11 +492,15 @@ class LabRunnerExecutor:
         poll_interval_s: float = POLL_INTERVAL_S,
         stop_grace_s: float = STOP_GRACE_S,
         sleep: Callable[[float], None] = time.sleep,
+        require_analysis: bool = True,
     ) -> None:
         self._client = client
         self._poll = poll_interval_s
         self._grace = stop_grace_s
         self._sleep = sleep
+        # COMPLETED без наблюдений анализа не считается успешным аудитом (T-015). Отключается
+        # только в тестах контракта D-017, где имитация исполнителя работает без движка анализа.
+        self._require_analysis = require_analysis
 
     @property
     def engine_version(self) -> str:
@@ -347,6 +521,8 @@ class LabRunnerExecutor:
         instance: str | None = None  # экземпляр, которому адресовано задание
         accepted = False  # приём подтверждён этим экземпляром
         submit_sent = False  # submit отправлялся (возможно, без ответа)
+        submit_uncertain = False  # ответ на отправленный submit не получен
+        rejected_ambiguous = False  # отказ после неопределённого submit (ревью PR #6)
         stop_sent = False
         while True:
             try:
@@ -355,7 +531,7 @@ class LabRunnerExecutor:
                         return _stopped_before_start()  # submit не отправлялся
                     instance = str(self._client.ping()["instance"])
                 if not accepted:
-                    if stop.is_set():
+                    if stop.is_set() or rejected_ambiguous:
                         # Отмена при неподтверждённом приёме: stop создаёт у адресата «надгробие»,
                         # запоздавший submit не запустится. Ответ нового экземпляра означает,
                         # что адресат завершён и задание не выполняется.
@@ -366,12 +542,14 @@ class LabRunnerExecutor:
                         accepted = True
                         continue
                     submit_sent = True
+                    submit_uncertain = True
                     reply = self._client.submit(job, instance)
+                    submit_uncertain = False
                     if reply["instance"] != instance:
                         raise RunnerProtocolError("instance changed")
                     accepted = True
                     continue
-                if stop.is_set() and not stop_sent:
+                if (stop.is_set() or rejected_ambiguous) and not stop_sent:
                     self._client.stop(aid)
                     stop_sent = True
                 status = self._client.status(aid)
@@ -383,7 +561,9 @@ class LabRunnerExecutor:
                     final = self._client.result(aid)
                     if final["instance"] != instance or final["state"] not in TERMINAL:
                         raise RunnerProtocolError("result mismatch")
-                    return _to_result(final)
+                    if rejected_ambiguous and final["state"] == "STOPPED" and not stop.is_set():
+                        return _start_failed()  # остановка подтверждена: задание не выполняется
+                    return self._finish(aid, instance, final)
                 # UNKNOWN у того же экземпляра после подтверждённого приёма — несогласованность;
                 # это не подтверждение, ожидание продолжается.
             except RunnerTransportError as exc:
@@ -397,6 +577,14 @@ class LabRunnerExecutor:
                     log.warning("audit %s: addressed runner instance is gone", aid)
                     return _interrupted() if submit_sent else _start_failed()
                 if not accepted and exc.code in REJECTIONS_BEFORE_START:
+                    if submit_uncertain or rejected_ambiguous:
+                        # Ответ на предыдущий submit потерян: он мог быть принят. Отказ повтора
+                        # не доказывает отсутствие прогона — сначала stop тому же экземпляру.
+                        log.warning("audit %s: ambiguous rejection: %s", aid, exc.code)
+                        rejected_ambiguous = True
+                        submit_uncertain = False
+                        self._sleep(self._poll)
+                        continue
                     log.warning("audit %s: runner rejected job: %s", aid, exc.code)
                     return _start_failed()  # явный отказ в приёме: задание не запускалось
                 log.warning("audit %s: runner rejected request: %s", aid, exc.code)
@@ -405,6 +593,67 @@ class LabRunnerExecutor:
                 # слот — состояние считается неопределённым, ожидание продолжается.
                 log.warning("audit %s: unexpected adapter error: %s", aid, type(exc).__name__)
             self._sleep(self._poll)
+
+    def _finish(self, aid: uuid.UUID, instance: str, final: dict[str, Any]) -> ExecutionResult:
+        """Итог конечного состояния. Задание завершено, поэтому любой сбой получения наблюдений —
+        FAILED (без частичных данных), а не ожидание."""
+        result = final["result"]
+        if result["outcome"] != "COMPLETED":
+            return _to_result(final)
+        summary = result["observations"]
+        engine = str(result["engine_version"])[:64]
+        if summary is None:
+            if not self._require_analysis:
+                return _to_result(final)
+            log.warning("audit %s: completed without analysis observations", aid)
+            return ExecutionResult(ExecutionOutcome.FAILED, engine, ErrorCode.ANALYSIS_FAILED)
+        try:
+            observations = self._fetch_observations(aid, instance, summary)
+        except ObservationsError as exc:
+            log.warning("audit %s: observations rejected: %s", aid, exc.code)
+            return ExecutionResult(ExecutionOutcome.FAILED, engine, exc.code)
+        return _to_result(final, observations)
+
+    def _fetch_observations(
+        self, aid: uuid.UUID, instance: str, summary: dict[str, Any]
+    ) -> Observations:
+        pages = summary["pages"]
+        items: list[dict[str, Any]] = []
+        digest = hashlib.sha256()
+        for page in range(pages):
+            reply = self._fetch_page(aid, page)
+            if reply["instance"] != instance or reply["state"] != "COMPLETED":
+                raise ObservationsError()  # результаты утрачены (перезапуск или вытеснение)
+            if reply["page"] != page or reply["pages"] != pages:
+                raise ObservationsError()
+            for item in reply["items"]:
+                digest.update(_canonical(item) + b"\n")
+                items.append(item)
+                if len(items) > summary["endpoints"] + summary["findings"]:
+                    raise ObservationsError()
+        n_endpoints = sum(1 for i in items if i["t"] == "E")
+        if (n_endpoints, len(items) - n_endpoints) != (summary["endpoints"], summary["findings"]):
+            raise ObservationsError()
+        if digest.hexdigest() != summary["digest"]:
+            raise ObservationsError()
+        return build_observations(items)
+
+    def _fetch_page(self, aid: uuid.UUID, page: int) -> dict[str, Any]:
+        for attempt in range(1, FETCH_ATTEMPTS + 1):
+            try:
+                return self._client.observations(aid, page)
+            except (RunnerRejectedError, RunnerProtocolError):
+                raise ObservationsError() from None
+            except Exception as exc:
+                log.warning(
+                    "audit %s: observations page %d attempt %d failed: %s",
+                    aid,
+                    page,
+                    attempt,
+                    type(exc).__name__,
+                )
+                self._sleep(self._poll)
+        raise ObservationsError()
 
     def confirm_not_running(self, audit_id: uuid.UUID) -> bool:
         """Подтверждение для recovery.

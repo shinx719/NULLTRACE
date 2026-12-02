@@ -13,6 +13,8 @@ JSON-объект в UTF-8, завершённый `\\n`, не длиннее `M
 - `{"v": 1, "op": "status", "audit_id"}`
 - `{"v": 1, "op": "stop", "audit_id"}`
 - `{"v": 1, "op": "result", "audit_id"}`
+- `{"v": 1, "op": "observations", "audit_id", "page"}` — страница наблюдений анализа (T-015,
+  см. `results.py`); `page` — целое ≥ 0.
 
 Ответы: `{"v": 1, "ok": true, ...}` либо `{"v": 1, "ok": false, "error": "<КОД>"}`.
 `stop` для неизвестного `audit_id` создаёт запись-«надгробие» (STOPPED, прогон не запускался):
@@ -36,7 +38,8 @@ IO_TIMEOUT_S = 5.0
 PROFILE_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 SCENARIO_RE = re.compile(r"^[a-z0-9][a-z0-9_./-]{0,63}$")
 MODES = frozenset({"BLACK_BOX", "GRAY_BOX"})
-OPS = frozenset({"ping", "submit", "status", "stop", "result"})
+OPS = frozenset({"ping", "submit", "status", "stop", "result", "observations"})
+MAX_PAGES = 10000
 JOB_FIELDS = frozenset({"audit_id", "lab_profile_id", "mode", "scenario_version"})
 
 
@@ -63,6 +66,7 @@ class ErrorCode(enum.StrEnum):
     INTERNAL = "INTERNAL"
     INSTANCE_MISMATCH = "INSTANCE_MISMATCH"
     SHUTTING_DOWN = "SHUTTING_DOWN"
+    ENGINE_UNAVAILABLE = "ENGINE_UNAVAILABLE"  # движок анализа не готов: задание не принято (T-015)
 
 
 class ProtocolError(Exception):
@@ -85,6 +89,7 @@ class Request:
     audit_id: uuid.UUID | None = None
     job: Job | None = None
     instance: str | None = None  # submit: экземпляр, которому адресовано задание (C1)
+    page: int | None = None  # observations: номер страницы
 
 
 def _require_keys(obj: dict[str, Any], keys: frozenset[str]) -> None:
@@ -138,6 +143,12 @@ def decode_request(raw: bytes) -> Request:
         _require_keys(obj, frozenset({"v", "op", "instance", "job"}))
         instance = _uuid(obj["instance"])
         return Request(op, job=parse_job(obj["job"]), instance=str(instance))
+    if op == "observations":
+        _require_keys(obj, frozenset({"v", "op", "audit_id", "page"}))
+        page = obj["page"]
+        if type(page) is not int or not 0 <= page < MAX_PAGES:
+            raise ProtocolError(ErrorCode.BAD_REQUEST)
+        return Request(op, audit_id=_uuid(obj["audit_id"]), page=page)
     _require_keys(obj, frozenset({"v", "op", "audit_id"}))
     return Request(op, audit_id=_uuid(obj["audit_id"]))
 

@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# Генерация локальных учебных учётных данных лаборатории (D-012).
+# Генерация локальных секретов лаборатории (D-012, D-019).
 #
-# Файл lab/.secrets/lab_credentials.json создаётся вне Git (каталог в .gitignore) со случайными
-# значениями. Значения не печатаются. Существующий файл не перезаписывается без --force.
-# Монтируется только в training-app и lab-runner (compose.lab.yaml), только для чтения.
+# Файлы создаются вне Git (каталог lab/.secrets в .gitignore) со случайными значениями:
+#   - lab_credentials.json — учебные учётные данные (training-app и lab-runner);
+#   - zap_api_key — ключ API ZAP (ZAP и lab-runner).
+# Значения не печатаются. Существующие файлы не перезаписываются без --force.
 #
 # Использование (из корня репозитория):
 #   bash lab/scripts/generate-lab-secrets.sh [--force]
@@ -12,21 +13,34 @@ set -euo pipefail
 
 DIR="lab/.secrets"
 FILE="${DIR}/lab_credentials.json"
+KEY_FILE="${DIR}/zap_api_key"
 
 if [ "${1:-}" = "--remove" ]; then
-  rm -f "${FILE}"
-  echo "OK:   ${FILE} удалён"
-  exit 0
-fi
-
-if [ -e "${FILE}" ] && [ "${1:-}" != "--force" ]; then
-  echo "OK:   ${FILE} уже существует (для замены: --force)"
+  rm -f "${FILE}" "${KEY_FILE}"
+  echo "OK:   ${FILE} и ${KEY_FILE} удалены"
   exit 0
 fi
 
 umask 077
 mkdir -p "${DIR}"
 rand() { LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom | head -c "$1" || true; }
+
+if [ -e "${KEY_FILE}" ] && [ "${1:-}" != "--force" ]; then
+  echo "OK:   ${KEY_FILE} уже существует (для замены: --force)"
+else
+  key="$(rand 48)"
+  [ "${#key}" -eq 48 ] || { echo "FAIL: не удалось сгенерировать ключ" >&2; exit 1; }
+  printf '%s\n' "${key}" > "${KEY_FILE}.tmp"
+  chmod 0444 "${KEY_FILE}.tmp"  # читают процессы ZAP (uid 1000) и lab-runner (uid 10002)
+  mv -f "${KEY_FILE}.tmp" "${KEY_FILE}"
+  unset key
+  echo "OK:   ${KEY_FILE} создан (значение не выводится)"
+fi
+
+if [ -e "${FILE}" ] && [ "${1:-}" != "--force" ]; then
+  echo "OK:   ${FILE} уже существует (для замены: --force)"
+  exit 0
+fi
 user="trainee-$(rand 8 | tr 'A-Z' 'a-z')"
 pass="$(rand 32)"
 [ "${#pass}" -eq 32 ] || { echo "FAIL: не удалось сгенерировать значение" >&2; exit 1; }

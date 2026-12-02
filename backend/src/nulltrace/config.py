@@ -16,6 +16,10 @@ DATABASE_URL_ENV = "NULLTRACE_DATABASE_URL"
 AUDIT_TIMEOUT_ENV = "NULLTRACE_AUDIT_TIMEOUT_S"
 TRUSTED_ORIGINS_ENV = "NULLTRACE_TRUSTED_ORIGINS"
 ALLOWED_HOSTS_ENV = "NULLTRACE_ALLOWED_HOSTS"
+EXECUTOR_ENV = "NULLTRACE_EXECUTOR"
+
+# Исполнитель аудита: по умолчанию «недоступен» (503); `lab` — lab-runner в Compose лаборатории.
+EXECUTORS = ("unavailable", "lab")
 
 DEFAULT_DATA_DIR = Path("data")
 DATABASE_FILENAME = "nulltrace.db"
@@ -44,6 +48,7 @@ class Settings:
     audit_timeout_s: float = DEFAULT_AUDIT_TIMEOUT_S
     trusted_origins: tuple[str, ...] = field(default=DEFAULT_TRUSTED_ORIGINS)
     allowed_hosts: tuple[str, ...] = field(default=DEFAULT_ALLOWED_HOSTS)
+    executor: str = "unavailable"
 
 
 def sqlite_url_for(path: Path) -> str:
@@ -75,6 +80,15 @@ def _parse_list(raw: str | None, default: tuple[str, ...], env_name: str) -> tup
     return items
 
 
+def _parse_executor(raw: str | None) -> str:
+    if raw is None or raw.strip() == "":
+        return "unavailable"
+    value = raw.strip()
+    if value not in EXECUTORS:
+        raise ValueError(f"{EXECUTOR_ENV}: допустимо {', '.join(EXECUTORS)}")
+    return value
+
+
 def load_settings(environ: Mapping[str, str] | None = None) -> Settings:
     env = os.environ if environ is None else environ
     url = env.get(DATABASE_URL_ENV)
@@ -93,4 +107,5 @@ def load_settings(environ: Mapping[str, str] | None = None) -> Settings:
         allowed_hosts=_parse_list(
             env.get(ALLOWED_HOSTS_ENV), DEFAULT_ALLOWED_HOSTS, ALLOWED_HOSTS_ENV
         ),
+        executor=_parse_executor(env.get(EXECUTOR_ENV)),
     )

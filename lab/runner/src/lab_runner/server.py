@@ -73,6 +73,8 @@ def dispatch(engine: LabEngine, request: Request) -> dict[str, Any]:
         return engine.stop(request.audit_id)
     if request.op == "result":
         return engine.result(request.audit_id)
+    if request.op == "observations" and request.page is not None:
+        return engine.observations(request.audit_id, request.page)
     raise ProtocolError(ErrorCode.BAD_REQUEST)
 
 

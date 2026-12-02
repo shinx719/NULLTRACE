@@ -20,6 +20,10 @@
 причине и финализация не началась. Иначе отмена отклоняется, и ложного 202 нет.
 
 Транзакция SQLite во время выполнения не удерживается. Частичные результаты не сохраняются.
+Наблюдения анализа (T-015) записываются в той же транзакции, что и переход RUNNING → COMPLETED:
+либо аудит COMPLETED вместе со всеми endpoint и находками, либо ничего. Если записать наблюдения
+не удалось, аудит завершается FAILED/EXECUTOR_ERROR без данных — успешного аудита без результатов
+нет.
 В журналы пишутся только идентификаторы, статусы, коды и имена типов исключений — без их текста.
 """
 
@@ -34,18 +38,20 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 
-from sqlalchemy import CursorResult, update
+from sqlalchemy import CursorResult, insert, update
 from sqlalchemy.orm import Session, sessionmaker
 
+from nulltrace.analysis.catalog import fingerprint_for, remediation_for, title_for
 from nulltrace.audits.executor import (
     AuditExecutor,
     ExecutionJob,
     ExecutionOutcome,
     ExecutionResult,
+    Observations,
 )
 from nulltrace.core.errors import AUDIT_RESULT_CODES, AppError, ErrorCode
 from nulltrace.db.engine import session_scope
-from nulltrace.db.models import Audit, AuditStatus
+from nulltrace.db.models import Audit, AuditStatus, Endpoint, Finding
 from nulltrace.db.types import finish_time_expr, utcnow
 
 log = logging.getLogger("nulltrace.audits.runner")
@@ -77,6 +83,9 @@ class _ActiveRun:
 class Finalization:
     status: AuditStatus
     error_code: ErrorCode | None
+
+
+type _Rows = tuple[list[dict[str, object]], list[dict[str, object]]]
 
 
 def decide_final_state(
@@ -276,13 +285,24 @@ class AuditRunner:
             if isinstance(result, ExecutionResult) and result.engine_version
             else None
         )
+        observations = (
+            result.observations
+            if isinstance(result, ExecutionResult) and fin.status is AuditStatus.COMPLETED
+            else None
+        )
         hook = self.before_finalize
         if hook is not None:
             hook(job.audit_id)
-        self._complete(job.audit_id, fin, engine_version)
+        self._complete(job.audit_id, fin, engine_version, observations)
 
-    def _complete(self, audit_id: uuid.UUID, fin: Finalization, engine_version: str | None) -> None:
-        if self._finalize(audit_id, fin, engine_version):
+    def _complete(
+        self,
+        audit_id: uuid.UUID,
+        fin: Finalization,
+        engine_version: str | None,
+        observations: Observations | None = None,
+    ) -> None:
+        if self._finalize(audit_id, fin, engine_version, observations):
             log.info("audit %s finished: %s %s", audit_id, fin.status, fin.error_code or "")
             with self._lock:
                 self._active = None
@@ -292,8 +312,16 @@ class AuditRunner:
 
     # --- финализация ---------------------------------------------------------------------------
 
-    def _write_final(self, audit_id: uuid.UUID, values: dict[str, object]) -> int:
-        """Один атомарный UPDATE RUNNING → итог. Возвращает rowcount после успешного commit."""
+    def _write_final(
+        self,
+        audit_id: uuid.UUID,
+        values: dict[str, object],
+        rows: _Rows | None = None,
+    ) -> int:
+        """Один атомарный UPDATE RUNNING → итог и вставка наблюдений в той же транзакции.
+
+        Возвращает rowcount после успешного commit.
+        """
         with session_scope(self._factory) as s:
             result = s.execute(
                 update(Audit)
@@ -304,9 +332,57 @@ class AuditRunner:
             if not isinstance(result, CursorResult):  # pragma: no cover
                 raise TypeError("unexpected result type")
             rowcount = result.rowcount
+            if rowcount == 1 and rows is not None:
+                endpoint_rows, finding_rows = rows
+                if endpoint_rows:
+                    s.execute(insert(Endpoint), endpoint_rows)
+                if finding_rows:
+                    s.execute(insert(Finding), finding_rows)
+                self.before_commit_observations(audit_id)
         return rowcount  # commit выполнен: session_scope завершился без исключения
 
-    def _finalize(self, audit_id: uuid.UUID, fin: Finalization, engine_version: str | None) -> bool:
+    def before_commit_observations(self, audit_id: uuid.UUID) -> None:
+        """Точка инъекции сбоя записи наблюдений в тестах (вызывается до commit)."""
+
+    @staticmethod
+    def _observation_rows(audit_id: uuid.UUID, observations: Observations) -> _Rows:
+        """Минимальная проекция наблюдений в модели T-012. Ошибка каталога — исключение."""
+        ids = {e: uuid.uuid4() for e in observations.endpoints}
+        endpoint_rows: list[dict[str, object]] = [
+            {
+                "id": endpoint_id,
+                "audit_id": audit_id,
+                "method": e.method,
+                "path": e.path,
+                "status_code": e.status,
+            }
+            for e, endpoint_id in ids.items()
+        ]
+        finding_rows: list[dict[str, object]] = [
+            {
+                "id": uuid.uuid4(),
+                "audit_id": audit_id,
+                "endpoint_id": ids[f.endpoint],
+                "engine": f.engine,
+                "rule_id": f.rule_ref,
+                "fingerprint": fingerprint_for(f),
+                "title": title_for(f),
+                "severity": f.severity,
+                "confidence": f.confidence,
+                "cwe_id": f.cwe_id,
+                "remediation": remediation_for(f),
+            }
+            for f in observations.findings
+        ]
+        return endpoint_rows, finding_rows
+
+    def _finalize(
+        self,
+        audit_id: uuid.UUID,
+        fin: Finalization,
+        engine_version: str | None,
+        observations: Observations | None = None,
+    ) -> bool:
         values: dict[str, object] = {
             "status": fin.status,
             "finished_at": finish_time_expr(Audit.started_at, self._clock()),
@@ -314,9 +390,20 @@ class AuditRunner:
         }
         if engine_version:
             values["engine_version"] = engine_version[:64]
+        rows: _Rows | None = None
+        if observations is not None:
+            try:
+                rows = self._observation_rows(audit_id, observations)
+            except Exception as exc:
+                log.warning("audit %s: observations not mapped: %s", audit_id, type(exc).__name__)
+                return self._finalize(audit_id, PERSIST_FAILED, engine_version)
         for attempt in range(1, self._finalize_attempts + 1):
             try:
-                rowcount = self._write_final(audit_id, values)
+                rowcount = (
+                    self._write_final(audit_id, values)
+                    if rows is None
+                    else self._write_final(audit_id, values, rows)
+                )
             except Exception as exc:
                 log.warning(
                     "audit %s: finalize attempt %d/%d failed: %s",
@@ -333,5 +420,13 @@ class AuditRunner:
             # Аудит не в RUNNING — состояние расходится с ожидаемым; повтор не поможет.
             log.error("audit %s: finalize rowcount=%d (expected 1)", audit_id, rowcount)
             return False
+        if rows is not None:
+            # Наблюдения не записаны: аудит не может быть COMPLETED — итог без данных.
+            log.error("audit %s: observations not stored; finalizing as failed", audit_id)
+            return self._finalize(audit_id, PERSIST_FAILED, engine_version)
         log.error("audit %s: finalize failed after %d attempts", audit_id, self._finalize_attempts)
         return False
+
+
+# Итог, если наблюдения COMPLETED-аудита не удалось сохранить.
+PERSIST_FAILED = Finalization(AuditStatus.FAILED, ErrorCode.EXECUTOR_ERROR)

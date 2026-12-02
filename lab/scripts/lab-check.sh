@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Проверка NULLTRACE Training Lab (T-014): изоляция, hardening, ресурсы, транспорт, сценарии,
-# остановка, тайм-аут, потеря связи, восстановление и отсутствие секретов в журналах и хранилищах.
+# Проверка NULLTRACE Training Lab (T-014, T-015): изоляция, hardening, ресурсы, транспорт, сценарии,
+# пассивный анализ ZAP (D-019), реальные аудиты через API, остановка, тайм-аут, потеря связи,
+# восстановление и отсутствие секретов (учётные данные, ключ API ZAP) в журналах и хранилищах.
 #
 # Запуск из корня репозитория при поднятой лаборатории:
 #   bash lab/scripts/generate-lab-secrets.sh
@@ -22,6 +23,7 @@ ok()   { echo "OK:   $*"; }
 
 cid() { local id; id="$(dc ps -q "$1")"; [ -n "${id}" ] || fail "контейнер $1 не найден"; printf '%s' "${id}"; }
 TA="$(cid training-app)"; LR="$(cid lab-runner)"; BE="$(cid backend)"; FE="$(cid frontend)"
+ZP="$(cid zap)"
 PROJECT="$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}}' "${TA}")"
 LAB_NET="${PROJECT}_lab"; APP_NET="${PROJECT}_app"
 
@@ -34,15 +36,16 @@ pyexec() { docker exec -i "$1" python - "${@:2}"; }
 [[ "$(nets "${BE}")" != *"${LAB_NET}"* ]] || fail "backend подключён к сети lab"
 [[ "$(nets "${FE}")" != *"${LAB_NET}"* ]] || fail "frontend подключён к сети lab"
 [[ "$(nets "${LR}")" != *"${APP_NET}"* ]] || fail "lab-runner подключён к сети app"
-for c in "${TA}" "${LR}"; do
+[ "$(nets "${ZP}")" = "${LAB_NET} " ] || fail "zap: сети '$(nets "${ZP}")'"
+for c in "${TA}" "${LR}" "${ZP}"; do
   [ "$(docker inspect -f '{{json .HostConfig.PortBindings}}' "${c}")" = "{}" ] || fail "у контейнера лаборатории есть опубликованные порты"
 done
 [ "$(docker network inspect -f '{{.Internal}}' "${LAB_NET}")" = "true" ] || fail "сеть lab не internal"
 ipv6="$(docker network inspect -f '{{.EnableIPv6}}' "${LAB_NET}")"
-ok "сети: training-app и lab-runner только в ${LAB_NET} (internal=true, IPv6=${ipv6}); backend/frontend не в lab; портов на хосте нет"
+ok "сети: training-app, lab-runner и zap только в ${LAB_NET} (internal=true, IPv6=${ipv6}); backend/frontend не в lab; портов на хосте нет"
 
 # --- 2. Hardening, ресурсы, монтирования ---------------------------------------------------------
-check_container() {  # name cid nanocpus memory pids
+check_container() {  # name cid nanocpus memory pids [tmpfs-size]
   local name="$1" c="$2" fmt out
   fmt='{{.Config.User}}|{{.HostConfig.ReadonlyRootfs}}|{{.HostConfig.Privileged}}|{{.HostConfig.CapDrop}}|{{.HostConfig.SecurityOpt}}|{{.HostConfig.NanoCpus}}|{{.HostConfig.Memory}}|{{.HostConfig.PidsLimit}}|{{range .Mounts}}{{.Type}}:{{.Destination}};{{end}}|{{json .HostConfig.Tmpfs}}'
   out="$(docker inspect -f "${fmt}" "${c}")"
@@ -52,11 +55,18 @@ check_container() {  # name cid nanocpus memory pids
   [[ "${secopt}" == *"no-new-privileges:true"* ]] || fail "${name}: ${secopt}"
   [ "${cpu}" = "$3" ] && [ "${mem}" = "$4" ] && [ "${pids}" = "$5" ] || fail "${name}: ресурсы cpu=${cpu} mem=${mem} pids=${pids}"
   [[ "${mounts}" != *docker.sock* ]] || fail "${name}: смонтирован Docker socket"
-  [[ "${tmpfs}" == *"size=16m"* ]] || fail "${name}: tmpfs ${tmpfs}"
+  [[ "${tmpfs}" == *"size=${6:-16m}"* ]] || fail "${name}: tmpfs ${tmpfs}"
   ok "${name}: user=${user}, read_only, privileged=false, CapDrop=[ALL], no-new-privileges, NanoCpus=${cpu}, Memory=${mem}, PidsLimit=${pids}, mounts=${mounts} tmpfs=${tmpfs}"
 }
 check_container training-app "${TA}" 500000000 268435456 64
 check_container lab-runner "${LR}" 1000000000 536870912 128
+check_container zap "${ZP}" 2000000000 2147483648 256 256m
+[ "$(docker exec "${ZP}" id -u)" = "1000" ] || fail "zap: процесс не от uid 1000"
+docker exec "${ZP}" test ! -e /run/secrets/lab_credentials || fail "zap видит учебные учётные данные"
+for c in "${BE}" "${FE}" "${TA}"; do
+  docker exec "${c}" test ! -e /run/secrets/zap_api_key || fail "ключ API ZAP доступен вне ZAP и lab-runner"
+done
+ok "zap: uid 1000; ключ API ZAP — только zap и lab-runner; учебные учётные данные zap недоступны"
 
 lr_mounts="$(docker inspect -f '{{range .Mounts}}{{.Destination}} {{end}}' "${LR}")"
 [[ "${lr_mounts}" != *"/data"* ]] || fail "lab-runner: смонтирован SQLite volume"
@@ -82,7 +92,15 @@ r="$(pyexec "${LR}" "${FE_IP}" 8080 <<<"${probe}")"; [[ "${r}" == BLOCKED* ]] ||
 r="$(pyexec "${LR}" backend 8000 <<<"${probe}")"; [[ "${r}" == BLOCKED* ]] || fail "lab-runner → backend: ${r}"
 r="$(pyexec "${BE}" training-app 8080 <<<"${probe}")"; [[ "${r}" == BLOCKED* ]] || fail "backend → training-app (имя): ${r}"
 r="$(pyexec "${BE}" "${TA_IP}" 8080 <<<"${probe}")"; [[ "${r}" == BLOCKED* ]] || fail "backend → training-app ${TA_IP}:8080: ${r}"
-ok "lab-runner не достигает frontend/backend; backend не достигает training-app ни по имени, ни по IP"
+r="$(pyexec "${BE}" zap 8090 <<<"${probe}")"; [[ "${r}" == BLOCKED* ]] || fail "backend → zap: ${r}"
+BE_IP="$(docker inspect -f "{{(index .NetworkSettings.Networks \"${APP_NET}\").IPAddress}}" "${BE}")"
+for dst in "${FE_IP}:8080" "${BE_IP}:8000"; do
+  # В образе ZAP нет Python: проверка curl (код выхода ≠ 0 — соединение не установлено).
+  if docker exec "${ZP}" curl --silent --max-time 3 --output /dev/null "http://${dst}/"; then
+    fail "zap → ${dst}: соединение установлено"
+  fi
+done
+ok "lab-runner и zap не достигают frontend/backend; backend не достигает training-app и zap"
 
 routes='
 import sys
@@ -104,7 +122,45 @@ for c in "${TA}" "${LR}"; do
   r="$(pyexec "${c}" <<<"${routes}")"
   [ "${r}" = "0 0 0" ] || fail "маршрут по умолчанию или глобальный IPv6 в контейнере лаборатории: ${r}"
 done
-ok "в контейнерах лаборатории нет маршрута по умолчанию (IPv4 и IPv6) и глобальных IPv6-адресов — внешний доступ невозможен"
+# ZAP: таблицы маршрутизации читаются без Python (callhome остаётся, но выхода наружу нет).
+zr="$(docker exec "${ZP}" sh -c "awk 'NR>1 && \$2==\"00000000\"' /proc/net/route | wc -l; awk '\$1==\"00000000000000000000000000000000\" && \$2==\"00\" && \$10!=\"lo\"' /proc/net/ipv6_route 2>/dev/null | wc -l; awk '\$6!=\"lo\" && \$1 !~ /^fe80/' /proc/net/if_inet6 2>/dev/null | wc -l" | tr '\n' ' ')"
+[ "${zr}" = "0 0 0 " ] || fail "zap: маршрут по умолчанию или глобальный IPv6: ${zr}"
+ok "в контейнерах лаборатории (включая zap) нет маршрута по умолчанию (IPv4 и IPv6) и глобальных IPv6-адресов — внешний доступ невозможен"
+
+# --- 3a. ZAP: версии, состав, недоступность активного анализа и обхода (D-019) -------------------
+# Запросы к API — из lab-runner (ключ читается из его файла секрета и не печатается).
+zapcheck='
+import json, urllib.request, urllib.error
+key = open("/run/secrets/zap_api_key").read().strip()
+opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+def get(path, with_key=True):
+    req = urllib.request.Request("http://zap:8090/JSON/" + path + "/")
+    if with_key:
+        req.add_header("X-ZAP-API-Key", key)
+    try:
+        with opener.open(req, timeout=5) as r:
+            return r.status, json.loads(r.read())
+    except urllib.error.HTTPError as e:
+        return e.code, json.loads(e.read() or b"{}")
+    except OSError as e:
+        return 0, {"error": type(e).__name__}
+out = {}
+out["version"] = get("core/view/version")[1].get("version")
+addons = get("autoupdate/view/installedAddons")[1].get("installedAddons", [])
+out["addons"] = sorted(a["id"] + "@" + a["version"] for a in addons)
+out["passive_rules"] = len(get("pscan/view/scanners")[1].get("scanners", []))
+out["ascan_rules"] = len(get("ascan/view/scanners")[1].get("scanners", [None]))
+for path in ("spider/view/scans", "ajaxSpider/view/status",
+             "fuzz/view/fuzzers", "automation/view/planProgress", "script/view/listScripts"):
+    out[path.split("/")[0]] = get(path)[1].get("code", "AVAILABLE")
+status, body = get("core/view/version", with_key=False)
+out["no_key"] = "REJECTED" if status != 200 or "version" not in body else "ACCEPTED"
+print(json.dumps(out, sort_keys=True))
+'
+zj="$(pyexec "${LR}" <<<"${zapcheck}")"
+expect_zap='{"addons": ["callhome@0.23.0", "commonlib@1.45.0", "database@0.9.0", "network@0.33.0", "pscan@0.6.0", "pscanrules@79.0.0"], "ajaxSpider": "no_implementor", "ascan_rules": 0, "automation": "no_implementor", "fuzz": "no_implementor", "no_key": "REJECTED", "passive_rules": 56, "script": "no_implementor", "spider": "no_implementor", "version": "2.17.1"}'
+[ "${zj}" = "${expect_zap}" ] || fail "zap: состав или доступные компоненты: ${zj}"
+ok "zap: ZAP 2.17.1, 6 дополнений (pscan 0.6.0, pscanrules 79.0.0), 56 пассивных правил; правил активного анализа 0 (механизм ascan входит в ядро ZAP); spider/ajaxSpider/fuzz/automation/script недоступны; запрос без ключа отклонён"
 
 # --- 4. Учебное приложение внутри лаборатории ----------------------------------------------------
 web='
@@ -140,11 +196,45 @@ grep -q "another lab-runner instance holds the lock" "${WORKDIR}/second.log" || 
 docker exec "${LR}" python -c "import socket; s=socket.socket(socket.AF_UNIX); s.settimeout(2); s.connect('/run/nulltrace-lab/runner.sock'); s.sendall(b'{\"v\":1,\"op\":\"ping\"}\n'); assert b'\"ok\":true' in s.recv(4096)" || fail "сокет первого экземпляра перестал отвечать"
 ok "второй экземпляр lab-runner отклонён блокировкой (код ${second_rc}); сокет первого экземпляра работает"
 
-for sub in scenarios stop timeout orphan; do
-  out="$(docker exec "${BE}" python -m nulltrace.lab.lab_check "${sub}")" || { echo "${out}" >&2; fail "lab_check ${sub}"; }
+lab_check() {
+  local out
+  out="$(docker exec "${BE}" python -m nulltrace.lab.lab_check "$1")" || { echo "${out}" >&2; fail "lab_check $1"; }
   printf '%s\n' "${out}" | sed 's/^/      /'
+}
+zap_session='
+import json, urllib.request
+key = open("/run/secrets/zap_api_key").read().strip()
+opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+def n(path, field):
+    req = urllib.request.Request("http://zap:8090/JSON/" + path + "/", headers={"X-ZAP-API-Key": key})
+    return int(json.loads(opener.open(req, timeout=5).read())[field])
+print(n("core/view/numberOfMessages", "numberOfMessages"), n("core/view/numberOfAlerts", "numberOfAlerts"),
+      n("pscan/view/recordsToScan", "recordsToScan"))
+'
+zap_clean() { [ "$(pyexec "${LR}" <<<"${zap_session}")" = "0 0 0" ] || fail "сессия ZAP не очищена после $1"; }
+
+lab_check ready
+for sub in scenarios stop timeout orphan; do
+  lab_check "${sub}"
+  zap_clean "${sub}"
 done
-ok "сценарии BLACK_BOX/GRAY_BOX, идемпотентность, отказы, остановка, тайм-аут и recovery подтверждены"
+ok "сценарии BLACK_BOX/GRAY_BOX с наблюдениями ZAP, идемпотентность, отказы, остановка, тайм-аут и recovery подтверждены; после каждого прогона сессия ZAP пуста (сообщений 0, находок 0, очередь 0)"
+
+# --- 5a. Реальные аудиты через API backend; замер ресурсов (T-015) ------------------------------
+stats="${WORKDIR}/stats.log"
+( while :; do docker stats --no-stream --format '{{.Name}} {{.CPUPerc}} {{.MemUsage}} {{.PIDs}}' "${ZP}" "${LR}" "${TA}" >>"${stats}" 2>/dev/null; done ) &
+sampler=$!
+lab_check audits
+kill "${sampler}" 2>/dev/null || true; wait "${sampler}" 2>/dev/null || true
+zap_clean "аудитов через API"
+peak() {  # peak <container-id>: максимальные CPU % и память по выборкам docker stats
+  local name; name="$(docker inspect -f '{{.Name}}' "$1")"; name="${name#/}"
+  awk -v n="${name}" '$1==n { c=$2; sub("%","",c); if (c+0>cmax) cmax=c+0;
+    m=$3; v=m+0; if (m ~ /GiB/) v*=1024; else if (m ~ /KiB/) v/=1024; if (v>mmax) mmax=v;
+    if ($NF+0>pmax) pmax=$NF+0; k++ }
+    END { printf "CPU≤%.1f%% память≤%.0f МиБ PID≤%d (выборок %d)", cmax, mmax, pmax, k }' "${stats}"
+}
+ok "ресурсы при аудитах BLACK_BOX+GRAY_BOX+BLACK_BOX: zap $(peak "${ZP}"); lab-runner $(peak "${LR}"); training-app $(peak "${TA}")"
 
 # --- 6. Потеря связи и восстановление исполнителя -----------------------------------------------
 log="${WORKDIR}/hold.log"
@@ -174,17 +264,41 @@ PY
 )"
 [ "${active}" = "None" ] || fail "после восстановления активный прогон: ${active}"
 ok "после восстановления активных прогонов нет"
+# Перезапуск lab-runner сам по себе не подтверждает, что ZAP свободен: новый экземпляр готов только
+# после проверки версии и очистки сессии ZAP.
+lab_check ready
+zap_clean "перезапуска lab-runner"
+ok "новый экземпляр lab-runner готов только после подтверждённой очистки сессии ZAP"
+
+# --- 6a. Потеря ZAP во время прогона: нет ложного COMPLETED, движок не готов до восстановления ---
+log="${WORKDIR}/zaploss.log"
+docker exec "${BE}" python -m nulltrace.lab.lab_check analysis_loss >"${log}" 2>&1 &
+loss_pid=$!
+for _ in $(seq 1 50); do grep -q '"SUBMITTED"' "${log}" && break; sleep 0.2; done
+grep -q '"SUBMITTED"' "${log}" || { cat "${log}" >&2; fail "analysis_loss: задание не принято"; }
+dc kill -s KILL zap >/dev/null 2>&1
+wait "${loss_pid}" || { cat "${log}" >&2; fail "analysis_loss завершился с ошибкой"; }
+result="$(grep '"RESULT"' "${log}")"
+[[ "${result}" == *'"outcome": "FAILED"'* ]] || fail "после потери ZAP: ${result}"
+loss_code="$(sed -n 's/.*"error_code": "\([A-Z_]*\)".*/\1/p' <<<"${result}")"
+ok "ZAP аварийно завершён во время прогона: итог FAILED/${loss_code} (не COMPLETED), движок анализа объявлен неготовым"
+dc start zap >/dev/null 2>&1
+for _ in $(seq 1 90); do [ "$(docker inspect -f '{{.State.Health.Status}}' "${ZP}")" = healthy ] && break; sleep 2; done
+lab_check ready
+zap_clean "восстановления ZAP"
+ok "после восстановления ZAP lab-runner подтвердил версию и пустую сессию; запуск снова разрешён"
 
 # --- 7. Секреты не попадают в журналы и хранилища (C4, D3) ---------------------------------------
 # Значения читаются из локального файла и не печатаются. Закрытый отказ: отсутствующий или
 # некорректный секрет, нечитаемый файл или непроверяемый объект — провал проверки. В отчёт попадают
 # только количества, без имён файлов (имя файла может содержать чувствительное значение).
 SECRET_FILE="lab/.secrets/lab_credentials.json"
+ZAP_KEY_FILE="lab/.secrets/zap_api_key"
 SCAN="$(dirname "$0")/secret_scan.py"
-python3 -I "${SCAN}" validate "${SECRET_FILE}" >/dev/null || fail "секрет лаборатории недоступен или некорректен"
+python3 -I "${SCAN}" validate "${SECRET_FILE}" "${ZAP_KEY_FILE}" >/dev/null || fail "секреты лаборатории недоступны или некорректны"
 check_secret() {  # check_secret <описание> <файл|каталог> [минимум файлов]
   local verdict rc=0
-  verdict="$(python3 -I "${SCAN}" scan "${SECRET_FILE}" "$2" --min-files "${3:-1}")" || rc=$?
+  verdict="$(python3 -I "${SCAN}" scan --target "$2" --min-files "${3:-1}" "${SECRET_FILE}" "${ZAP_KEY_FILE}")" || rc=$?
   case "${rc}" in
     0) ;;
     1) fail "секрет лаборатории найден: $1 (${verdict})" ;;
@@ -206,6 +320,19 @@ docker exec "${LR}" test -f /run/nulltrace-lab/runner.lock -a -S /run/nulltrace-
   && [ "${nsock}" = "2" ] || fail "volume сокета: ожидались только runner.lock и runner.sock (объектов: ${nsock})"
 docker cp "${LR}:/run/nulltrace-lab/runner.lock" "${WORKDIR}/sock/runner.lock" >/dev/null
 check_secret "volume сокета" "${WORKDIR}/sock" 1 >/dev/null
-ok "логин и пароль лаборатории не найдены: журналы всех контейнеров, каталог данных backend (файлов: ${ndata}), volume сокета (runner.lock; runner.sock — сокет без содержимого)"
+
+# Ключ API ZAP не передаётся аргументами процесса и переменными окружения (docker inspect).
+docker inspect $(dc ps -q) >"${WORKDIR}/inspect.json"
+check_secret "docker inspect всех контейнеров" "${WORKDIR}/inspect.json" >/dev/null
+docker exec "${ZP}" sh -c 'cat /proc/[0-9]*/cmdline 2>/dev/null | tr "\0" " "' >"${WORKDIR}/zap-cmdline.txt"
+check_secret "аргументы процессов zap" "${WORKDIR}/zap-cmdline.txt" >/dev/null
+# Ключ допустим только в конфигурации ZAP внутри tmpfs /home/zap (не долговременное хранилище).
+zkeyfiles="$(docker exec "${ZP}" sh -c 'grep -rlF -f /run/secrets/zap_api_key /home/zap /tmp 2>/dev/null || true')"
+while IFS= read -r f; do
+  [ -z "${f}" ] && continue
+  case "${f}" in /home/zap/.ZAP/nulltrace-api.conf|/home/zap/.ZAP/config.xml) ;; *) fail "ключ API ZAP в неожиданном файле tmpfs" ;; esac
+done <<<"${zkeyfiles}"
+docker inspect -f '{{json .HostConfig.Tmpfs}}' "${ZP}" | grep -q '"/home/zap"' || fail "zap: /home/zap не tmpfs"
+ok "логин, пароль и ключ API ZAP не найдены: журналы всех контейнеров (в т. ч. ZAP — запуск, анализ, аварийная остановка, повторный запуск), docker inspect, аргументы процессов ZAP, каталог данных backend (файлов: ${ndata}), volume сокета; ключ ZAP — только в конфигурации ZAP в tmpfs (файлов с ключом: $(printf '%s' "${zkeyfiles}" | grep -c . || true))"
 
 echo "Проверка лаборатории: ПРОЙДЕНА"

@@ -114,8 +114,10 @@ def test_result_is_safe(engine: LabEngine) -> None:
         "scenario_version",
         "steps_total",
         "steps_passed",
+        "observations",  # T-015: сводка наблюдений анализа (без анализатора — None)
     }
     assert result["outcome"] == "COMPLETED"
+    assert result["observations"] is None
     assert "scenario-only" in str(result["engine_version"])
     assert CREDS[1] not in repr(res)
 

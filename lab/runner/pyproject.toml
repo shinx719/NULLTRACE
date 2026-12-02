@@ -1,6 +1,6 @@
 [project]
 name = "nulltrace-lab-runner"
-version = "0.1.0"
+version = "0.2.0"
 description = "NULLTRACE lab-runner: исполнитель учебных сценариев лаборатории (только стандартная библиотека)"
 readme = "README.md"
 requires-python = ">=3.12,<3.13"

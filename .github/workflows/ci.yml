@@ -147,7 +147,7 @@ jobs:
       - run: uv run pytest
 
   lab-compose:
-    name: lab-compose (isolation, transport, scenarios — T-014)
+    name: lab-compose (isolation, transport, scenarios, ZAP passive analysis — T-014, T-015)
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     needs: [backend, lab]
@@ -160,7 +160,7 @@ jobs:
         run: bash lab/scripts/secret-checks-selftest.sh
       # Временные учебные учётные данные только для этого прогона (D-012); удаляются в конце.
       - run: bash lab/scripts/generate-lab-secrets.sh
-      - run: python3 -I lab/scripts/secret_scan.py validate lab/.secrets/lab_credentials.json
+      - run: python3 -I lab/scripts/secret_scan.py validate lab/.secrets/lab_credentials.json lab/.secrets/zap_api_key
       - run: docker compose -f compose.yaml -f compose.lab.yaml config --quiet
       - run: docker compose -f compose.yaml -f compose.lab.yaml up --build --detach --wait --wait-timeout 240
       - name: Lab isolation, hardening, transport, scenarios, stop, connection loss, secrets

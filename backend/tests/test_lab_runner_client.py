@@ -153,13 +153,16 @@ class FakeRunner:
                     "scenario_version": "training-lab-v1/scenario-1",
                     "steps_total": 0 if job.get("tombstone") else 8,
                     "steps_passed": 0 if job.get("tombstone") else 8,
+                    "observations": None,  # T-015: имитация без движка анализа
                 },
             )
         return {"v": 1, "ok": False, "error": "BAD_REQUEST"}
 
 
 def make_executor(runner: FakeRunner, grace: float = 0.3) -> LabRunnerExecutor:
-    return LabRunnerExecutor(RunnerClient(runner), poll_interval_s=0.01, stop_grace_s=grace)
+    return LabRunnerExecutor(
+        RunnerClient(runner), poll_interval_s=0.01, stop_grace_s=grace, require_analysis=False
+    )
 
 
 def job(mode: AuditMode = AuditMode.BLACK_BOX) -> ExecutionJob:
@@ -591,6 +594,7 @@ def _result(**over: Any) -> dict[str, Any]:
         "scenario_version": "training-lab-v1/scenario-1",
         "steps_total": 8,
         "steps_passed": 8,
+        "observations": None,
     }
     res.update(over)
     return _status(state=res["outcome"], result=res)

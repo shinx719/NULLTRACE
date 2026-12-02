@@ -65,3 +65,14 @@
 
 Эти наблюдения — ожидания для дифференциального сравнения (REQ-025…REQ-027); отсутствие находки в одном
 из режимов не означает её устранения.
+
+### Фактические результаты пассивного анализа ZAP (T-015, `lab-check.sh`)
+
+| | BLACK_BOX | GRAY_BOX |
+|---|---|---|
+| Endpoints (метод + путь + код) | 8; недоступны: `GET /account`, `/account/profile`, `/account/stats`, `/account/documents` — 401 | 12 (`GET /account` — 200 и 401 после выхода) |
+| Находки (правило + endpoint) | 17 | 28 |
+| Правила | `10020-1` (Anti-clickjacking Header), `10021` (X-Content-Type-Options Header Missing), `10038-1` (Content Security Policy Header Not Set), `10202` (Absence of Anti-CSRF Tokens) | те же |
+
+Повторный BLACK_BOX даёт те же endpoints и находки. Версия движка —
+`zap/2.17.1 pscan/0.6.0 pscanrules/79.0.0`.
