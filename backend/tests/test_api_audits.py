@@ -57,8 +57,22 @@ def fake() -> Iterator[FakeExecutor]:
     executor.ack_stop.set()
 
 
+_OPEN_CLIENTS: list[TestClient] = []
+
+
+@pytest.fixture(autouse=True)
+def _close_clients() -> Iterator[None]:
+    """Клиенты работают с полным жизненным циклом приложения (блокировка, recovery, shutdown)."""
+    yield
+    while _OPEN_CLIENTS:
+        _OPEN_CLIENTS.pop().__exit__(None, None, None)
+
+
 def make_client(db_url: str, executor: Any = None, timeout_s: float = 30.0) -> TestClient:
-    return TestClient(build_app(db_url, executor, timeout_s), base_url=BASE_URL)
+    client = TestClient(build_app(db_url, executor, timeout_s), base_url=BASE_URL)
+    client.__enter__()
+    _OPEN_CLIENTS.append(client)
+    return client
 
 
 def wait_idle(client: TestClient) -> None:
@@ -396,6 +410,9 @@ def test_db_unique_index_blocks_second_runner(db_url: str, fake: FakeExecutor) -
     engine = make_engine(db_url)
     other_factory = make_session_factory(engine)
     other = AuditService(other_factory, AuditRunner(FakeExecutor(), other_factory, 30.0))
+    # Имитация второго процесса, обошедшего блокировку управляющего процесса:
+    # даже тогда второй RUNNING отклоняет SQLite.
+    other.controller_ready = True
 
     assert client.post(f"/v1/audits/{a1['id']}/start").status_code == 202
     with pytest.raises(AppError) as exc:
@@ -451,25 +468,25 @@ def _seed_after_crash(db_url: str) -> tuple[str, str, str]:
 def test_recovery_marks_running_as_interrupted(db_url: str, fake: FakeExecutor) -> None:
     _, running_id, queued_id = _seed_after_crash(db_url)
 
-    with make_client(db_url, fake) as client:  # lifespan выполняет восстановление
-        running = client.get(f"/v1/audits/{running_id}").json()
-        assert running["status"] == "FAILED"
-        assert running["error_code"] == "AUDIT_INTERRUPTED"
-        assert running["finished_at"] is not None
-        # started_at в тестовых данных позже «сейчас» (расхождение часов):
-        # finished_at не раньше него.
-        assert running["finished_at"] >= running["started_at"]
-        assert status_of(client, queued_id) == "QUEUED"  # QUEUED не теряются
-        assert client.post(f"/v1/audits/{queued_id}/start").status_code == 202
-        fake.finish.set()
-        wait_idle(client)
+    client = make_client(db_url, fake)  # lifespan выполняет восстановление
+    running = client.get(f"/v1/audits/{running_id}").json()
+    assert running["status"] == "FAILED"
+    assert running["error_code"] == "AUDIT_INTERRUPTED"
+    assert running["finished_at"] is not None
+    # started_at в тестовых данных позже «сейчас» (расхождение часов):
+    # finished_at не раньше него.
+    assert running["finished_at"] >= running["started_at"]
+    assert status_of(client, queued_id) == "QUEUED"  # QUEUED не теряются
+    assert client.post(f"/v1/audits/{queued_id}/start").status_code == 202
+    fake.finish.set()
+    wait_idle(client)
 
 
 def test_recovery_without_confirmation_blocks_new_starts(db_url: str, fake: FakeExecutor) -> None:
     fake.confirm_not_running_answer = False
     _, running_id, queued_id = _seed_after_crash(db_url)
 
-    with make_client(db_url, fake) as client:
-        assert status_of(client, running_id) == "RUNNING"
-        assert_error(client.post(f"/v1/audits/{queued_id}/start"), 409, "AUDIT_ALREADY_RUNNING")
-        assert fake.calls == 0
+    client = make_client(db_url, fake)
+    assert status_of(client, running_id) == "RUNNING"
+    assert_error(client.post(f"/v1/audits/{queued_id}/start"), 409, "AUDIT_ALREADY_RUNNING")
+    assert fake.calls == 0

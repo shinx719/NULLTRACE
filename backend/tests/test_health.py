@@ -3,12 +3,12 @@ from fastapi.testclient import TestClient
 from nulltrace import __version__
 from nulltrace.main import create_app
 
-# Доверенный хост для изменяющих запросов (T-013: защита Origin/Host). GET от Host не зависит.
+# Доверенный хост (защита Host действует для всех методов, включая GET — ревью PR #5, A6).
 TRUSTED_BASE_URL = "http://127.0.0.1"
 
 
 def test_health_returns_ok() -> None:
-    client = TestClient(create_app())
+    client = TestClient(create_app(), base_url=TRUSTED_BASE_URL)
 
     response = client.get("/health")
 
@@ -61,7 +61,7 @@ def test_route_inventory_is_explicit() -> None:
 
 
 def test_unknown_route_returns_404() -> None:
-    client = TestClient(create_app())
+    client = TestClient(create_app(), base_url=TRUSTED_BASE_URL)
 
     response = client.get("/scan")
 

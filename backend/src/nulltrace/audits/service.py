@@ -23,7 +23,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
 from nulltrace.audits.executor import ExecutionJob
-from nulltrace.audits.runner import AuditRunner
+from nulltrace.audits.runner import AuditRunner, CancelOutcome
 from nulltrace.core.errors import AppError, ErrorCode
 from nulltrace.db.engine import session_scope
 from nulltrace.db.models import Audit, AuditMode, AuditStatus, Target
@@ -61,6 +61,9 @@ class AuditService:
     def __init__(self, factory: sessionmaker[Session], runner: AuditRunner) -> None:
         self._factory = factory
         self._runner = runner
+        # True только пока приложение держит блокировку управляющего процесса и выполнило
+        # recovery (lifespan). Без этого запуск аудитов запрещён (A1).
+        self.controller_ready = False
 
     @property
     def runner(self) -> AuditRunner:
@@ -156,7 +159,25 @@ class AuditService:
             return audit
 
     def start_audit(self, audit_id: uuid.UUID) -> Audit:
-        # 1. Предварительные проверки (дают понятный код ошибки; гарантию даёт шаг 3).
+        """QUEUED → RUNNING и запуск исполнителя.
+
+        Обработка сбоев (A2):
+        - ошибка до подтверждённого перехода RUNNING (проверки, резерв, UPDATE откатился) —
+          слот освобождается, аудит остаётся QUEUED;
+        - неопределённый результат транзакции (исключение не IntegrityError на UPDATE/commit) —
+          состояние перечитывается. QUEUED → слот освобождается; RUNNING без запущенного
+          исполнителя → FAILED/EXECUTOR_START_FAILED и освобождение. Перечитать не удалось →
+          слот блокируется до перезапуска;
+        - ошибка после перехода RUNNING при создании потока супервизора — исполнитель достоверно
+          не запущен: FAILED/EXECUTOR_START_FAILED, затем освобождение. Если записать FAILED не
+          удалось — блокировка;
+        - ошибка создания рабочего потока внутри супервизора обрабатывается runner'ом
+          (FAILED/EXECUTOR_START_FAILED).
+        """
+        if not self.controller_ready:
+            raise AppError(ErrorCode.CONTROLLER_NOT_READY)
+
+        # 1. Предварительные проверки (понятный код ошибки; гарантию даёт шаг 3).
         with session_scope(self._factory) as s:
             audit = s.get(Audit, audit_id)
             if audit is None:
@@ -173,36 +194,24 @@ class AuditService:
         if not executor.available():
             raise AppError(ErrorCode.EXECUTOR_UNAVAILABLE)
 
-        # 2. Слот внутри процесса: не запускаем, пока прежний исполнитель потенциально работает.
-        if not self._runner.try_reserve(audit_id):
-            raise AppError(ErrorCode.AUDIT_ALREADY_RUNNING)
+        # 2. Слот внутри процесса (AppError при занятом/заблокированном слоте).
+        self._runner.reserve(audit_id)
 
         # 3. Атомарный переход QUEUED → RUNNING (+ повторная проверка enabled в том же UPDATE).
         try:
-            try:
-                with session_scope(self._factory) as s:
-                    changed = _rowcount(
-                        s,
-                        update(Audit)
-                        .where(
-                            Audit.id == audit_id,
-                            Audit.status == AuditStatus.QUEUED,
-                            Audit.target_id.in_(select(Target.id).where(Target.enabled.is_(True))),
-                        )
-                        .values(
-                            status=AuditStatus.RUNNING,
-                            started_at=utcnow(),
-                            engine_version=executor.engine_version[:64],
-                            scenario_version=profile.scenario_version,
-                        ),
-                    )
-            except IntegrityError:
-                raise AppError(ErrorCode.AUDIT_ALREADY_RUNNING) from None
-            if changed != 1:
-                raise self._explain_failed_start(audit_id)
-        except AppError:
-            self._runner.release(audit_id)
-            raise
+            changed = self._transition_to_running(
+                audit_id, executor.engine_version[:64], profile.scenario_version
+            )
+        except IntegrityError:
+            self._runner.release_unstarted(audit_id)
+            raise AppError(ErrorCode.AUDIT_ALREADY_RUNNING) from None
+        except Exception as exc:
+            log.warning("audit %s: start transition uncertain: %s", audit_id, type(exc).__name__)
+            self._resolve_uncertain_start(audit_id)
+            raise AppError(ErrorCode.INTERNAL_ERROR) from None
+        if changed != 1:
+            self._runner.release_unstarted(audit_id)
+            raise self._explain_failed_start(audit_id)
 
         # 4. Запуск супервизора. Транзакция уже закрыта.
         job = ExecutionJob(
@@ -213,11 +222,51 @@ class AuditService:
         )
         try:
             self._runner.launch(job)
-        except Exception:
-            log.exception("audit %s: executor start failed", audit_id)
-            self._fail_running(audit_id, ErrorCode.EXECUTOR_START_FAILED)
-            self._runner.release(audit_id)
+        except Exception as exc:
+            log.warning("audit %s: supervisor start failed: %s", audit_id, type(exc).__name__)
+            self._fail_unlaunched(audit_id)
+            raise AppError(ErrorCode.INTERNAL_ERROR) from None
         return self.get_audit(audit_id)
+
+    def _transition_to_running(
+        self, audit_id: uuid.UUID, engine_version: str, scenario_version: str
+    ) -> int:
+        with session_scope(self._factory) as s:
+            return _rowcount(
+                s,
+                update(Audit)
+                .where(
+                    Audit.id == audit_id,
+                    Audit.status == AuditStatus.QUEUED,
+                    Audit.target_id.in_(select(Target.id).where(Target.enabled.is_(True))),
+                )
+                .values(
+                    status=AuditStatus.RUNNING,
+                    started_at=utcnow(),
+                    engine_version=engine_version,
+                    scenario_version=scenario_version,
+                ),
+            )
+
+    def _resolve_uncertain_start(self, audit_id: uuid.UUID) -> None:
+        try:
+            with session_scope(self._factory) as s:
+                status = s.scalar(select(Audit.status).where(Audit.id == audit_id))
+        except Exception as exc:
+            log.warning("audit %s: state re-read failed: %s", audit_id, type(exc).__name__)
+            self._runner.mark_blocked(audit_id)
+            return
+        if status is AuditStatus.RUNNING:
+            # Переход записан, исполнитель не запускался.
+            self._fail_unlaunched(audit_id)
+        else:
+            self._runner.release_unstarted(audit_id)
+
+    def _fail_unlaunched(self, audit_id: uuid.UUID) -> None:
+        if self._fail_running(audit_id, ErrorCode.EXECUTOR_START_FAILED):
+            self._runner.release_unstarted(audit_id)
+        else:
+            self._runner.mark_blocked(audit_id)
 
     def _explain_failed_start(self, audit_id: uuid.UUID) -> AppError:
         with session_scope(self._factory) as s:
@@ -231,8 +280,10 @@ class AuditService:
     def cancel_audit(self, audit_id: uuid.UUID) -> tuple[Audit, bool]:
         """Возвращает (аудит, завершена_ли_отмена).
 
-        QUEUED → CANCELLED сразу. RUNNING — запрос остановки исполнителю; статус станет CANCELLED
-        только после подтверждения остановки (runner).
+        QUEUED → CANCELLED сразу (200). RUNNING — запрос остановки (202); статус станет CANCELLED
+        только после подтверждения остановки. Если исполнитель уже вернул результат, остановка
+        запрошена по другой причине (тайм-аут, shutdown) или финализация началась — 409, без
+        ложного подтверждения (A4).
         """
         with session_scope(self._factory) as s:
             changed = _rowcount(
@@ -248,31 +299,41 @@ class AuditService:
             return self.get_audit(audit_id), True
 
         audit = self.get_audit(audit_id)  # 404, если нет
-        if audit.status is AuditStatus.RUNNING and self._runner.request_cancel(audit_id):
+        if (
+            audit.status is AuditStatus.RUNNING
+            and self._runner.request_cancel(audit_id) is CancelOutcome.ACCEPTED
+        ):
             return self.get_audit(audit_id), False
         raise AppError(ErrorCode.INVALID_STATE_TRANSITION)
 
-    def _fail_running(self, audit_id: uuid.UUID, code: ErrorCode) -> None:
-        with session_scope(self._factory) as s:
-            s.execute(
-                update(Audit)
-                .where(Audit.id == audit_id, Audit.status == AuditStatus.RUNNING)
-                .values(
-                    status=AuditStatus.FAILED,
-                    finished_at=finish_time_expr(Audit.started_at, utcnow()),
-                    error_code=code.value,
+    def _fail_running(self, audit_id: uuid.UUID, code: ErrorCode) -> bool:
+        """RUNNING → FAILED с кодом. True только при успешном commit и rowcount = 1."""
+        try:
+            with session_scope(self._factory) as s:
+                changed = _rowcount(
+                    s,
+                    update(Audit)
+                    .where(Audit.id == audit_id, Audit.status == AuditStatus.RUNNING)
+                    .values(
+                        status=AuditStatus.FAILED,
+                        finished_at=finish_time_expr(Audit.started_at, utcnow()),
+                        error_code=code.value,
+                    ),
                 )
-                .execution_options(synchronize_session=False)
-            )
+        except Exception as exc:
+            log.warning("audit %s: fail transition error: %s", audit_id, type(exc).__name__)
+            return False
+        return changed == 1
 
     # --- восстановление после перезапуска ------------------------------------------------------
 
     def recover_after_restart(self) -> RecoveryReport:
         """RUNNING-аудиты, оставшиеся после аварийного завершения backend.
 
-        Аудит переводится в FAILED/AUDIT_INTERRUPTED только если исполнитель подтверждает, что его
-        задание не выполняется. Без подтверждения запись остаётся RUNNING и уникальный индекс
-        блокирует новые запуски (внешний исполнитель — T-014). QUEUED не затрагиваются.
+        Вызывается только под блокировкой управляющего процесса (A1). Аудит переводится в
+        FAILED/AUDIT_INTERRUPTED, только если исполнитель подтверждает, что его задание не
+        выполняется. Без подтверждения запись остаётся RUNNING и уникальный индекс блокирует
+        новые запуски (внешний исполнитель — T-014). QUEUED не затрагиваются.
         """
         with session_scope(self._factory) as s:
             running_ids = list(
@@ -286,6 +347,6 @@ class AuditService:
                 unconfirmed += 1
                 log.warning("audit %s: RUNNING after restart, stop not confirmed", audit_id)
                 continue
-            self._fail_running(audit_id, ErrorCode.AUDIT_INTERRUPTED)
-            interrupted += 1
+            if self._fail_running(audit_id, ErrorCode.AUDIT_INTERRUPTED):
+                interrupted += 1
         return RecoveryReport(interrupted=interrupted, unconfirmed=unconfirmed)

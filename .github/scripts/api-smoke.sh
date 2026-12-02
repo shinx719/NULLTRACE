@@ -62,4 +62,29 @@ resp="$(request GET "/v1/audits?limit=1")"
 [ "${resp%% *}" = "200" ] || fail "список аудитов: ${resp}"
 ok "GET /v1/audits → 200"
 
+# Host проверяется для всех методов (DNS rebinding): через указанный адрес и напрямую к backend.
+host_code() {  # host_code URL HOST
+  local code rc=0
+  code="$(curl -sS -o /dev/null -w '%{http_code}' -H "Host: $2" "$1")" || rc=$?
+  [ "${rc}" -eq 0 ] || fail "curl $1 (Host: $2): код ${rc}"
+  printf '%s' "${code}"
+}
+code="$(host_code "${BASE}/v1/targets" "rebind.attacker.example")"
+[ "${code}" = "403" ] || fail "GET с чужим Host через ${BASE}: ${code}"
+ok "GET с чужим Host через ${BASE} → 403"
+if [ -n "${BACKEND_URL:-}" ]; then
+  code="$(host_code "${BACKEND_URL}/health" "rebind.attacker.example")"
+  [ "${code}" = "403" ] || fail "GET с чужим Host напрямую к backend: ${code}"
+  ok "GET с чужим Host напрямую к backend → 403"
+  code="$(host_code "${BACKEND_URL}/health" "127.0.0.1:8000")"
+  [ "${code}" = "200" ] || fail "GET /health напрямую: ${code}"
+  ok "GET /health напрямую с доверенным Host → 200"
+fi
+
+# Тело больше 64 КиБ → 413 (nginx или backend).
+big="$(head -c 70000 /dev/zero | tr '\0' 'a')"
+resp="$(request POST /v1/targets "{\"name\":\"${big}\",\"lab_profile_id\":\"training-lab-v1\"}")"
+[ "${resp%% *}" = "413" ] || fail "тело > 64 КиБ: ${resp%% *}"
+ok "тело > 64 КиБ → 413"
+
 echo "API smoke: ПРОЙДЕН"

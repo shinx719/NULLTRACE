@@ -112,7 +112,7 @@ def test_mutating_requests_from_untrusted_sources_are_rejected(
 def test_untrusted_host_is_rejected_for_mutations(db_url: str) -> None:
     evil = TestClient(build_app(db_url), base_url="http://evil.example")
     r = evil.post("/v1/targets", json={"name": "x", "lab_profile_id": PROFILE})
-    assert_error(r, 403, "FORBIDDEN_ORIGIN")
+    assert_error(r, 403, "FORBIDDEN_HOST")
 
 
 @pytest.mark.parametrize("path", ["/start", "/cancel"])

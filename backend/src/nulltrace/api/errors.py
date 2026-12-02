@@ -1,12 +1,14 @@
 """Единый безопасный формат ошибок: `{"error": {"code", "message", "details"?}}`.
 
-Наружу не уходят тексты исключений, traceback, входные значения и детали SQLite.
-В деталях ошибок валидации — только путь поля и тип ошибки, без введённых значений.
+Наружу не уходят тексты исключений, traceback, введённые значения, имена неизвестных полей
+и детали SQLite. В деталях ошибок валидации — только путь из **известных** элементов
+(имена параметров и полей API, индексы) и тип ошибки; всё остальное заменяется на `"*"`.
+
+Неожиданные исключения перехватывает `ApiGuardMiddleware` (security.py) — до Starlette/Uvicorn.
 """
 
 from __future__ import annotations
 
-import logging
 from http import HTTPStatus
 
 from fastapi import FastAPI, Request
@@ -16,7 +18,23 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from nulltrace.core.errors import ERROR_MESSAGE, ERROR_STATUS, AppError, ErrorCode
 
-log = logging.getLogger("nulltrace.api")
+# Известные элементы пути ошибки: источники параметров и имена полей схем API.
+KNOWN_LOC = frozenset(
+    {
+        "body",
+        "query",
+        "path",
+        "header",
+        "name",
+        "lab_profile_id",
+        "enabled",
+        "target_id",
+        "mode",
+        "limit",
+        "offset",
+        "audit_id",
+    }
+)
 
 
 def error_response(code: ErrorCode, details: list[dict[str, object]] | None = None) -> JSONResponse:
@@ -27,6 +45,18 @@ def error_response(code: ErrorCode, details: list[dict[str, object]] | None = No
     return JSONResponse(status_code=int(status), content={"error": body})
 
 
+def safe_loc(loc: object) -> list[str | int]:
+    parts = loc if isinstance(loc, (list, tuple)) else ()
+    out: list[str | int] = []
+    for part in parts:
+        is_index = isinstance(part, int) and not isinstance(part, bool)
+        if is_index or (isinstance(part, str) and part in KNOWN_LOC):
+            out.append(part)
+        else:
+            out.append("*")
+    return out
+
+
 def install_error_handlers(app: FastAPI) -> None:
     @app.exception_handler(AppError)
     async def _app_error(_request: Request, exc: AppError) -> JSONResponse:
@@ -35,10 +65,7 @@ def install_error_handlers(app: FastAPI) -> None:
     @app.exception_handler(RequestValidationError)
     async def _validation(_request: Request, exc: RequestValidationError) -> JSONResponse:
         details: list[dict[str, object]] = [
-            {
-                "loc": [str(p) if not isinstance(p, int) else p for p in err.get("loc", ())],
-                "type": str(err.get("type", "value_error")),
-            }
+            {"loc": safe_loc(err.get("loc", ())), "type": str(err.get("type", "value_error"))}
             for err in exc.errors()
         ]
         return error_response(ErrorCode.VALIDATION_ERROR, details)
@@ -49,11 +76,6 @@ def install_error_handlers(app: FastAPI) -> None:
             return error_response(ErrorCode.NOT_FOUND)
         if exc.status_code == HTTPStatus.METHOD_NOT_ALLOWED:
             return error_response(ErrorCode.METHOD_NOT_ALLOWED)
-        if exc.status_code == HTTPStatus.UNPROCESSABLE_ENTITY:
+        if exc.status_code in (HTTPStatus.UNPROCESSABLE_ENTITY, HTTPStatus.BAD_REQUEST):
             return error_response(ErrorCode.VALIDATION_ERROR)
-        return error_response(ErrorCode.INTERNAL_ERROR)
-
-    @app.exception_handler(Exception)
-    async def _unexpected(_request: Request, exc: Exception) -> JSONResponse:
-        log.error("unhandled error: %s", type(exc).__name__)
         return error_response(ErrorCode.INTERNAL_ERROR)

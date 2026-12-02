@@ -23,6 +23,10 @@ class ErrorCode(enum.StrEnum):
     AUDIT_ALREADY_RUNNING = "AUDIT_ALREADY_RUNNING"
     EXECUTOR_UNAVAILABLE = "EXECUTOR_UNAVAILABLE"
     FORBIDDEN_ORIGIN = "FORBIDDEN_ORIGIN"
+    FORBIDDEN_HOST = "FORBIDDEN_HOST"
+    PAYLOAD_TOO_LARGE = "PAYLOAD_TOO_LARGE"
+    CONTROLLER_NOT_READY = "CONTROLLER_NOT_READY"
+    CONTROLLER_BLOCKED = "CONTROLLER_BLOCKED"
     INTERNAL_ERROR = "INTERNAL_ERROR"
     # Коды завершения аудита (Audit.error_code)
     AUDIT_TIMEOUT = "AUDIT_TIMEOUT"
@@ -43,6 +47,10 @@ ERROR_STATUS: dict[ErrorCode, HTTPStatus] = {
     ErrorCode.AUDIT_ALREADY_RUNNING: HTTPStatus.CONFLICT,
     ErrorCode.EXECUTOR_UNAVAILABLE: HTTPStatus.SERVICE_UNAVAILABLE,
     ErrorCode.FORBIDDEN_ORIGIN: HTTPStatus.FORBIDDEN,
+    ErrorCode.FORBIDDEN_HOST: HTTPStatus.FORBIDDEN,
+    ErrorCode.PAYLOAD_TOO_LARGE: HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
+    ErrorCode.CONTROLLER_NOT_READY: HTTPStatus.SERVICE_UNAVAILABLE,
+    ErrorCode.CONTROLLER_BLOCKED: HTTPStatus.SERVICE_UNAVAILABLE,
     ErrorCode.INTERNAL_ERROR: HTTPStatus.INTERNAL_SERVER_ERROR,
 }
 
@@ -58,6 +66,12 @@ ERROR_MESSAGE: dict[ErrorCode, str] = {
     ErrorCode.AUDIT_ALREADY_RUNNING: "Уже выполняется другой аудит.",
     ErrorCode.EXECUTOR_UNAVAILABLE: "Исполнитель аудита недоступен.",
     ErrorCode.FORBIDDEN_ORIGIN: "Запрос с недоверенного источника отклонён.",
+    ErrorCode.FORBIDDEN_HOST: "Недоверенный заголовок Host.",
+    ErrorCode.PAYLOAD_TOO_LARGE: "Тело запроса превышает допустимый размер.",
+    ErrorCode.CONTROLLER_NOT_READY: "Управляющий процесс не готов.",
+    ErrorCode.CONTROLLER_BLOCKED: (
+        "Управляющий процесс заблокирован после сбоя финализации; требуется перезапуск backend."
+    ),
     ErrorCode.INTERNAL_ERROR: "Внутренняя ошибка.",
 }
 

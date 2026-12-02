@@ -1,15 +1,26 @@
-"""Супервизор выполнения аудита внутри процесса backend.
+"""Супервизор выполнения аудита внутри управляющего процесса backend.
 
-- Слот выполнения один (REQ-004). Слот резервируется до перевода аудита в RUNNING и освобождается
-  только после того, как рабочий поток исполнителя завершился (подтверждение остановки) и итоговый
-  статус записан в БД. Главная гарантия «не более одного RUNNING» — частичный уникальный индекс
-  SQLite (`uq_audit_single_running`); слот в памяти — дополнительная защита внутри процесса.
-- Тайм-аут (REQ-015): по истечении `timeout_s` runner просит исполнителя остановиться и ждёт
-  подтверждения (возврата из `execute`). Только после этого аудит → FAILED/AUDIT_TIMEOUT.
-- Отмена RUNNING: запрос остановки; аудит → CANCELLED только после подтверждения.
-- Транзакция SQLite не удерживается во время выполнения: в БД пишутся только короткие переходы.
-- Частичные результаты не сохраняются: контракт исполнителя возвращает только исход,
-  без результатов анализа.
+Слот выполнения один (REQ-004). Главная гарантия «не более одного RUNNING» — частичный уникальный
+индекс SQLite; слот в памяти — защита внутри процесса. Межпроцессную защиту даёт блокировка
+управляющего процесса (`core.process_lock`): MVP — один управляющий процесс и один worker.
+
+Состояния слота:
+- свободен;
+- зарезервирован (до запуска супервизора; можно освободить только через `release_unstarted`);
+- выполняется;
+- финализация (итог выбран; отмена больше невозможна);
+- **заблокирован** — итог не удалось надёжно записать или состояние запуска неизвестно.
+  Слот не освобождается до перезапуска backend. При перезапуске recovery переводит RUNNING в
+  FAILED/AUDIT_INTERRUPTED после подтверждения исполнителя (`ARCHITECTURE.md` §7).
+
+Синхронизация остановки (A4). Под одной блокировкой фиксируются: причина остановки
+(CANCEL, TIMEOUT, SHUTDOWN — побеждает первая), факт возврата исполнителя (`done`)
+и начало финализации.
+Отмена принимается, только пока исполнитель не вернул результат, остановка не запрошена по другой
+причине и финализация не началась. Иначе отмена отклоняется, и ложного 202 нет.
+
+Транзакция SQLite во время выполнения не удерживается. Частичные результаты не сохраняются.
+В журналы пишутся только идентификаторы, статусы, коды и имена типов исключений — без их текста.
 """
 
 from __future__ import annotations
@@ -23,7 +34,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 
-from sqlalchemy import update
+from sqlalchemy import CursorResult, update
 from sqlalchemy.orm import Session, sessionmaker
 
 from nulltrace.audits.executor import (
@@ -32,7 +43,7 @@ from nulltrace.audits.executor import (
     ExecutionOutcome,
     ExecutionResult,
 )
-from nulltrace.core.errors import AUDIT_RESULT_CODES, ErrorCode
+from nulltrace.core.errors import AUDIT_RESULT_CODES, AppError, ErrorCode
 from nulltrace.db.engine import session_scope
 from nulltrace.db.models import Audit, AuditStatus
 from nulltrace.db.types import finish_time_expr, utcnow
@@ -43,6 +54,13 @@ log = logging.getLogger("nulltrace.audits.runner")
 class StopReason(enum.StrEnum):
     CANCEL = "CANCEL"
     TIMEOUT = "TIMEOUT"
+    SHUTDOWN = "SHUTDOWN"
+
+
+class CancelOutcome(enum.StrEnum):
+    ACCEPTED = "ACCEPTED"  # запрос остановки принят (или уже был принят ранее)
+    TOO_LATE = "TOO_LATE"  # исполнитель уже вернул результат / выбрана другая причина / финализация
+    NOT_ACTIVE = "NOT_ACTIVE"  # этот аудит не выполняется в данном процессе
 
 
 @dataclass
@@ -50,7 +68,9 @@ class _ActiveRun:
     audit_id: uuid.UUID
     stop: threading.Event = field(default_factory=threading.Event)
     reason: StopReason | None = None
-    thread: threading.Thread | None = None
+    launched: bool = False
+    done: bool = False
+    finalizing: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -62,18 +82,23 @@ class Finalization:
 def decide_final_state(
     reason: StopReason | None, result: ExecutionResult | None, crashed: bool
 ) -> Finalization:
-    """Итоговый статус по причине остановки и результату исполнителя."""
+    """Итоговый статус по зафиксированной причине остановки и результату исполнителя.
+
+    Если причина остановки была зафиксирована до возврата исполнителя, она определяет итог,
+    даже если исполнитель параллельно успел вернуть COMPLETED.
+    """
     if reason is StopReason.CANCEL:
         return Finalization(AuditStatus.CANCELLED, None)
     if reason is StopReason.TIMEOUT:
         return Finalization(AuditStatus.FAILED, ErrorCode.AUDIT_TIMEOUT)
+    if reason is StopReason.SHUTDOWN:
+        return Finalization(AuditStatus.FAILED, ErrorCode.AUDIT_INTERRUPTED)
     if crashed or result is None:
         return Finalization(AuditStatus.FAILED, ErrorCode.EXECUTOR_ERROR)
     if result.outcome is ExecutionOutcome.COMPLETED:
         return Finalization(AuditStatus.COMPLETED, None)
     if result.outcome is ExecutionOutcome.FAILED and result.error_code in AUDIT_RESULT_CODES:
         return Finalization(AuditStatus.FAILED, result.error_code)
-    # FAILED с недопустимым кодом или самопроизвольный STOPPED без запроса.
     return Finalization(AuditStatus.FAILED, ErrorCode.EXECUTOR_ERROR)
 
 
@@ -84,31 +109,30 @@ class AuditRunner:
         factory: sessionmaker[Session],
         timeout_s: float,
         clock: Callable[[], datetime] = utcnow,
+        finalize_attempts: int = 3,
+        retry_delay_s: float = 0.2,
     ) -> None:
         self.executor = executor
         self._factory = factory
         self._timeout_s = timeout_s
         self._clock = clock
+        self._finalize_attempts = finalize_attempts
+        self._retry_delay_s = retry_delay_s
         self._lock = threading.Lock()
         self._active: _ActiveRun | None = None
+        self._blocked: uuid.UUID | None = None
+        self._closing = False
         self._idle = threading.Event()
         self._idle.set()
+        # Точка для детерминированных тестов гонок: вызывается после выбора итога, до записи в БД.
+        self.before_finalize: Callable[[uuid.UUID], None] | None = None
 
-    # --- слот ----------------------------------------------------------------------------------
+    # --- состояние ----------------------------------------------------------------------------
 
-    def try_reserve(self, audit_id: uuid.UUID) -> bool:
+    @property
+    def blocked_audit_id(self) -> uuid.UUID | None:
         with self._lock:
-            if self._active is not None:
-                return False
-            self._active = _ActiveRun(audit_id=audit_id)
-            self._idle.clear()
-            return True
-
-    def release(self, audit_id: uuid.UUID) -> None:
-        with self._lock:
-            if self._active is not None and self._active.audit_id == audit_id:
-                self._active = None
-                self._idle.set()
+            return self._blocked
 
     def active_audit_id(self) -> uuid.UUID | None:
         with self._lock:
@@ -117,36 +141,92 @@ class AuditRunner:
     def wait_idle(self, timeout: float | None = None) -> bool:
         return self._idle.wait(timeout)
 
-    # --- запуск, отмена ------------------------------------------------------------------------
+    # --- слот ----------------------------------------------------------------------------------
 
-    def launch(self, job: ExecutionJob) -> None:
-        """Запустить супервизор для зарезервированного аудита (статус в БД уже RUNNING)."""
+    def reserve(self, audit_id: uuid.UUID) -> None:
+        """Зарезервировать слот или поднять AppError с причиной отказа."""
+        with self._lock:
+            if self._closing:
+                raise AppError(ErrorCode.CONTROLLER_NOT_READY)
+            if self._blocked is not None:
+                raise AppError(ErrorCode.CONTROLLER_BLOCKED)
+            if self._active is not None:
+                raise AppError(ErrorCode.AUDIT_ALREADY_RUNNING)
+            self._active = _ActiveRun(audit_id=audit_id)
+            self._idle.clear()
+
+    def release_unstarted(self, audit_id: uuid.UUID) -> None:
+        """Освободить слот, когда достоверно известно, что исполнитель не запускался."""
         with self._lock:
             run = self._active
-            if run is None or run.audit_id != job.audit_id:
+            if run is None or run.audit_id != audit_id or run.launched:
+                return
+            if self._blocked == audit_id:
+                return
+            self._active = None
+            self._idle.set()
+
+    def mark_blocked(self, audit_id: uuid.UUID) -> None:
+        """Состояние задания не подтверждено: слот остаётся занятым до перезапуска backend."""
+        with self._lock:
+            self._blocked = audit_id
+        log.error("audit %s: controller blocked; restart backend to recover", audit_id)
+
+    # --- запуск, отмена, завершение ------------------------------------------------------------
+
+    def launch(self, job: ExecutionJob) -> None:
+        """Запустить супервизор. Если поток супервизора не создан, исполнитель точно не запущен."""
+        with self._lock:
+            run = self._active
+            if run is None or run.audit_id != job.audit_id or run.launched:
                 raise RuntimeError("slot is not reserved for this audit")
             supervisor = threading.Thread(
                 target=self._supervise, args=(run, job), name=f"audit-{job.audit_id}", daemon=True
             )
-            run.thread = supervisor
-        supervisor.start()
+            self._start_thread(supervisor)  # исключение → launched остаётся False
+            run.launched = True
 
-    def request_cancel(self, audit_id: uuid.UUID) -> bool:
+    def request_cancel(self, audit_id: uuid.UUID) -> CancelOutcome:
         with self._lock:
             run = self._active
-            if run is None or run.audit_id != audit_id or run.thread is None:
-                return False
-            if run.reason is None:
-                run.reason = StopReason.CANCEL
+            if run is None or run.audit_id != audit_id or not run.launched:
+                return CancelOutcome.NOT_ACTIVE
+            if run.reason is StopReason.CANCEL:
+                return CancelOutcome.ACCEPTED
+            if run.done or run.finalizing or run.reason is not None:
+                return CancelOutcome.TOO_LATE
+            run.reason = StopReason.CANCEL
             run.stop.set()
-            return True
+            return CancelOutcome.ACCEPTED
 
     def is_cancel_requested(self, audit_id: uuid.UUID) -> bool:
         with self._lock:
             run = self._active
             return run is not None and run.audit_id == audit_id and run.reason is StopReason.CANCEL
 
+    def shutdown(self, grace_s: float) -> bool:
+        """Управляемая остановка: новые запуски запрещаются, активному заданию — запрос остановки.
+
+        Возвращает True, если слот свободен (задание завершено и итог записан) за `grace_s`.
+        False — остановка не подтверждена или итог не записан: аудит остаётся RUNNING в БД,
+        его обработает recovery при следующем старте.
+        """
+        with self._lock:
+            self._closing = True
+            run = self._active
+            if run is not None and run.launched and not run.finalizing and run.reason is None:
+                run.reason = StopReason.SHUTDOWN
+                run.stop.set()
+            blocked = self._blocked is not None
+        if blocked:
+            return False
+        return self._idle.wait(grace_s)
+
     # --- супервизор ----------------------------------------------------------------------------
+
+    def _start_thread(self, thread: threading.Thread) -> None:
+        """Точка инъекции ошибок создания потоков в тестах."""
+        thread.start()
 
     def _supervise(self, run: _ActiveRun, job: ExecutionJob) -> None:
         outcome: dict[str, object] = {}
@@ -154,25 +234,40 @@ class AuditRunner:
         def work() -> None:
             try:
                 outcome["result"] = self.executor.execute(job, run.stop)
-            except Exception:  # исполнитель не должен ронять супервизор
+            except Exception as exc:  # исполнитель не должен ронять супервизор
                 outcome["crashed"] = True
+                log.warning("audit %s: executor raised %s", job.audit_id, type(exc).__name__)
+            finally:
+                with self._lock:
+                    run.done = True
 
         worker = threading.Thread(target=work, name=f"audit-worker-{job.audit_id}", daemon=True)
-        worker.start()
-        worker.join(self._timeout_s)
-        if worker.is_alive():
+        try:
+            self._start_thread(worker)
+        except Exception as exc:
+            # Рабочий поток не создан — исполнитель достоверно не запускался.
+            log.warning("audit %s: worker start failed: %s", job.audit_id, type(exc).__name__)
             with self._lock:
-                if run.reason is None:
-                    run.reason = StopReason.TIMEOUT
-            run.stop.set()
-            log.warning("audit %s: timeout, stop requested", job.audit_id)
-        # Подтверждение остановки: ждём завершения рабочего потока без ограничения.
-        # Пока исполнитель потенциально работает, слот не освобождается.
+                run.finalizing = True
+            fin = Finalization(AuditStatus.FAILED, ErrorCode.EXECUTOR_START_FAILED)
+            self._complete(job.audit_id, fin, None)
+            return
+
+        worker.join(self._timeout_s)
+        with self._lock:
+            if not run.done and run.reason is None:
+                run.reason = StopReason.TIMEOUT
+                run.stop.set()
+                log.warning("audit %s: timeout, stop requested", job.audit_id)
+        # Подтверждение остановки — возврат исполнителя. Пока его нет, слот занят.
         worker.join()
 
+        with self._lock:
+            run.finalizing = True
+            reason = run.reason
         result = outcome.get("result")
-        finalization = decide_final_state(
-            run.reason,
+        fin = decide_final_state(
+            reason,
             result if isinstance(result, ExecutionResult) else None,
             bool(outcome.get("crashed")),
         )
@@ -181,9 +276,37 @@ class AuditRunner:
             if isinstance(result, ExecutionResult) and result.engine_version
             else None
         )
-        self._finalize(job.audit_id, finalization, engine_version)
+        hook = self.before_finalize
+        if hook is not None:
+            hook(job.audit_id)
+        self._complete(job.audit_id, fin, engine_version)
 
-    def _finalize(self, audit_id: uuid.UUID, fin: Finalization, engine_version: str | None) -> None:
+    def _complete(self, audit_id: uuid.UUID, fin: Finalization, engine_version: str | None) -> None:
+        if self._finalize(audit_id, fin, engine_version):
+            log.info("audit %s finished: %s %s", audit_id, fin.status, fin.error_code or "")
+            with self._lock:
+                self._active = None
+                self._idle.set()
+        else:
+            self.mark_blocked(audit_id)
+
+    # --- финализация ---------------------------------------------------------------------------
+
+    def _write_final(self, audit_id: uuid.UUID, values: dict[str, object]) -> int:
+        """Один атомарный UPDATE RUNNING → итог. Возвращает rowcount после успешного commit."""
+        with session_scope(self._factory) as s:
+            result = s.execute(
+                update(Audit)
+                .where(Audit.id == audit_id, Audit.status == AuditStatus.RUNNING)
+                .values(**values)
+                .execution_options(synchronize_session=False)
+            )
+            if not isinstance(result, CursorResult):  # pragma: no cover
+                raise TypeError("unexpected result type")
+            rowcount = result.rowcount
+        return rowcount  # commit выполнен: session_scope завершился без исключения
+
+    def _finalize(self, audit_id: uuid.UUID, fin: Finalization, engine_version: str | None) -> bool:
         values: dict[str, object] = {
             "status": fin.status,
             "finished_at": finish_time_expr(Audit.started_at, self._clock()),
@@ -191,17 +314,24 @@ class AuditRunner:
         }
         if engine_version:
             values["engine_version"] = engine_version[:64]
-        for attempt in range(3):
+        for attempt in range(1, self._finalize_attempts + 1):
             try:
-                with session_scope(self._factory) as s:
-                    s.execute(
-                        update(Audit)
-                        .where(Audit.id == audit_id, Audit.status == AuditStatus.RUNNING)
-                        .values(**values)
-                    )
-                break
-            except Exception:
-                log.exception("audit %s: finalize attempt %d failed", audit_id, attempt + 1)
-                time.sleep(0.2 * (attempt + 1))
-        log.info("audit %s finished: %s %s", audit_id, fin.status, fin.error_code or "")
-        self.release(audit_id)
+                rowcount = self._write_final(audit_id, values)
+            except Exception as exc:
+                log.warning(
+                    "audit %s: finalize attempt %d/%d failed: %s",
+                    audit_id,
+                    attempt,
+                    self._finalize_attempts,
+                    type(exc).__name__,
+                )
+                if attempt < self._finalize_attempts:
+                    time.sleep(self._retry_delay_s * attempt)
+                continue
+            if rowcount == 1:
+                return True
+            # Аудит не в RUNNING — состояние расходится с ожидаемым; повтор не поможет.
+            log.error("audit %s: finalize rowcount=%d (expected 1)", audit_id, rowcount)
+            return False
+        log.error("audit %s: finalize failed after %d attempts", audit_id, self._finalize_attempts)
+        return False

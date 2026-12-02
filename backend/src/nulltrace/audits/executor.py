@@ -12,6 +12,8 @@
   **Возврат из `execute` — подтверждение остановки**: после него исполнитель не работает
   по этому заданию;
 - остановка — `stop.set()` (выставляет runner при отмене или тайм-ауте);
+- `stop_grace_s` — ограниченное время (с), за которое исполнитель обязан подтвердить остановку
+  после запроса; используется при завершении приложения (shutdown);
 - `confirm_not_running(audit_id)` — подтверждение, что задание аудита не выполняется
   (используется при восстановлении после перезапуска backend);
 - результат — `ExecutionResult`: исход, безопасный код ошибки, фактическая версия движка.
@@ -59,6 +61,9 @@ class AuditExecutor(Protocol):
     @property
     def engine_version(self) -> str: ...
 
+    @property
+    def stop_grace_s(self) -> float: ...
+
     def available(self) -> bool: ...
 
     def execute(self, job: ExecutionJob, stop: threading.Event) -> ExecutionResult: ...
@@ -75,6 +80,10 @@ class UnavailableExecutor:
     @property
     def engine_version(self) -> str:
         return "unavailable"
+
+    @property
+    def stop_grace_s(self) -> float:
+        return 1.0
 
     def available(self) -> bool:
         return False

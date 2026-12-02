@@ -27,6 +27,9 @@ class FakeExecutor:
     # Подтверждение остановки задерживается, пока не выставлен ack_stop (если hold_stop=True).
     hold_stop: bool = False
     confirm_not_running_answer: bool = True
+    grace_s: float = 2.0
+    # Игнорировать смысл остановки: вернуть COMPLETED даже после запроса остановки (гонка).
+    complete_on_stop: bool = False
 
     started: threading.Event = field(default_factory=threading.Event)
     finish: threading.Event = field(default_factory=threading.Event)
@@ -38,6 +41,10 @@ class FakeExecutor:
     @property
     def engine_version(self) -> str:
         return FAKE_ENGINE_VERSION
+
+    @property
+    def stop_grace_s(self) -> float:
+        return self.grace_s
 
     def available(self) -> bool:
         return self.is_available
@@ -53,6 +60,8 @@ class FakeExecutor:
                 self.stop_seen.set()
                 if self.hold_stop:
                     self.ack_stop.wait(10)
+                if self.complete_on_stop:
+                    return ExecutionResult(ExecutionOutcome.COMPLETED, self.result_engine_version)
                 return ExecutionResult(ExecutionOutcome.STOPPED, self.result_engine_version)
             if self.finish.is_set():
                 return ExecutionResult(self.outcome, self.result_engine_version, self.error_code)
