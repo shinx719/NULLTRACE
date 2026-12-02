@@ -12,7 +12,8 @@
 #
 # Изоляция: уникальное имя проекта `nulltrace-test-<время>-<pid>-<случайное>` → собственные volume и сеть.
 # Порты переопределены в compose.test.yaml. Скрипт удаляет только ресурсы, созданные им самим:
-# если проект с таким именем уже существует, скрипт завершается без каких-либо удалений.
+# если ресурсы проекта уже существуют (по меткам Compose или по точным именам volume, сетей и контейнеров)
+# либо список ресурсов не удалось получить, скрипт завершается без каких-либо удалений.
 # Рабочий проект `nulltrace` и другие проекты не затрагиваются.
 #
 # Запуск из корня репозитория: bash .github/scripts/compose-persistence-check.sh
@@ -29,17 +30,46 @@ dc() { docker compose -p "${PROJECT}" -f compose.yaml -f compose.test.yaml "$@";
 fail() { echo "FAIL: $*" >&2; exit 1; }
 ok()   { echo "OK:   $*"; }
 
+# Ресурсы, которые создаст Compose для этого проекта (точные имена).
+EXPECTED_VOLUMES=("${PROJECT}_data")
+EXPECTED_NETWORKS=("${PROJECT}_app" "${PROJECT}_default")
+EXPECTED_CONTAINER_PREFIX="${PROJECT}-"
+
+# Печатает найденные ресурсы проекта: по метке Compose И по точным ожидаемым именам
+# (volume и сеть могли быть созданы вручную без меток). Возвращает ненулевой код,
+# если хотя бы одна команда получения списка завершилась с ошибкой — тогда отсутствие
+# ресурсов считается НЕ подтверждённым.
 project_resources() {
-  # Все ресурсы с меткой этого проекта Compose: контейнеры, volume, сети.
   local label="com.docker.compose.project=${PROJECT}"
-  docker ps --all --quiet --filter "label=${label}"
-  docker volume ls --quiet --filter "label=${label}"
-  docker network ls --quiet --filter "label=${label}"
+  local out name
+  out="$(docker ps --all --quiet --filter "label=${label}")" || return 1
+  [ -z "${out}" ] || printf 'container(label): %s\n' ${out}
+  out="$(docker volume ls --quiet --filter "label=${label}")" || return 1
+  [ -z "${out}" ] || printf 'volume(label): %s\n' ${out}
+  out="$(docker network ls --quiet --filter "label=${label}")" || return 1
+  [ -z "${out}" ] || printf 'network(label): %s\n' ${out}
+
+  local all_volumes all_networks all_containers
+  all_volumes="$(docker volume ls --format '{{.Name}}')" || return 1
+  all_networks="$(docker network ls --format '{{.Name}}')" || return 1
+  all_containers="$(docker ps --all --format '{{.Names}}')" || return 1
+  for name in "${EXPECTED_VOLUMES[@]}"; do
+    if grep -Fxq -- "${name}" <<<"${all_volumes}"; then printf 'volume(name): %s\n' "${name}"; fi
+  done
+  for name in "${EXPECTED_NETWORKS[@]}"; do
+    if grep -Fxq -- "${name}" <<<"${all_networks}"; then printf 'network(name): %s\n' "${name}"; fi
+  done
+  while IFS= read -r name; do
+    if [[ -n "${name}" && "${name}" == "${EXPECTED_CONTAINER_PREFIX}"* ]]; then
+      printf 'container(name): %s\n' "${name}"
+    fi
+  done <<<"${all_containers}"
 }
 
-# Защита от удаления чужого: проект с таким именем не должен существовать до запуска.
-existing="$(project_resources)"
-[ -z "${existing}" ] || fail "проект ${PROJECT} уже существует — скрипт его не трогает"
+# Защита от удаления чужого: ни по меткам, ни по точным именам ресурсов проекта быть не должно.
+# Любая ошибка при проверке — отказ без каких-либо удалений (OWNED ещё 0).
+existing="$(project_resources)" || fail "не удалось получить список ресурсов Docker — отказ без удалений"
+[ -z "${existing}" ] || fail "ресурсы проекта ${PROJECT} уже существуют — скрипт их не трогает: ${existing//$'\n'/; }"
 
 OWNED=0
 cleanup() {
@@ -48,7 +78,10 @@ cleanup() {
   if [ "${rc}" -ne 0 ]; then dc logs --no-color >&2 || true; fi
   dc down --volumes --remove-orphans >/dev/null 2>&1 || true
   local left
-  left="$(project_resources)"
+  if ! left="$(project_resources)"; then
+    echo "FAIL: не удалось проверить очистку проекта ${PROJECT} (ошибка получения списка ресурсов)" >&2
+    exit 1
+  fi
   if [ -n "${left}" ]; then
     echo "FAIL: очистка не удалась, остались ресурсы проекта ${PROJECT}:" >&2
     printf '%s\n' "${left}" >&2

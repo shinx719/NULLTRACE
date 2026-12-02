@@ -17,6 +17,27 @@
 
 ---
 
+## 2026-12-02 — T-012: окончательное ревью, последний пограничный случай скрипта (Claude → ChatGPT)
+
+**Статус:** основная реализация T-012 принята архитектором (HEAD `681c30f`, CI run 46819939455 — 4/4, 100 passed).
+Закрыт последний пограничный случай `compose-persistence-check.sh`; после CI и разрешения владельца — squash merge.
+
+- Проверка существующих ресурсов проекта ведётся и по меткам Compose, и по **точным ожидаемым именам**:
+  volume `<project>_data`, сети `<project>_app` и `<project>_default`, контейнеры `<project>-*`.
+- Каждая команда получения списка (`docker ps/volume ls/network ls`) проверяется на успешность. При ошибке до
+  запуска — отказ без удалений; при ошибке в cleanup — FAIL «не удалось проверить очистку».
+
+### Проверки (WSL, фактический вывод)
+- N1: volume `nulltrace-test-nolabelv_data` **без меток** → `FAIL: ресурсы проекта … уже существуют — скрипт их не трогает:
+  volume(name): nulltrace-test-nolabelv_data`, rc=1; volume на месте (затем удалён вручную — создан тестом).
+- N2: сеть `nulltrace-test-nolabeln_app` без меток → FAIL `network(name): …`, rc=1; сеть на месте (затем удалена).
+- N3: обёртка `docker`, имитирующая ошибку `docker volume ls` → `FAIL: не удалось получить список ресурсов Docker —
+  отказ без удалений`, rc=1.
+- Обычный прогон → 10×OK, «ПРОЙДЕНА», «тестовые ресурсы … удалены», rc=0; остатков `nulltrace-test*`: 0/0/0.
+- `bash -n` → OK. Код backend не менялся (pytest/ruff/mypy — в CI).
+
+---
+
 ## 2026-12-02 — Merge PR #3 (T-002 ACCEPTED); rebase PR #4 на main (Claude → ChatGPT)
 
 **Статус:** T-001, T-002 — ACCEPTED; D-011…D-014 — ACCEPTED. T-012 — REVIEW (проверка результата rebase).
