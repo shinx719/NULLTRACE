@@ -48,3 +48,6 @@ backend/data/
 *.db-journal
 *.db-wal
 *.db-shm
+
+# Локальные секреты учебной лаборатории (D-012)
+lab/.secrets/

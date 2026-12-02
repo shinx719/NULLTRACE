@@ -1,0 +1,227 @@
+"""Интеграционная проверка лаборатории изнутри контейнера backend (T-014, CI и ручной запуск).
+
+Обращается к lab-runner **только** через Unix-сокет (backend не подключён к сети lab).
+В работе приложения не участвует. Выводит JSON-строки без секретов.
+
+    python -m nulltrace.lab.lab_check scenarios   # BLACK_BOX и GRAY_BOX, идемпотентность, отказы
+    python -m nulltrace.lab.lab_check stop        # остановка подтверждается исполнителем
+    python -m nulltrace.lab.lab_check timeout     # тайм-аут через управляющее ядро (временная БД)
+    python -m nulltrace.lab.lab_check orphan      # «осиротевшее» задание останавливается
+    python -m nulltrace.lab.lab_check hold        # потеря связи: ждёт подтверждения (CI)
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+import tempfile
+import threading
+import time
+import uuid
+from pathlib import Path
+from typing import Any, NoReturn
+
+from nulltrace.audits.executor import ExecutionJob, ExecutionOutcome
+from nulltrace.audits.runner import AuditRunner
+from nulltrace.audits.service import AuditService
+from nulltrace.config import sqlite_url_for
+from nulltrace.db.engine import make_engine, make_session_factory
+from nulltrace.db.migrate import upgrade
+from nulltrace.db.models import AuditMode, AuditStatus
+from nulltrace.lab.registry import REGISTRY
+from nulltrace.lab.runner_client import (
+    LabRunnerExecutor,
+    RunnerClient,
+    RunnerRejectedError,
+    UnixSocketTransport,
+)
+
+PROFILE = REGISTRY["training-lab-v1"]
+
+
+def emit(**fields: Any) -> None:
+    print(json.dumps(fields, ensure_ascii=False), flush=True)
+
+
+def fail(message: str) -> NoReturn:
+    emit(check="FAIL", message=message)
+    raise SystemExit(1)
+
+
+def new_job(mode: AuditMode) -> ExecutionJob:
+    return ExecutionJob(uuid.uuid4(), PROFILE.id, mode, PROFILE.scenario_version)
+
+
+def wait_state(client: RunnerClient, audit_id: uuid.UUID, states: set[str], timeout: float) -> str:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        state = str(client.status(audit_id).get("state"))
+        if state in states:
+            return state
+        time.sleep(0.05)
+    return str(client.status(audit_id).get("state"))
+
+
+def cmd_scenarios(client: RunnerClient, executor: LabRunnerExecutor) -> None:
+    if not executor.available():
+        fail("runner unavailable")
+    for mode in (AuditMode.BLACK_BOX, AuditMode.GRAY_BOX):
+        job = new_job(mode)
+        result = executor.execute(job, threading.Event())
+        reply = client.result(job.audit_id)["result"]
+        if result.outcome is not ExecutionOutcome.COMPLETED:
+            fail(f"{mode.value}: outcome {result.outcome}")
+        emit(
+            check="scenario",
+            mode=mode.value,
+            outcome=result.outcome.value,
+            steps=f"{reply['steps_passed']}/{reply['steps_total']}",
+            engine_version=result.engine_version,
+        )
+        again = client.submit(job)
+        if again.get("duplicate") is not True or again.get("state") != "COMPLETED":
+            fail("resubmit started a second run")
+        emit(check="idempotent_resubmit", mode=mode.value, duplicate=True)
+    for name, bad in (
+        (
+            "unknown_profile",
+            ExecutionJob(uuid.uuid4(), "juice-shop", AuditMode.BLACK_BOX, PROFILE.scenario_version),
+        ),
+        (
+            "scenario_mismatch",
+            ExecutionJob(
+                uuid.uuid4(), PROFILE.id, AuditMode.BLACK_BOX, "training-lab-v1/scenario-9"
+            ),
+        ),
+    ):
+        try:
+            client.submit(bad)
+            fail(f"{name} accepted")
+        except RunnerRejectedError as exc:
+            emit(check="rejected", case=name, code=exc.code)
+    raw = UnixSocketTransport(client_path()).call(
+        {
+            "op": "submit",
+            "job": {
+                "audit_id": str(uuid.uuid4()),
+                "lab_profile_id": PROFILE.id,
+                "mode": "BLACK_BOX",
+                "scenario_version": PROFILE.scenario_version,
+                "url": "http://example.invalid/",
+            },
+        }
+    )
+    if raw.get("ok") is not False or raw.get("error") != "BAD_REQUEST":
+        fail("arbitrary url accepted")
+    emit(check="rejected", case="arbitrary_url_field", code=raw["error"])
+
+
+def cmd_stop(client: RunnerClient, executor: LabRunnerExecutor) -> None:
+    job = new_job(AuditMode.GRAY_BOX)
+    stop = threading.Event()
+    box: dict[str, Any] = {}
+    worker = threading.Thread(target=lambda: box.update(r=executor.execute(job, stop)))
+    worker.start()
+    if wait_state(client, job.audit_id, {"RUNNING"}, 5) != "RUNNING":
+        fail("job not running")
+    stop.set()
+    worker.join(20)
+    result = box.get("r")
+    if result is None or result.outcome is not ExecutionOutcome.STOPPED:
+        fail(f"stop not confirmed: {result}")
+    if client.status(job.audit_id)["state"] != "STOPPED" or client.ping()["active_audit_id"]:
+        fail("runner still active after stop")
+    emit(check="stop_confirmed", outcome=result.outcome.value)
+
+
+def cmd_timeout(client: RunnerClient, executor: LabRunnerExecutor) -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        url = sqlite_url_for(Path(tmp) / "lab-check.db")
+        upgrade(url)
+        engine = make_engine(url)
+        factory = make_session_factory(engine)
+        runner = AuditRunner(executor, factory, timeout_s=0.5)
+        service = AuditService(factory, runner)
+        service.controller_ready = True
+        target = service.create_target("lab-check", PROFILE.id)
+        audit = service.create_audit(target.id, AuditMode.GRAY_BOX)
+        service.start_audit(audit.id)
+        if not runner.wait_idle(30):
+            fail("timeout stop not confirmed")
+        final = service.get_audit(audit.id)
+        if (final.status, final.error_code) != (AuditStatus.FAILED, "AUDIT_TIMEOUT"):
+            fail(f"unexpected final state {final.status} {final.error_code}")
+        if client.status(audit.id)["state"] != "STOPPED":
+            fail("runner did not confirm stop")
+        emit(
+            check="timeout",
+            status=final.status.value,
+            error_code=final.error_code,
+            runner_state="STOPPED",
+        )
+        engine.dispose()
+
+
+def cmd_orphan(client: RunnerClient, executor: LabRunnerExecutor) -> None:
+    job = new_job(AuditMode.GRAY_BOX)
+    client.submit(job)  # задание «прежнего backend»
+    if wait_state(client, job.audit_id, {"RUNNING"}, 5) != "RUNNING":
+        fail("orphan not running")
+    if not executor.confirm_not_running(job.audit_id):
+        fail("orphan stop not confirmed")
+    if client.ping()["active_audit_id"] is not None:
+        fail("second active run remains")
+    emit(check="orphan_recovery", confirmed=True, runner_state=client.status(job.audit_id)["state"])
+
+
+def cmd_hold(client: RunnerClient, executor: LabRunnerExecutor) -> None:
+    job = new_job(AuditMode.GRAY_BOX)
+    box: dict[str, Any] = {}
+    worker = threading.Thread(
+        target=lambda: box.update(r=executor.execute(job, threading.Event())), daemon=True
+    )
+    worker.start()
+    if wait_state(client, job.audit_id, {"RUNNING"}, 5) != "RUNNING":
+        fail("job not running")
+    emit(check="hold", phase="SUBMITTED")
+    deadline = time.monotonic() + 120
+    while worker.is_alive() and time.monotonic() < deadline:
+        emit(check="hold", phase="WAITING")
+        worker.join(1.0)
+    result = box.get("r")
+    if result is None:
+        fail("no result")
+    emit(
+        check="hold",
+        phase="RESULT",
+        outcome=result.outcome.value,
+        error_code=result.error_code.value if result.error_code else None,
+    )
+
+
+def client_path() -> str:
+    return "/run/nulltrace-lab/runner.sock"
+
+
+COMMANDS = {
+    "scenarios": cmd_scenarios,
+    "stop": cmd_stop,
+    "timeout": cmd_timeout,
+    "orphan": cmd_orphan,
+    "hold": cmd_hold,
+}
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = sys.argv[1:] if argv is None else argv
+    if len(args) != 1 or args[0] not in COMMANDS:
+        print(f"usage: lab_check {{{','.join(COMMANDS)}}}", file=sys.stderr)
+        return 2
+    client = RunnerClient(UnixSocketTransport(client_path()))
+    executor = LabRunnerExecutor(client, poll_interval_s=0.1)
+    COMMANDS[args[0]](client, executor)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -25,6 +25,6 @@ def require_runnable(profile_id: str, enabled: bool) -> LabProfile:
     if not enabled:
         raise AppError(ErrorCode.TARGET_DISABLED)
     profile = get_profile(profile_id)
-    if profile is None:
+    if profile is None or not profile.available:
         raise AppError(ErrorCode.LAB_PROFILE_UNAVAILABLE)
     return profile

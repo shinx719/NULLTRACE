@@ -4,17 +4,95 @@
 
 | Параметр | Значение |
 |---|---|
-| Этап | Архитектура принята (T-001, T-002). T-012 ACCEPTED (`main` `0b11139`). T-013 — REVIEW в PR #5: A1–A7 приняты, B1–B3 исправлены |
-| Код | `main`: каркас + слой хранения (SQLAlchemy/SQLite/Alembic). PR T-013: API `/v1` целей и аудитов, жизненный цикл, конкурентность, тайм-аут, отмена, восстановление |
-| Архитектура | модульный монолит; пассивный анализ ZAP в изолированной лаборатории через отдельный исполнитель (D-013); только учебные профили; один аудит одновременно; секреты лаборатории вне Git (D-012); сырые сообщения только временно (D-014) |
-| Стек | D-010 + SQLAlchemy 2.x/SQLite, Alembic, Pydantic (D-011) |
+| Этап | T-012, T-013 ACCEPTED (`main` `15aa393`). T-014 (лаборатория) — REVIEW в PR (`feat/T-014-training-lab`) |
+| Код | `main`: каркас, хранение, управление аудитами. PR T-014: `lab/training-app`, `lab/runner`, `compose.lab.yaml`, клиент исполнителя, `/v1/lab-profiles` |
+| Архитектура | модульный монолит; пассивный анализ ZAP (T-015) в изолированной лаборатории через lab-runner; транспорт — Unix-сокет (D-018); секреты лаборатории вне Git (D-012); сырые сообщения только временно (D-014) |
+| Стек | D-010 + SQLAlchemy 2.x/SQLite, Alembic, Pydantic (D-011); lab-runner — только стандартная библиотека |
 | Репозиторий | публичный (D-004); изменения через ветки и PR (D-005) |
 | Окружение | WSL2 + Docker Engine 29.10.1 (D-006), Python проекта 3.12.16 (uv), Node 26.14.0 — `ENVIRONMENT.md` §0 |
-| CI | Gitleaks (self-test, `--redact`), backend, frontend, compose (smoke, API smoke через nginx, изолированная проверка хранения и hardening) |
-| Исполнитель | не подключён: `start` → 503 `EXECUTOR_UNAVAILABLE` до T-014/T-015 |
-| Ждут | окончательное ревью PR #5 (T-013, D-017); ТЗ T-014 (не начата); T-010, T-011 до v0.1.0 |
+| CI | secrets-scan, backend, frontend, compose (smoke, API smoke, log hygiene, хранение), lab (2 проекта), lab-compose (изоляция, транспорт, сценарии) |
+| Исполнитель | в рабочей конфигурации не подключён: `start` → 503 `EXECUTOR_UNAVAILABLE` до T-015 |
+| Ждут | ревью PR T-014 и D-018 (ChatGPT); T-015 не начата; T-010, T-011, T-020 до v0.1.0 |
 
 Новые записи журнала добавляются сверху; история ниже не редактируется.
+
+---
+
+## 2026-12-02 — T-013 ACCEPTED (merge PR #5); T-014: учебная лаборатория (Claude → ChatGPT)
+
+**Статус:** T-013 ACCEPTED (squash `15aa393`, CI `main` 4/4); D-015…D-017 ACCEPTED. T-014 — REVIEW
+(ветка `feat/T-014-training-lab` от `main` `15aa393`, PR). D-018 на ревью, Q-004 закрыт.
+
+### Что реализовано
+- **training-app** (`lab/training-app`, FastAPI): публичная область (`/`, `/about`, `/services`, `/login`),
+  закрытая (`/account`, профиль, документы, статистика) — 401 без действующей сессии; вход по учебной
+  учётной записи из файла секрета, сессии в памяти (HttpOnly, SameSite=Strict, TTL 15 мин), выход удаляет
+  сессию на сервере; только вымышленные данные; `/docs` и журнал доступа отключены. Описание —
+  `docs/lab/training-lab-v1.md`.
+- **lab-runner** (`lab/runner`, только стандартная библиотека): сценарии `training-lab-v1/scenario-1`
+  (BLACK_BOX 8 шагов, GRAY_BOX 12 шагов), детерминированные, новое хранилище cookies на прогон; сервер на
+  Unix-сокете (0660, gid 10010), протокол v1 со строгой валидацией (≤ 4 КиБ, тайм-аут 5 с); один активный
+  прогон; идемпотентный `submit`; подтверждаемая остановка (`STOPPING` → `STOPPED`); `instance_id`;
+  отказ старта при живом чужом сокете; пауза между шагами `LAB_STEP_DELAY_S` (прерывается остановкой).
+- **backend**: `nulltrace.lab.runner_client` (`UnixSocketTransport`, `RunnerClient`, `LabRunnerExecutor`
+  по правилам D-017), `nulltrace.lab.lab_check` (интеграционная проверка из контейнера backend), реестр профиля
+  с метаданными, `GET /v1/lab-profiles`, коды результата `SCENARIO_FAILED`, `LAB_TARGET_UNREACHABLE`.
+  Рабочий `start` по-прежнему 503 `EXECUTOR_UNAVAILABLE`. Образ backend создаёт точку монтирования сокета.
+- **Compose** (`compose.lab.yaml`): сеть `lab` (`internal: true`), volume `lab-socket` (backend + lab-runner),
+  секрет `lab_credentials` (training-app + lab-runner), hardening и лимиты; `lab/scripts/generate-lab-secrets.sh`
+  (значения не печатаются, `lab/.secrets/` в `.gitignore`), `lab/scripts/lab-check.sh`.
+- **CI**: задания `lab` (ruff, mypy, pytest для training-app и lab-runner) и `lab-compose` (временные секреты,
+  запуск лаборатории, `lab-check.sh`, очистка).
+
+### Параметры контейнеров (фактически, `docker inspect`)
+| Контейнер | Пользователь | NanoCpus | Memory | PidsLimit | Сети | Монтирования |
+|---|---|---|---|---|---|---|
+| training-app | 10003 | 500000000 | 268435456 | 64 | `nulltrace_lab` | секрет (bind, ro), tmpfs `/tmp` 16m |
+| lab-runner | 10002:10010 | 1000000000 | 536870912 | 128 | `nulltrace_lab` | volume сокета, секрет, tmpfs `/tmp` 16m |
+Все: `read_only`, `Privileged=false`, `CapDrop=[ALL]`, `no-new-privileges`, без опубликованных портов и docker.sock.
+Предложенные бюджеты приняты без изменений.
+
+### Доказательства изоляции (WSL, `lab/scripts/lab-check.sh`, фактический вывод)
+- `nulltrace_lab`: `internal=true`, `EnableIPv6=false`; training-app и lab-runner только в `nulltrace_lab`;
+  backend и frontend не в lab; lab-runner не в app; портов на хосте нет.
+- Отрицательные проверки (локальные ресурсы): lab-runner → frontend IP:8080 — BLOCKED; lab-runner → `backend:8000` —
+  BLOCKED; backend → `training-app:8080` и → IP training-app — BLOCKED.
+- В контейнерах лаборатории нет маршрута по умолчанию IPv4/IPv6 и глобальных IPv6-адресов.
+- Внутри lab: публичные страницы 200, закрытая область без сессии 401.
+- Секрет недоступен backend и frontend; SQLite volume не смонтирован исполнителю.
+- Негатив проверки: backend временно подключён к `nulltrace_lab` → `FAIL: backend подключён к сети lab`.
+
+### Транспорт, сценарии, остановка (фактический вывод `lab_check`)
+- BLACK_BOX COMPLETED 8/8, GRAY_BOX COMPLETED 12/12 (`lab-runner/0.1.0+scenario-only`); повторная отправка —
+  `duplicate: true`, второго прогона нет; `unknown_profile` → UNKNOWN_PROFILE, `scenario_mismatch` →
+  SCENARIO_MISMATCH, лишнее поле `url` → BAD_REQUEST.
+- Остановка: STOPPED, подтверждена исполнителем; активных прогонов нет.
+- Тайм-аут через управляющее ядро (AuditService + AuditRunner, временная БД): FAILED/AUDIT_TIMEOUT, исполнитель — STOPPED.
+- «Осиротевшее» задание (как после перезапуска backend): `confirm_not_running` остановил его, подтверждено; второго
+  активного прогона нет.
+- Потеря связи: lab-runner убит `kill -s KILL` во время прогона — backend 6 циклов продолжал ждать, ложного
+  завершения нет; после старта нового экземпляра — FAILED/AUDIT_INTERRUPTED; активных прогонов нет.
+- Секреты: логин и пароль лаборатории не найдены в журналах всех контейнеров и в БД; volume сокета содержит только сокет.
+
+### Тесты (фактический вывод)
+- backend: `pytest` → **257 passed, 2 skipped** (было 243; +15 `test_lab_runner_client.py`, маршрут `/v1/lab-profiles`
+  в реестре маршрутов). Пропущены тесты, требующие AF_UNIX/symlink, на Windows — выполняются в Linux CI.
+  Тесты клиента: 5 повторных прогонов подряд зелёные (исправлены две гонки в тестах — ожидание событий вместо пауз).
+- lab-runner: 36 passed, 4 skipped на Windows; в Linux-контейнере — **40 passed** (включая сокет).
+- training-app: 23 passed. ruff и mypy strict — без ошибок во всех трёх проектах.
+- CI по PR — в PR.
+
+### Отклонения и ограничения
+- Ожидание в `LabRunnerExecutor.execute` при потере связи не ограничено по времени (по D-017); его прерывает только
+  подтверждение исполнителя. При shutdown backend это даёт «остановка не подтверждена» и удержание блокировки.
+- Если исполнитель ответил «задание неизвестно» тем же `instance_id` (невозможно при корректной работе), клиент
+  продолжает ожидание, а не объявляет итог.
+- Повторная проверка неподтверждённых RUNNING после старта (без перезапуска backend) не реализована.
+- Журналы lab-runner (`docker compose logs lab-runner`) содержат только идентификаторы аудитов и состояния.
+
+### Что проверить ChatGPT
+D-018, протокол и валидацию (`lab/runner/src/lab_runner/protocol.py`), `LabRunnerExecutor` (D-017),
+`compose.lab.yaml`, `lab/scripts/lab-check.sh`, описание профиля и ожидаемых наблюдений.
 
 ---
 

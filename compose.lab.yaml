@@ -1,0 +1,81 @@
+# NULLTRACE Training Lab (T-014, D-018). Используется вместе с основной конфигурацией:
+#   bash lab/scripts/generate-lab-secrets.sh
+#   docker compose -f compose.yaml -f compose.lab.yaml up --build --detach --wait
+#
+# Изоляция:
+#   - сеть lab — internal: true (нет выхода наружу, нет шлюза); портов на хосте нет;
+#   - backend и frontend к сети lab не подключаются; lab-runner не подключается к сети app;
+#   - обмен backend ↔ lab-runner — только Unix-сокет в volume lab-socket (без соединения сетей);
+#   - SQLite volume (data) исполнителю не монтируется;
+#   - секрет учебных учётных данных — только training-app и lab-runner, только чтение (D-012);
+#   - read_only, cap_drop: ALL, no-new-privileges, непривилегированные пользователи, ограниченные tmpfs,
+#     лимиты CPU, памяти и числа процессов; Docker socket и privileged не используются.
+# Бюджет ресурсов: training-app 0.5 CPU / 256 МиБ / 64 PID; lab-runner 1 CPU / 512 МиБ / 128 PID.
+# Лимит WSL2 — 6 CPU / 8 ГБ: остаётся запас для backend, frontend и ZAP (T-015).
+
+services:
+  backend:
+    # Доступ к сокету lab-runner через общую группу (gid 10010). Сеть lab не подключается.
+    group_add: ["10010"]
+    volumes:
+      - lab-socket:/run/nulltrace-lab
+
+  training-app:
+    build:
+      context: ./lab/training-app
+    image: nulltrace-training-app:dev
+    read_only: true
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+    environment:
+      LAB_CREDENTIALS_FILE: /run/secrets/lab_credentials
+    secrets:
+      - lab_credentials
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    networks: [lab]
+    cpus: 0.5
+    mem_limit: 256m
+    pids_limit: 64
+
+  lab-runner:
+    build:
+      context: ./lab/runner
+    image: nulltrace-lab-runner:dev
+    read_only: true
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+    depends_on:
+      training-app:
+        condition: service_healthy
+    environment:
+      LAB_SOCKET_PATH: /run/nulltrace-lab/runner.sock
+      LAB_TARGET_URL: http://training-app:8080
+      LAB_CREDENTIALS_FILE: /run/secrets/lab_credentials
+      LAB_STEP_DELAY_S: "0.25"
+    secrets:
+      - lab_credentials
+    volumes:
+      - lab-socket:/run/nulltrace-lab
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    networks: [lab]
+    stop_grace_period: 15s
+    cpus: 1.0
+    mem_limit: 512m
+    pids_limit: 128
+
+networks:
+  lab:
+    driver: bridge
+    internal: true
+
+volumes:
+  lab-socket:
+
+secrets:
+  lab_credentials:
+    # Локальный файл вне Git (lab/.secrets — в .gitignore); создаётся generate-lab-secrets.sh.
+    file: ./lab/.secrets/lab_credentials.json
