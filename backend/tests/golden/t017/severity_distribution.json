@@ -1,0 +1,324 @@
+{
+ "schema": 1,
+ "case": "severity_distribution",
+ "description": "Распределение: HIGH только в baseline (H), INFO только в candidate (I), MEDIUM общая без изменений (M), LOW общая LOW → HIGH (L), UNKNOWN только в baseline (U).",
+ "baseline": {
+  "endpoints": [
+   [
+    "GET",
+    "/",
+    200
+   ],
+   [
+    "GET",
+    "/account",
+    200
+   ],
+   [
+    "GET",
+    "/account",
+    401
+   ]
+  ],
+  "findings": [
+   {
+    "fp": "H",
+    "rule": "10038-1",
+    "sev": "HIGH",
+    "conf": "HIGH",
+    "cwe": 693,
+    "ep": [
+     "GET",
+     "/",
+     200
+    ],
+    "variants": [
+     [
+      200,
+      "HIGH",
+      "HIGH",
+      693
+     ]
+    ]
+   },
+   {
+    "fp": "M",
+    "rule": "10020-1",
+    "sev": "MEDIUM",
+    "conf": "MEDIUM",
+    "cwe": 1021,
+    "ep": [
+     "GET",
+     "/",
+     200
+    ],
+    "variants": [
+     [
+      200,
+      "MEDIUM",
+      "MEDIUM",
+      1021
+     ]
+    ]
+   },
+   {
+    "fp": "L",
+    "rule": "10021",
+    "sev": "LOW",
+    "conf": "MEDIUM",
+    "cwe": 693,
+    "ep": [
+     "GET",
+     "/",
+     200
+    ],
+    "variants": [
+     [
+      200,
+      "LOW",
+      "MEDIUM",
+      693
+     ]
+    ]
+   },
+   {
+    "fp": "U",
+    "rule": "99999",
+    "sev": "UNKNOWN",
+    "conf": "UNKNOWN",
+    "cwe": null,
+    "ep": [
+     "GET",
+     "/account",
+     401
+    ],
+    "variants": [
+     [
+      401,
+      "UNKNOWN",
+      "UNKNOWN",
+      null
+     ]
+    ]
+   }
+  ]
+ },
+ "candidate": {
+  "endpoints": [
+   [
+    "GET",
+    "/",
+    200
+   ],
+   [
+    "GET",
+    "/account",
+    200
+   ],
+   [
+    "GET",
+    "/account",
+    401
+   ]
+  ],
+  "findings": [
+   {
+    "fp": "I",
+    "rule": "10202",
+    "sev": "INFO",
+    "conf": "LOW",
+    "cwe": 352,
+    "ep": [
+     "GET",
+     "/account",
+     200
+    ],
+    "variants": [
+     [
+      200,
+      "INFO",
+      "LOW",
+      352
+     ]
+    ]
+   },
+   {
+    "fp": "M",
+    "rule": "10020-1",
+    "sev": "MEDIUM",
+    "conf": "MEDIUM",
+    "cwe": 1021,
+    "ep": [
+     "GET",
+     "/",
+     200
+    ],
+    "variants": [
+     [
+      200,
+      "MEDIUM",
+      "MEDIUM",
+      1021
+     ]
+    ]
+   },
+   {
+    "fp": "L",
+    "rule": "10021",
+    "sev": "HIGH",
+    "conf": "MEDIUM",
+    "cwe": 693,
+    "ep": [
+     "GET",
+     "/",
+     200
+    ],
+    "variants": [
+     [
+      200,
+      "HIGH",
+      "MEDIUM",
+      693
+     ]
+    ]
+   }
+  ]
+ },
+ "expected": {
+  "endpoints": {
+   "BASELINE_ONLY": [],
+   "CANDIDATE_ONLY": [],
+   "COMMON": [
+    "GET /",
+    "GET /account"
+   ],
+   "changed": {}
+  },
+  "endpoint_metrics": {
+   "unique": [
+    2,
+    2,
+    0,
+    0,
+    2,
+    2,
+    "1",
+    "0"
+   ],
+   "success": [
+    2,
+    2,
+    0,
+    0,
+    2,
+    2,
+    "1",
+    "0"
+   ],
+   "access_denied": [
+    1,
+    1,
+    0,
+    0,
+    1,
+    1,
+    "1",
+    "0"
+   ],
+   "observations": [
+    3,
+    3
+   ]
+  },
+  "findings": {
+   "BASELINE_ONLY": [
+    "H",
+    "U"
+   ],
+   "CANDIDATE_ONLY": [
+    "I"
+   ],
+   "COMMON": [
+    "M",
+    "L"
+   ],
+   "changed": {
+    "L": [
+     "severity",
+     "variants"
+    ]
+   }
+  },
+  "finding_metrics": {
+   "findings": [
+    4,
+    3,
+    2,
+    1,
+    2,
+    5,
+    "2/5",
+    "-1/4"
+   ],
+   "severity": {
+    "HIGH": [
+     1,
+     1,
+     1,
+     0,
+     0,
+     0,
+     1,
+     "0"
+    ],
+    "MEDIUM": [
+     1,
+     1,
+     0,
+     0,
+     1,
+     0,
+     0,
+     "0"
+    ],
+    "LOW": [
+     1,
+     0,
+     0,
+     0,
+     0,
+     1,
+     0,
+     "-1"
+    ],
+    "INFO": [
+     0,
+     1,
+     0,
+     1,
+     0,
+     0,
+     0,
+     null
+    ],
+    "UNKNOWN": [
+     1,
+     0,
+     1,
+     0,
+     0,
+     0,
+     0,
+     "-1"
+    ]
+   },
+   "severity_changes": [
+    [
+     "LOW",
+     "HIGH",
+     1
+    ]
+   ]
+  }
+ }
+}

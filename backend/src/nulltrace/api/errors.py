@@ -33,6 +33,13 @@ KNOWN_LOC = frozenset(
         "limit",
         "offset",
         "audit_id",
+        "baseline_audit_id",
+        "candidate_audit_id",
+        "comparison_id",
+        "group",
+        "severity",
+        "confidence",
+        "changed",
     }
 )
 
@@ -60,6 +67,8 @@ def safe_loc(loc: object) -> list[str | int]:
 def install_error_handlers(app: FastAPI) -> None:
     @app.exception_handler(AppError)
     async def _app_error(_request: Request, exc: AppError) -> JSONResponse:
+        if exc.reasons:
+            return error_response(exc.code, [{"loc": [], "type": r} for r in exc.reasons])
         return error_response(exc.code)
 
     @app.exception_handler(RequestValidationError)

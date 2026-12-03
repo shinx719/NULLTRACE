@@ -31,6 +31,11 @@
 | GET | `/v1/audits/{id}/endpoints?limit=&offset=` | 200 | Уникальные endpoints (метод + путь) завершённого аудита с кодами ответа — T-016 |
 | GET | `/v1/audits/{id}/findings?limit=&offset=&severity=&confidence=` | 200 | Логические находки завершённого аудита — T-016 |
 | GET | `/v1/audits/{id}/summary` | 200 | Сводка результатов завершённого аудита — T-016 |
+| POST | `/v1/comparisons` | 201 / 200 | Сравнение двух аудитов: `{"baseline_audit_id", "candidate_audit_id"}`; 200 — сравнение этой пары и версии уже существует — T-017 |
+| GET | `/v1/comparisons?limit=&offset=&audit_id=&target_id=` | 200 | Список сравнений (новые сначала); `audit_id` — в любой роли — T-017 |
+| GET | `/v1/comparisons/{id}` | 200 | Метаданные аудитов, версии, агрегированные метрики, предупреждение REQ-027 — T-017 |
+| GET | `/v1/comparisons/{id}/endpoints?group=&changed=&limit=&offset=` | 200 | Элементы сравнения endpoints — T-017 |
+| GET | `/v1/comparisons/{id}/findings?group=&severity=&changed=&limit=&offset=` | 200 | Элементы сравнения находок — T-017 |
 | GET | `/health` | 200 | Проверка работоспособности |
 
 DELETE не реализован. Служебные маршруты FastAPI: `/openapi.json`, `/docs`, `/docs/oauth2-redirect`, `/redoc`.
@@ -66,7 +71,7 @@ error_code, cancel_requested`. Все даты — UTC (ISO 8601). Списки:
 | 403 | `FORBIDDEN_HOST`, `FORBIDDEN_ORIGIN` |
 | 404 | `NOT_FOUND` |
 | 405 | `METHOD_NOT_ALLOWED` |
-| 409 | `TARGET_NAME_CONFLICT`, `TARGET_DISABLED`, `LAB_PROFILE_UNAVAILABLE`, `INVALID_STATE_TRANSITION`, `AUDIT_ALREADY_RUNNING`, `RESULTS_NOT_AVAILABLE` |
+| 409 | `TARGET_NAME_CONFLICT`, `TARGET_DISABLED`, `LAB_PROFILE_UNAVAILABLE`, `INVALID_STATE_TRANSITION`, `AUDIT_ALREADY_RUNNING`, `RESULTS_NOT_AVAILABLE`, `AUDITS_INCOMPATIBLE`, `COMPARISON_VERSION_UNSUPPORTED` |
 | 413 | `PAYLOAD_TOO_LARGE` |
 | 422 | `VALIDATION_ERROR`, `UNKNOWN_LAB_PROFILE` |
 | 500 | `INTERNAL_ERROR` |
@@ -159,6 +164,97 @@ GET /v1/audits/{id}/findings?limit=1&offset=2
 
 GET /v1/audits/{id}/summary   (аудит RUNNING)
 409 {"error": {"code": "RESULTS_NOT_AVAILABLE", "message": "Результаты доступны только для завершённого аудита."}}
+```
+
+## Сравнение аудитов (T-017, D-021)
+
+Сравнение строится только по сохранённым нормализованным результатам: новый аудит не запускается, lab-runner и ZAP
+не вызываются. Роли направленные: baseline → candidate.
+
+**Условия** (`POST`): оба аудита существуют (иначе 404 `NOT_FOUND`), `baseline_audit_id ≠ candidate_audit_id`
+(иначе 422 `VALIDATION_ERROR`), оба `COMPLETED` (иначе 409 `RESULTS_NOT_AVAILABLE`), совместимы (иначе 409
+`AUDITS_INCOMPATIBLE`, причины — в `details[].type`): `TARGET_MISMATCH`, `SCENARIO_VERSION_MISMATCH`,
+`ENGINE_VERSION_MISMATCH`, `NORMALIZATION_VERSION_UNSUPPORTED` (в т. ч. аудиты до T-016 с `normalization_version =
+null`), `NORMALIZATION_VERSION_MISMATCH`. Режимы аудитов могут различаться. Повторный `POST` той же пары → 200 и
+существующее сравнение (конкурентные дубликаты исключены уникальным индексом). Сравнение, созданное другой
+`algorithm_version`, не пересчитывается: чтение — 409 `COMPARISON_VERSION_UNSUPPORTED`.
+
+**Метрики** (`SetMetrics`): `baseline_count`, `candidate_count`, `baseline_only_count`, `candidate_only_count`,
+`common_count`, `union_count`, `jaccard_similarity` = common/union (1 — оба множества пусты), `relative_change` =
+(candidate − baseline)/baseline **дробью**, не процентом (0 — оба 0; `null` — не определено, baseline = 0 и
+candidate > 0; −1 — candidate = 0). Значения округлены до 6 знаков (половина к чётному); точное значение — из
+счётчиков. Для endpoints: `unique` (метод + путь), `success` (есть ответ 2xx — не доказательство нарушения
+авторизации), `access_denied` (есть ответ 401/403), число HTTP-наблюдений, `common_statuses_changed`. Для находок:
+`findings` (fingerprint), `unique_rules`, `by_severity` (по каждому уровню: в baseline, в candidate, только в
+baseline, только в candidate, общие без смены уровня, `changed_from`/`changed_to`, `relative_change`),
+`severity_changes` (переходы уровня общих находок — не исчезновение и появление), `common_changed`.
+
+**Элементы** — только постранично (`limit` 1–200). `group`: `BASELINE_ONLY` (наблюдается только в baseline),
+`CANDIDATE_ONLY` (только в candidate), `COMMON` (в обоих); параметр повторяемый. `changed`: для endpoints — изменился
+набор кодов общего endpoint, для находок — изменились атрибуты общей находки (`changed_fields`: `severity`,
+`confidence`, `cwe_id`, `observed_statuses`, `occurrences`, `attributes_consistent`, `variants`). `severity`
+(повторяемый): находка подходит, если её severity хотя бы в одном аудите, где она наблюдается, входит в набор.
+Сортировка: endpoints — путь, метод; находки — группа → severity ↓ (в candidate, иначе в baseline) → правило → путь →
+метод → fingerprint.
+
+**REQ-027.** Статусов «устранено/исправлено» нет. Сводка и страницы содержат `notice`:
+`{"code": "ABSENCE_IS_NOT_REMEDIATION", "message": "Отсутствие находки или endpoint в candidate не означает
+устранения уязвимости: …"}` — возможны другой уровень доступа, покрытие сценария, недетерминизм анализа.
+
+Примеры (синтетические наблюдения автотестов: BLACK_BOX → GRAY_BOX; сокращены):
+
+```json
+POST /v1/comparisons  {"baseline_audit_id": "e2778179-…", "candidate_audit_id": "1914a39a-…"}
+201 {"id": "443eabb7-f66b-430d-8544-36ed035202fb", "algorithm_version": "nulltrace-diff/1",
+ "created_at": "2026-12-03T07:30:20.169975Z", "target_id": "36de93aa-28d2-4610-9f2f-d6cf4c90f9f8",
+ "baseline": {"id": "e2778179-b967-458d-9236-329b0dc36a50", "mode": "BLACK_BOX",
+   "engine_version": "zap/2.17.1 pscan/0.6.0 pscanrules/79.0.0", "scenario_version": "training-lab-v1/scenario-1",
+   "normalization_version": "nulltrace-norm/1"},
+ "candidate": {"id": "1914a39a-e1f2-470a-9135-e8ecddd6388a", "mode": "GRAY_BOX", "…": "…"},
+ "endpoints": {
+   "unique": {"baseline_count": 8, "candidate_count": 11, "baseline_only_count": 0, "candidate_only_count": 3,
+              "common_count": 8, "union_count": 11, "jaccard_similarity": 0.727273, "relative_change": 0.375},
+   "success": {"baseline_count": 4, "candidate_count": 9, "baseline_only_count": 0, "candidate_only_count": 5,
+               "common_count": 4, "union_count": 9, "jaccard_similarity": 0.444444, "relative_change": 1.25},
+   "access_denied": {"baseline_count": 4, "candidate_count": 1, "baseline_only_count": 3, "candidate_only_count": 0,
+                     "common_count": 1, "union_count": 4, "jaccard_similarity": 0.25, "relative_change": -0.75},
+   "baseline_observations": 8, "candidate_observations": 12, "common_statuses_changed": 4},
+ "findings": {
+   "findings": {"baseline_count": 3, "candidate_count": 3, "baseline_only_count": 1, "candidate_only_count": 1,
+                "common_count": 2, "union_count": 4, "jaccard_similarity": 0.5, "relative_change": 0.0},
+   "by_severity": [{"severity": "MEDIUM", "baseline": 2, "candidate": 2, "baseline_only": 0, "candidate_only": 0,
+                    "common_unchanged": 2, "changed_from": 0, "changed_to": 0, "relative_change": 0.0}, "…"],
+   "severity_changes": [], "common_changed": 1, "unique_rules": {"…": "…"}},
+ "notice": {"code": "ABSENCE_IS_NOT_REMEDIATION", "message": "Отсутствие находки или endpoint в candidate …"}}
+
+GET /v1/comparisons/{id}/endpoints?changed=true&limit=1
+{"items": [{"method": "GET", "path": "/account", "group": "COMMON",
+   "baseline": {"statuses": [401], "classes": ["ACCESS_DENIED"], "success": false, "access_denied": true},
+   "candidate": {"statuses": [200, 401], "classes": ["SUCCESS", "ACCESS_DENIED"], "success": true,
+                 "access_denied": true},
+   "appeared_statuses": [200], "disappeared_statuses": [], "statuses_changed": true}],
+ "total": 4, "limit": 1, "offset": 0, "notice": {"code": "ABSENCE_IS_NOT_REMEDIATION", "message": "…"}}
+
+GET /v1/comparisons/{id}/findings?changed=true
+{"items": [{"fingerprint": "zap:v1:91462883cd88cbb3e6aa3fc917b5e58c496923975df38a767fe248f798b22508",
+   "engine": "zap", "rule_id": "10038-1", "title": "Content Security Policy (CSP) Header Not Set", "group": "COMMON",
+   "baseline": {"severity": "MEDIUM", "confidence": "HIGH", "cwe_id": 693,
+     "endpoint": {"method": "GET", "path": "/account", "status_code": 401}, "observed_statuses": [401],
+     "occurrences": 1, "attributes_consistent": true,
+     "variants": [{"status_code": 401, "severity": "MEDIUM", "confidence": "HIGH", "cwe_id": 693}]},
+   "candidate": {"severity": "MEDIUM", "confidence": "HIGH", "cwe_id": 693,
+     "endpoint": {"method": "GET", "path": "/account", "status_code": 401}, "observed_statuses": [200, 401],
+     "occurrences": 2, "attributes_consistent": false,
+     "variants": [{"status_code": 200, "severity": "LOW", "confidence": "HIGH", "cwe_id": 693},
+                  {"status_code": 401, "severity": "MEDIUM", "confidence": "HIGH", "cwe_id": 693}]},
+   "changed_fields": ["observed_statuses", "occurrences", "attributes_consistent", "variants"],
+   "appeared_variants": [{"status_code": 200, "severity": "LOW", "confidence": "HIGH", "cwe_id": 693}],
+   "disappeared_variants": []}],
+ "total": 1, "limit": 50, "offset": 0, "notice": {"code": "ABSENCE_IS_NOT_REMEDIATION", "message": "…"}}
+
+POST /v1/comparisons  (аудиты разных целей)
+409 {"error": {"code": "AUDITS_INCOMPATIBLE", "message": "Аудиты несовместимы для сравнения: …",
+     "details": [{"loc": [], "type": "TARGET_MISMATCH"}]}}
 ```
 
 ## Управляющий процесс

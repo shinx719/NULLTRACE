@@ -1,0 +1,77 @@
+{
+ "schema": 1,
+ "case": "both_empty",
+ "description": "Оба множества пусты: J = 1 по определению, Δ = 0.",
+ "baseline": {
+  "endpoints": [],
+  "findings": []
+ },
+ "candidate": {
+  "endpoints": [],
+  "findings": []
+ },
+ "expected": {
+  "endpoints": {
+   "BASELINE_ONLY": [],
+   "CANDIDATE_ONLY": [],
+   "COMMON": [],
+   "changed": {}
+  },
+  "endpoint_metrics": {
+   "unique": [
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    "1",
+    "0"
+   ],
+   "success": [
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    "1",
+    "0"
+   ],
+   "access_denied": [
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    "1",
+    "0"
+   ],
+   "observations": [
+    0,
+    0
+   ]
+  },
+  "findings": {
+   "BASELINE_ONLY": [],
+   "CANDIDATE_ONLY": [],
+   "COMMON": [],
+   "changed": {}
+  },
+  "finding_metrics": {
+   "findings": [
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    "1",
+    "0"
+   ],
+   "severity": {},
+   "severity_changes": []
+  }
+ }
+}
