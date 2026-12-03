@@ -34,6 +34,7 @@ DEFAULT_CREDENTIALS = "/run/secrets/lab_credentials"
 DEFAULT_ZAP_KEY = "/run/secrets/zap_api_key"
 STOP_GRACE_S = 10.0
 MAINTENANCE_INTERVAL_S = 5.0
+MAINTENANCE_JOIN_S = 15.0  # больше тайм-аута одного запроса к API ZAP
 
 log = logging.getLogger("lab_runner")
 
@@ -106,17 +107,23 @@ def main() -> int:
     signal.signal(signal.SIGINT, on_signal)
     # Готовность ZAP и подтверждённая очистка неопределённого состояния (в т. ч. после старта).
     maintenance_stop = threading.Event()
-    threading.Thread(
+    maintenance = threading.Thread(
         target=engine.run_maintenance,
         args=(MAINTENANCE_INTERVAL_S, maintenance_stop),
         name="zap-maintenance",
         daemon=True,
-    ).start()
+    )
+    maintenance.start()
     engine.maintain_once()
     try:
         server.serve_forever(poll_interval=0.5)
     finally:
+        # E2: фоновое обслуживание завершается до финальной проверки; незавершённую очистку ZAP
+        # доводит `wait_idle` (обращения к сессии ZAP сериализованы `_zap_lock`).
         maintenance_stop.set()
+        maintenance.join(MAINTENANCE_JOIN_S)
+        if maintenance.is_alive():
+            log.warning("zap maintenance thread did not finish in time")
         # D2: блокировка снимается только при подтверждённой остановке; иначе — ОС при выходе.
         stopped = finish_shutdown(engine, server, socket_path, lock, STOP_GRACE_S)
     return 0 if stopped else 2

@@ -25,6 +25,7 @@ from nulltrace.analysis.catalog import (
     title_for,
 )
 from nulltrace.audits.executor import (
+    ExecutionJob,
     ExecutionOutcome,
     ObservedEndpoint,
     ObservedFinding,
@@ -34,7 +35,8 @@ from nulltrace.audits.runner import AuditRunner
 from nulltrace.config import load_settings
 from nulltrace.core.errors import ErrorCode
 from nulltrace.db.engine import make_engine, make_session_factory
-from nulltrace.db.models import Confidence, Endpoint, Finding, HttpMethod, Severity
+from nulltrace.db.models import AuditMode, Confidence, Endpoint, Finding, HttpMethod, Severity
+from nulltrace.lab.registry import REGISTRY
 from nulltrace.lab.runner_client import (
     LabRunnerExecutor,
     RunnerClient,
@@ -44,16 +46,28 @@ from nulltrace.lab.runner_client import (
 )
 from nulltrace.main import _default_executor
 from tests.api_helpers import BASE_URL, build_app, new_audit, new_target
-from tests.test_lab_runner_client import FakeRunner, job
+from tests.test_lab_runner_client import FakeRunner
+from tests.test_lab_runner_client import job as _job
 
 ENGINE = "zap/2.17.1 pscan/0.6.0 pscanrules/79.0.0"
+
+
+def job(mode: AuditMode = AuditMode.GRAY_BOX) -> ExecutionJob:
+    return _job(mode)
+
+
+def endpoints_of(mode: str) -> list[dict[str, Any]]:
+    """Endpoints, которые наблюдает движок при обязательных шагах режима (реестр профиля)."""
+    steps = REGISTRY["training-lab-v1"].expected_steps(mode) or ()
+    return [{"t": "E", "m": st.method, "p": st.path, "s": st.status} for st in steps]
+
+
+GRAY_ENDPOINTS = endpoints_of("GRAY_BOX")
+FINDING: dict[str, Any] = {"t": "F", "r": "10020-1", "pl": 10020, "rk": "MEDIUM", "cf": "MEDIUM",
+                           "cwe": 1021, "m": "GET", "p": "/", "s": 200}  # fmt: skip
 ITEMS: list[dict[str, Any]] = [
-    {"t": "E", "m": "GET", "p": "/", "s": 200},
-    {"t": "E", "m": "GET", "p": "/account", "s": 200},
-    {"t": "E", "m": "GET", "p": "/account", "s": 401},
-    {"t": "E", "m": "POST", "p": "/login", "s": 303},
-    {"t": "F", "r": "10020-1", "pl": 10020, "rk": "MEDIUM", "cf": "MEDIUM", "cwe": 1021,
-     "m": "GET", "p": "/", "s": 200},
+    *GRAY_ENDPOINTS,
+    FINDING,
     {"t": "F", "r": "10021", "pl": 10021, "rk": "LOW", "cf": "MEDIUM", "cwe": 693,
      "m": "GET", "p": "/account", "s": 401},
     {"t": "F", "r": "99999", "pl": 99999, "rk": "INFO", "cf": "LOW", "cwe": None,
@@ -130,8 +144,8 @@ def test_completed_with_observations() -> None:
     assert (result.outcome, result.engine_version) == (ExecutionOutcome.COMPLETED, ENGINE)
     obs = result.observations
     assert obs is not None
-    assert len(obs.endpoints) == 4 and len(obs.findings) == 3
-    assert runner.page_calls == 3
+    assert len(obs.endpoints) == 12 and len(obs.findings) == 3
+    assert runner.page_calls == 5
     statuses = {e.status for e in obs.endpoints if e.path == "/account"}
     assert statuses == {200, 401}  # посещение и доступность различаются
     f = obs.findings[0]
@@ -205,7 +219,7 @@ def test_summary_counts_must_match() -> None:
 
 def test_finding_must_reference_observed_endpoint() -> None:
     items = [
-        {"t": "E", "m": "GET", "p": "/", "s": 200},
+        *GRAY_ENDPOINTS,
         {"t": "F", "r": "10021", "pl": 10021, "rk": "LOW", "cf": "LOW", "cwe": None,
          "m": "GET", "p": "/other", "s": 200},
     ]  # fmt: skip
@@ -214,7 +228,7 @@ def test_finding_must_reference_observed_endpoint() -> None:
 
 
 def test_duplicate_finding_key_rejected() -> None:
-    items = [ITEMS[0], ITEMS[4], {**ITEMS[4], "rk": "LOW"}]
+    items = [*GRAY_ENDPOINTS, FINDING, {**FINDING, "rk": "LOW"}]
     result = executor_for(AnalysisRunner(items)).execute(job(), threading.Event())
     assert result.error_code is ErrorCode.ANALYSIS_FAILED
 
@@ -259,7 +273,7 @@ def _page_reply(**over: Any) -> dict[str, Any]:
         "state": "COMPLETED",
         "page": 0,
         "pages": 1,
-        "items": [dict(ITEMS[0]), dict(ITEMS[4])],
+        "items": [dict(ITEMS[0]), dict(FINDING)],
     }
     base.update(over)
     return base
@@ -273,13 +287,13 @@ BAD_ITEMS: list[Any] = [
     {"t": "E", "m": "GET", "p": "/", "s": True},
     {"t": "E", "m": "GET", "p": "/", "s": 200, "evidence": "x"},  # лишнее поле
     {"t": "X", "m": "GET", "p": "/", "s": 200},
-    {**ITEMS[4], "r": "10020-1; drop"},
-    {**ITEMS[4], "pl": 10021},  # alertRef не соответствует pluginId
-    {**ITEMS[4], "rk": "CRITICAL"},
-    {**ITEMS[4], "cf": "FALSE_POSITIVE"},
-    {**ITEMS[4], "cwe": 0},
-    {**ITEMS[4], "cwe": "1021"},
-    {**ITEMS[4], "name": "Anti-clickjacking"},  # свободный текст движка
+    {**FINDING, "r": "10020-1; drop"},
+    {**FINDING, "pl": 10021},  # alertRef не соответствует pluginId
+    {**FINDING, "rk": "CRITICAL"},
+    {**FINDING, "cf": "FALSE_POSITIVE"},
+    {**FINDING, "cwe": 0},
+    {**FINDING, "cwe": "1021"},
+    {**FINDING, "name": "Anti-clickjacking"},  # свободный текст движка
     ["E", "GET", "/", 200],
     None,
 ]
@@ -518,7 +532,7 @@ def test_completed_audit_stores_endpoints_and_findings(
         aid = uuid.UUID(audit_id)
         endpoints = s.scalars(select(Endpoint).where(Endpoint.audit_id == aid)).all()
         findings = s.scalars(select(Finding).where(Finding.audit_id == aid)).all()
-        assert len(endpoints) == 4 and len(findings) == 3
+        assert len(endpoints) == 12 and len(findings) == 3
         by_ref = {f.rule_id: f for f in findings}
         f = by_ref["10020-1"]
         assert (f.engine, f.title, f.severity, f.cwe_id) == (
@@ -600,3 +614,97 @@ def test_executor_selection() -> None:
     assert isinstance(_default_executor(default), UnavailableExecutor)
     with pytest.raises(ValueError):
         load_settings({"NULLTRACE_DATABASE_URL": "sqlite:///x.db", "NULLTRACE_EXECUTOR": "zap"})
+
+
+# --- E3: семантическая проверка результата (ревью PR #7) ------------------------------------------
+
+
+def _result_override(runner: AnalysisRunner, **fields: Any) -> None:
+    orig = runner._handle
+
+    def handle(req: dict[str, Any]) -> dict[str, Any]:
+        reply = orig(req)
+        if req["op"] == "result" and "result" in reply:
+            reply["result"] = {**reply["result"], **fields}
+        return reply
+
+    runner._handle = handle  # type: ignore[method-assign]
+
+
+@pytest.mark.parametrize(
+    ("fields", "code"),
+    [
+        ({"scenario_version": "training-lab-v1/scenario-2"}, ErrorCode.EXECUTOR_ERROR),
+        ({"steps_total": 11, "steps_passed": 11}, ErrorCode.EXECUTOR_ERROR),
+        ({"steps_total": 12, "steps_passed": 11}, ErrorCode.EXECUTOR_ERROR),
+        ({"steps_total": 8, "steps_passed": 8}, ErrorCode.EXECUTOR_ERROR),  # шаги другого режима
+        ({"engine_version": "zap/2.18.0 pscan/0.6.0 pscanrules/79.0.0"}, ErrorCode.ANALYSIS_FAILED),
+        ({"engine_version": "lab-runner/0.2.0"}, ErrorCode.ANALYSIS_FAILED),
+    ],
+)
+def test_completed_result_must_match_job_and_approved_engine(
+    fields: dict[str, Any], code: ErrorCode
+) -> None:
+    runner = AnalysisRunner()
+    _result_override(runner, **fields)
+    result = executor_for(runner).execute(job(), threading.Event())
+    assert (result.outcome, result.error_code) == (ExecutionOutcome.FAILED, code)
+    assert result.observations is None
+    assert runner.page_calls == 0  # наблюдения несоответствующего результата не запрашиваются
+
+
+@pytest.mark.parametrize(
+    "items",
+    [
+        [*endpoints_of("BLACK_BOX"), FINDING],  # наблюдения другого режима
+        GRAY_ENDPOINTS[:-1],  # обязательный шаг не наблюдался
+        [*GRAY_ENDPOINTS, {"t": "E", "m": "GET", "p": "/admin", "s": 200}],  # вне сценария
+        [*GRAY_ENDPOINTS[:-1], {"t": "E", "m": "GET", "p": "/account", "s": 200}],  # дубликат
+        [{**e, "s": 200} if e["s"] == 401 else e for e in GRAY_ENDPOINTS],  # 401 → 200
+    ],
+)
+def test_observations_must_match_profile_and_mode(items: list[dict[str, Any]]) -> None:
+    result = executor_for(AnalysisRunner(items)).execute(job(), threading.Event())
+    assert (result.outcome, result.error_code) == (
+        ExecutionOutcome.FAILED,
+        ErrorCode.ANALYSIS_FAILED,
+    )
+    assert result.observations is None
+
+
+def test_black_box_observations_accepted_for_black_box_job() -> None:
+    items = [*endpoints_of("BLACK_BOX"), FINDING]
+    result = executor_for(AnalysisRunner(items)).execute(
+        job(AuditMode.BLACK_BOX), threading.Event()
+    )
+    assert result.outcome is ExecutionOutcome.COMPLETED
+    assert result.observations is not None and len(result.observations.endpoints) == 8
+
+
+def test_registry_steps_match_lab_runner_scenario() -> None:
+    """Копия шагов в реестре backend совпадает со сценарием lab-runner той же версии."""
+    import importlib.util
+    from pathlib import Path
+
+    path = Path(__file__).resolve().parents[2] / "lab/runner/src/lab_runner/scenarios.py"
+    if not path.is_file():
+        pytest.skip("lab-runner sources not available")
+    spec = importlib.util.spec_from_file_location("_lab_scenarios", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    import sys
+
+    sys.modules["_lab_scenarios"] = module
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        sys.modules.pop("_lab_scenarios", None)
+    scenario = module.SCENARIOS["training-lab-v1"]
+    profile = REGISTRY["training-lab-v1"]
+    assert scenario.version == profile.scenario_version
+    for mode in profile.supported_modes:
+        runner_steps = [(st.method, st.path, st.expect) for st in scenario.steps(mode)]
+        registry_steps = [
+            (st.method, st.path, st.status) for st in profile.expected_steps(mode) or ()
+        ]
+        assert runner_steps == registry_steps

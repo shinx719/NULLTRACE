@@ -7,8 +7,13 @@
 - потеря связи, тайм-аут, ошибка транспорта и **некорректный ответ** не подтверждают остановку;
 - `execute` возвращает результат только после конечного состояния от исполнителя либо после того,
   как ответил **новый** экземпляр (прежний процесс, которому было адресовано задание, завершён —
-  задание не выполняется; единственность экземпляра обеспечивает блокировка lab-runner, C2);
+  задание не выполняется; единственность экземпляра обеспечивает блокировка lab-runner, C2)
+  **и** этот новый экземпляр подтвердил чистый движок анализа (`ping.available`, ревью PR #7, E1):
+  перезапуск lab-runner сам по себе не подтверждает, что ZAP прекратил обработку данных прежнего
+  прогона; новый экземпляр становится доступным только после подтверждённой очистки ZAP;
 - до этого `execute` не возвращается, и слот AuditRunner остаётся занятым.
+- Конечное состояние от lab-runner означает и подтверждённую очистку ZAP: при неподтверждённой
+  очистке lab-runner держит задание в RUNNING/STOPPING (D-017 на участке lab-runner → ZAP).
 
 Привязка к экземпляру (C1):
 - перед отправкой клиент получает `instance` через `ping`; `submit` адресуется только ему
@@ -29,6 +34,14 @@
 и число страниц, схему каждого элемента, количество элементов, лимиты (REQ-046) и SHA-256 всех
 элементов в порядке страниц. Любое несоответствие — FAILED/ANALYSIS_FAILED: задание уже завершено
 (остановка подтверждена), поэтому слот освобождается без ложного COMPLETED и без частичных данных.
+
+Семантическая проверка результата (ревью PR #7, E3). Итог COMPLETED принимается, только если:
+версия сценария совпадает с версией исходного `ExecutionJob`; профиль зарегистрирован и
+поддерживает режим; `steps_total == steps_passed ==` числу обязательных шагов режима; при
+обязательном анализе — версия движка равна утверждённой (`APPROVED_ANALYSIS_ENGINE`), а множество
+наблюдаемых endpoints (метод, путь, код) в точности равно множеству шагов режима. Иначе —
+FAILED (`EXECUTOR_ERROR` для несоответствия заданию/сценарию, `ANALYSIS_FAILED` для движка и
+наблюдений); наблюдения не передаются и не сохраняются.
 
 Неоднозначный отказ (ревью PR #6). Если ответ на submit потерян, а повторный submit получил отказ,
 первый submit мог быть принят. Слот не освобождается: клиент отправляет `stop` тому же экземпляру
@@ -62,6 +75,7 @@ from nulltrace.audits.executor import (
 )
 from nulltrace.core.errors import ErrorCode
 from nulltrace.db.models import Confidence, HttpMethod, Severity
+from nulltrace.lab.registry import APPROVED_ANALYSIS_ENGINE, get_profile
 
 log = logging.getLogger("nulltrace.lab.runner_client")
 
@@ -524,8 +538,16 @@ class LabRunnerExecutor:
         submit_uncertain = False  # ответ на отправленный submit не получен
         rejected_ambiguous = False  # отказ после неопределённого submit (ревью PR #6)
         stop_sent = False
+        # Адресат завершён; итог возвращается после подтверждения чистого движка новым экземпляром.
+        gone: ExecutionResult | None = None
         while True:
             try:
+                if gone is not None:
+                    assert instance is not None  # noqa: S101 - адресат известен
+                    if self._clean_engine_elsewhere(instance):
+                        return gone
+                    self._sleep(self._poll)
+                    continue
                 if instance is None:
                     if stop.is_set():
                         return _stopped_before_start()  # submit не отправлялся
@@ -538,7 +560,10 @@ class LabRunnerExecutor:
                         reply = self._client.stop(aid)
                         stop_sent = True
                         if reply["instance"] != instance:
-                            return _interrupted() if submit_sent else _stopped_before_start()
+                            if not submit_sent:
+                                return _stopped_before_start()
+                            gone = _interrupted()
+                            continue
                         accepted = True
                         continue
                     submit_sent = True
@@ -556,14 +581,15 @@ class LabRunnerExecutor:
                 if status["instance"] != instance:
                     # Адресат завершён (единственный экземпляр — C2): задание не выполняется.
                     log.warning("audit %s: runner instance changed, job interrupted", aid)
-                    return _interrupted()
+                    gone = _interrupted()
+                    continue
                 if status["state"] in TERMINAL:
                     final = self._client.result(aid)
                     if final["instance"] != instance or final["state"] not in TERMINAL:
                         raise RunnerProtocolError("result mismatch")
                     if rejected_ambiguous and final["state"] == "STOPPED" and not stop.is_set():
                         return _start_failed()  # остановка подтверждена: задание не выполняется
-                    return self._finish(aid, instance, final)
+                    return self._finish(job, instance, final)
                 # UNKNOWN у того же экземпляра после подтверждённого приёма — несогласованность;
                 # это не подтверждение, ожидание продолжается.
             except RunnerTransportError as exc:
@@ -575,7 +601,11 @@ class LabRunnerExecutor:
                 if exc.code == "INSTANCE_MISMATCH":
                     # Адресат завершён; повторной отправки новому экземпляру нет (C1).
                     log.warning("audit %s: addressed runner instance is gone", aid)
-                    return _interrupted() if submit_sent else _start_failed()
+                    if not submit_sent:
+                        return _start_failed()
+                    gone = _interrupted()
+                    self._sleep(self._poll)
+                    continue
                 if not accepted and exc.code in REJECTIONS_BEFORE_START:
                     if submit_uncertain or rejected_ambiguous:
                         # Ответ на предыдущий submit потерян: он мог быть принят. Отказ повтора
@@ -594,14 +624,27 @@ class LabRunnerExecutor:
                 log.warning("audit %s: unexpected adapter error: %s", aid, type(exc).__name__)
             self._sleep(self._poll)
 
-    def _finish(self, aid: uuid.UUID, instance: str, final: dict[str, Any]) -> ExecutionResult:
-        """Итог конечного состояния. Задание завершено, поэтому любой сбой получения наблюдений —
-        FAILED (без частичных данных), а не ожидание."""
+    def _clean_engine_elsewhere(self, gone_instance: str) -> bool:
+        """Новый экземпляр (не адресат) подтверждает чистый движок анализа (E1)."""
+        reply = self._client.ping()
+        return reply["instance"] != gone_instance and reply["available"] is True
+
+    def _finish(self, job: ExecutionJob, instance: str, final: dict[str, Any]) -> ExecutionResult:
+        """Итог конечного состояния. Задание завершено, поэтому любой сбой получения или проверки
+        наблюдений — FAILED (без частичных данных), а не ожидание."""
+        aid = job.audit_id
         result = final["result"]
         if result["outcome"] != "COMPLETED":
             return _to_result(final)
         summary = result["observations"]
         engine = str(result["engine_version"])[:64]
+        expected = self._expected_steps(job, result)
+        if expected is None:
+            log.warning("audit %s: completed result does not match the job scenario", aid)
+            return ExecutionResult(ExecutionOutcome.FAILED, engine, ErrorCode.EXECUTOR_ERROR)
+        if self._require_analysis and result["engine_version"] != APPROVED_ANALYSIS_ENGINE:
+            log.warning("audit %s: analysis engine version is not approved", aid)
+            return ExecutionResult(ExecutionOutcome.FAILED, engine, ErrorCode.ANALYSIS_FAILED)
         if summary is None:
             if not self._require_analysis:
                 return _to_result(final)
@@ -609,10 +652,31 @@ class LabRunnerExecutor:
             return ExecutionResult(ExecutionOutcome.FAILED, engine, ErrorCode.ANALYSIS_FAILED)
         try:
             observations = self._fetch_observations(aid, instance, summary)
+            if {(e.method.value, e.path, e.status) for e in observations.endpoints} != expected or (
+                len(observations.endpoints) != len(expected)
+            ):
+                raise ObservationsError()  # наблюдения не соответствуют профилю и режиму
         except ObservationsError as exc:
             log.warning("audit %s: observations rejected: %s", aid, exc.code)
             return ExecutionResult(ExecutionOutcome.FAILED, engine, exc.code)
         return _to_result(final, observations)
+
+    @staticmethod
+    def _expected_steps(
+        job: ExecutionJob, result: dict[str, Any]
+    ) -> set[tuple[str, str, int]] | None:
+        """Обязательные шаги режима, если COMPLETED соответствует заданию; иначе None."""
+        if result["scenario_version"] != job.scenario_version:
+            return None
+        profile = get_profile(job.lab_profile_id)
+        if profile is None or profile.scenario_version != job.scenario_version:
+            return None
+        steps = profile.expected_steps(job.mode.value)
+        if not steps:
+            return None
+        if not result["steps_total"] == result["steps_passed"] == len(steps):
+            return None
+        return {(s.method, s.path, s.status) for s in steps}
 
     def _fetch_observations(
         self, aid: uuid.UUID, instance: str, summary: dict[str, Any]
@@ -660,7 +724,10 @@ class LabRunnerExecutor:
 
         Сначала `stop`: неизвестное задание получает «надгробие» (запоздавший submit прежнего
         backend не запустится), выполняющееся — запрос остановки. True только при конечном
-        состоянии, подтверждённом исполнителем до `stop_grace_s`; без ответа — False.
+        состоянии (или смене экземпляра), подтверждённом исполнителем до `stop_grace_s`, **и**
+        подтверждённом чистом движке анализа (`ping.available`, E1): задание могло выполняться
+        прежним экземпляром lab-runner, а его перезапуск не подтверждает остановку ZAP. Без
+        ответа — False (аудит остаётся RUNNING и блокирует новые запуски).
         """
         deadline = time.monotonic() + self._grace
         try:
@@ -672,7 +739,11 @@ class LabRunnerExecutor:
                 self._sleep(self._poll)
                 reply = self._client.status(audit_id)
                 if reply["instance"] != instance:
-                    return True  # исполнитель перезапущен: прежний процесс завершён
+                    break  # исполнитель перезапущен: прежний процесс завершён
+            while self._client.ping()["available"] is not True:
+                if time.monotonic() >= deadline:
+                    return False  # движок анализа не подтвердил чистое состояние
+                self._sleep(self._poll)
             return True
         except Exception:
             # D1: отказ, потеря связи, некорректный ответ или непредвиденный сбой адаптера —

@@ -18,9 +18,19 @@
   lab-runner сам по себе не подтверждает, что прежняя работа ZAP завершена.
 - Прогон: подготовка пустой сессии → сценарий через прокси → ожидание пассивного анализа → сбор
   наблюдений с лимитами → очистка с подтверждением. Окончание HTTP-сценария — не окончание анализа.
-- Остановка: сценарий прерывается, очередь анализа очищается, затем очистка с подтверждением. Если
-  очистка не подтверждена, прогон не может завершиться успешно (FAILED/ANALYSIS_FAILED), движок
-  остаётся «грязным».
+- Остановка: сценарий прерывается, очередь анализа очищается, затем очистка с подтверждением.
+- Различаются два исхода (ревью PR #7, E1; D-017 на участке lab-runner → ZAP):
+  * очистка **подтверждена**, но анализ/остановка завершились ошибкой — прогон конечен
+    (FAILED/ANALYSIS_FAILED, STOPPED, ...), слот освобождается;
+  * очистка **не подтверждена** (ZAP недоступен, сессия не пуста) — прогон **не** переходит в
+    конечное состояние: запись остаётся RUNNING/STOPPING с отложенным итогом, слот занят
+    (`active_audit_id`), `available: false`. Только фактически подтверждённая очистка
+    (`maintain_once`, в т. ч. из `wait_idle` при завершении работы) переводит прогон в конечное
+    состояние. Успешным такой прогон не бывает.
+- Сериализация (E2): все обращения к сессии ZAP — прогон (от подготовки до очистки) и
+  обслуживание — выполняются под `_zap_lock`; обслуживание не ждёт блокировку, а пропускает такт.
+  Результат проверки готовности применяется, только если с её начала не принято новое задание
+  (`_epoch`): устаревший результат не перезаписывает состояние нового аудита.
 """
 
 from __future__ import annotations
@@ -69,6 +79,8 @@ class JobRecord:
     thread: threading.Thread | None = None
     engine_version: str = ""
     paged: Paged | None = None
+    # Итог прогона, ожидающий подтверждённой очистки ZAP (E1): запись не конечна, слот занят.
+    pending: ScenarioOutcome | None = None
 
 
 class _CountingHttp:
@@ -102,6 +114,9 @@ class LabEngine:
         self._passive_timeout_s = passive_timeout_s
         self._cleanup_timeout_s = cleanup_timeout_s
         self._lock = threading.Lock()
+        # Порядок блокировок: `_zap_lock` → `_lock` (не наоборот).
+        self._zap_lock = threading.Lock()
+        self._epoch = 0  # увеличивается при каждом принятом задании
         self._records: OrderedDict[uuid.UUID, JobRecord] = OrderedDict()
         self._active: uuid.UUID | None = None
         self._closing = False
@@ -117,29 +132,51 @@ class LabEngine:
             return self._analyzer is None or (self._ready and not self._dirty)
 
     def maintain_once(self) -> bool:
-        """Проверить готовность ZAP; при неопределённом состоянии — очистка с подтверждением."""
+        """Проверить готовность ZAP; при неопределённом состоянии — очистка с подтверждением.
+
+        Если активный прогон ждёт подтверждённой очистки (E1), успешная очистка переводит его в
+        конечное состояние и освобождает слот. Во время выполняющегося прогона ничего не делает.
+        """
         analyzer = self._analyzer
         if analyzer is None:
             return True
         with self._lock:
-            if self._active is not None or self._closing:
+            held = self._records.get(self._active) if self._active is not None else None
+            if held is not None and held.pending is None:
+                return False  # прогон выполняется: сессия ZAP принадлежит ему
+            if self._closing and held is None:
                 return False
             dirty = self._dirty
+            epoch = self._epoch
+        if not self._zap_lock.acquire(blocking=False):
+            return False  # сессию ZAP сейчас использует прогон или другой вызов обслуживания
         try:
-            if dirty:
-                analyzer.check_engine()
-                analyzer.cleanup()
-            ready = analyzer.ready()
-        except AnalyzerError as exc:
-            log.warning("analysis engine not ready: %s", _reason(exc))
-            ready, dirty = False, dirty
-        else:
-            dirty = False
-        with self._lock:
-            if self._active is None:  # прогон мог начаться за время проверки
-                self._dirty = dirty and self._dirty
+            cleaned = False
+            try:
+                if dirty:
+                    analyzer.check_engine()
+                    analyzer.cleanup()
+                    cleaned = True
+                ready = analyzer.ready()
+            except AnalyzerError as exc:
+                log.warning("analysis engine not ready: %s", _reason(exc))
+                ready = False
+            with self._lock:
+                if self._epoch != epoch:
+                    return False  # принято новое задание: результат проверки устарел
+                if cleaned:
+                    self._dirty = False
+                    if (
+                        held is not None
+                        and held.pending is not None
+                        and self._active == held.audit_id
+                    ):
+                        log.info("job %s: zap cleanup confirmed", held.audit_id)
+                        self._finalize(held, held.pending, None, held.engine_version)
                 self._ready = ready
-            return self._ready and not self._dirty
+                return self._ready and not self._dirty and self._active is None
+        finally:
+            self._zap_lock.release()
 
     def run_maintenance(self, interval_s: float, stop: threading.Event) -> None:
         while not stop.wait(interval_s):
@@ -198,6 +235,7 @@ class LabEngine:
             self._records[job.audit_id] = record
             self._evict()
             self._active = job.audit_id
+            self._epoch += 1
             if self._analyzer is not None:
                 self._dirty = True  # с начала прогона состояние ZAP занято данными этого аудита
             record.thread = thread
@@ -280,13 +318,34 @@ class LabEngine:
             return reply
 
     def wait_idle(self, timeout: float) -> bool:
-        with self._lock:
-            active = self._records.get(self._active) if self._active else None
-            thread = active.thread if active else None
-        if thread is None:
-            return True
-        thread.join(timeout)
-        return not thread.is_alive()
+        """Дождаться, пока активного прогона не будет (поток завершён и очистка ZAP подтверждена).
+
+        Прогон, ожидающий подтверждённой очистки, доводится здесь вызовами `maintain_once`
+        (в т. ч. при завершении работы, когда фоновое обслуживание уже остановлено). Без
+        подтверждения возвращает False: слот и межпроцессная блокировка не освобождаются (E1, D2).
+        """
+        deadline = time.monotonic() + timeout
+        while True:
+            with self._lock:
+                record = self._records.get(self._active) if self._active is not None else None
+                thread = record.thread if record is not None else None
+                pending = record is not None and record.pending is not None
+            if record is None:
+                return True
+            remaining = deadline - time.monotonic()
+            if not pending and thread is not None and thread.is_alive():
+                if remaining <= 0:
+                    return False
+                thread.join(remaining)
+                continue
+            if pending:
+                self.maintain_once()
+                with self._lock:
+                    if self._active is None:
+                        return True
+            if remaining <= 0:
+                return False
+            time.sleep(min(0.2, remaining))
 
     def begin_shutdown(self) -> None:
         """Прекратить приём новых заданий (C2); остановить активный прогон."""
@@ -338,31 +397,53 @@ class LabEngine:
             return
         paged: Paged | None = None
         engine_version = ""
+        cleaned = True
         try:
             if self._analyzer is None:
                 outcome = self._scenario(job, record, credentials, self._http_factory())
             else:
-                outcome, paged, engine_version = self._analyzed_run(job, record, credentials)
+                outcome, paged, engine_version, cleaned = self._analyzed_run(
+                    job, record, credentials
+                )
         except Exception as exc:  # прогон не должен ронять исполнитель
             log.warning("job %s failed: %s", record.audit_id, type(exc).__name__)
             outcome = ScenarioOutcome("FAILED", "EXECUTOR_ERROR", 0, 0)
             paged = None
+            cleaned = self._analyzer is None  # очистка ZAP не подтверждена
         finally:
             credentials = None  # не держать учётные данные дольше прогона
         with self._lock:
-            if record.stop.is_set() and outcome.outcome != "FAILED":
-                outcome = ScenarioOutcome(
-                    "STOPPED", None, outcome.steps_total, outcome.steps_passed
+            if not cleaned:
+                # E1: остановка/очистка ZAP не подтверждена — прогон не конечен, слот занят.
+                record.pending = outcome
+                record.engine_version = engine_version
+                self._dirty = True
+                log.warning(
+                    "job %s: zap cleanup not confirmed; job held until confirmed", record.audit_id
                 )
-            if outcome.outcome != "COMPLETED":
-                paged = None  # частичные результаты не передаются
-            record.outcome = outcome
-            record.paged = paged
-            record.engine_version = engine_version
-            record.state = JobState(outcome.outcome)
-            if self._active == record.audit_id:
-                self._active = None
-            self._evict()
+                return
+            self._finalize(record, outcome, paged, engine_version)
+
+    def _finalize(
+        self,
+        record: JobRecord,
+        outcome: ScenarioOutcome,
+        paged: Paged | None,
+        engine_version: str,
+    ) -> None:
+        """Перевести прогон в конечное состояние и освободить слот (вызывается под `_lock`)."""
+        if record.stop.is_set() and outcome.outcome != "FAILED":
+            outcome = ScenarioOutcome("STOPPED", None, outcome.steps_total, outcome.steps_passed)
+        if outcome.outcome != "COMPLETED":
+            paged = None  # частичные результаты не передаются
+        record.pending = None
+        record.outcome = outcome
+        record.paged = paged
+        record.engine_version = engine_version
+        record.state = JobState(outcome.outcome)
+        if self._active == record.audit_id:
+            self._active = None
+        self._evict()
         log.info(
             "job %s finished: %s %s", record.audit_id, outcome.outcome, outcome.error_code or ""
         )
@@ -379,7 +460,14 @@ class LabEngine:
 
     def _analyzed_run(
         self, job: Job, record: JobRecord, credentials: tuple[str, str] | None
-    ) -> tuple[ScenarioOutcome, Paged | None, str]:
+    ) -> tuple[ScenarioOutcome, Paged | None, str, bool]:
+        """Прогон с анализом под `_zap_lock`; последний элемент — подтверждена ли очистка."""
+        with self._zap_lock:
+            return self._analyzed_run_locked(job, record, credentials)
+
+    def _analyzed_run_locked(
+        self, job: Job, record: JobRecord, credentials: tuple[str, str] | None
+    ) -> tuple[ScenarioOutcome, Paged | None, str, bool]:
         analyzer = self._analyzer
         assert analyzer is not None  # noqa: S101 - вызывается только с анализатором
         paged: Paged | None = None
@@ -406,7 +494,8 @@ class LabEngine:
             outcome = ScenarioOutcome(
                 "FAILED", "ANALYSIS_FAILED", outcome.steps_total, outcome.steps_passed
             )
-        if not self._cleanup_confirmed(analyzer, record):
+        cleaned = self._cleanup_confirmed(analyzer, record)
+        if not cleaned:
             # Временные данные ZAP не удалены подтверждённо: успешным прогон быть не может.
             paged = None
             if outcome.outcome == "COMPLETED":
@@ -417,7 +506,7 @@ class LabEngine:
             outcome = ScenarioOutcome(
                 "FAILED", "ANALYSIS_FAILED", outcome.steps_total, outcome.steps_passed
             )
-        return outcome, paged, engine_version
+        return outcome, paged, engine_version, cleaned
 
     def _cleanup_confirmed(self, analyzer: ZapAnalyzer, record: JobRecord) -> bool:
         deadline = time.monotonic() + self._cleanup_timeout_s

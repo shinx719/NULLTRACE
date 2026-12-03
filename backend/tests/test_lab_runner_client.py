@@ -33,6 +33,7 @@ from nulltrace.lab.runner_client import (
 from tests.api_helpers import BASE_URL, build_app, new_audit, new_target
 
 ENGINE = "lab-runner/0.1.0+scenario-only"
+STEPS = {"BLACK_BOX": 8, "GRAY_BOX": 12}  # обязательные шаги сценария training-lab-v1/scenario-1
 
 
 class FakeRunner:
@@ -59,6 +60,7 @@ class FakeRunner:
         self.corrupt: str | None = None  # имя поля ответа, которое будет испорчено
         self.corrupt_value: Any = "garbage-MARKER-c3"  # чем испортить (любой тип JSON)
         self.raise_unexpected: BaseException | None = None  # непредвиденное исключение адаптера
+        self.available = True  # движок анализа подтверждён чистым (ping.available)
 
     def restart(self) -> None:
         with self.lock:
@@ -108,7 +110,7 @@ class FakeRunner:
                 "ok": True,
                 "instance": self.instance,
                 "engine_version": ENGINE,
-                "available": True,
+                "available": self.available,
                 "active_audit_id": None,
             }
         if op == "submit":
@@ -119,7 +121,7 @@ class FakeRunner:
                 return self._reply(aid, self.jobs[aid]["state"], duplicate=True)
             if self.busy:
                 return {"v": 1, "ok": False, "error": "BUSY"}
-            self.jobs[aid] = {"state": "RUNNING"}
+            self.jobs[aid] = {"state": "RUNNING", "mode": req["job"].get("mode", "BLACK_BOX")}
             self.runs += 1
             return self._reply(aid, "RUNNING", duplicate=False)
         aid = req["audit_id"]
@@ -143,6 +145,7 @@ class FakeRunner:
             if job["state"] not in ("COMPLETED", "FAILED", "STOPPED"):
                 return {"v": 1, "ok": False, "error": "NOT_FINISHED"}
             outcome = job["state"]
+            steps = 0 if job.get("tombstone") else STEPS[job.get("mode", "BLACK_BOX")]
             return self._reply(
                 aid,
                 outcome,
@@ -151,8 +154,8 @@ class FakeRunner:
                     "error_code": job.get("error_code"),
                     "engine_version": ENGINE,
                     "scenario_version": "training-lab-v1/scenario-1",
-                    "steps_total": 0 if job.get("tombstone") else 8,
-                    "steps_passed": 0 if job.get("tombstone") else 8,
+                    "steps_total": steps,
+                    "steps_passed": steps,
                     "observations": None,  # T-015: имитация без движка анализа
                 },
             )
@@ -261,6 +264,76 @@ def test_runner_restart_is_confirmed_interruption() -> None:
     )
 
 
+def test_restart_waits_for_clean_engine_before_interruption() -> None:
+    """E1: перезапуск lab-runner не подтверждает остановку ZAP — слот занят, пока новый экземпляр
+    не подтвердит чистый движок анализа."""
+    runner = FakeRunner()
+    runner.auto_finish = False
+    box = run_async(make_executor(runner), job(), threading.Event())
+    wait_accepted(runner)
+    runner.available = False  # новый экземпляр: очистка ZAP ещё не подтверждена
+    runner.restart()
+    threading.Event().wait(0.2)
+    assert box["thread"].is_alive()
+    runner.down = True  # потеря связи во время ожидания — тоже не подтверждение
+    threading.Event().wait(0.1)
+    assert box["thread"].is_alive()
+    runner.down = False
+    threading.Event().wait(0.1)
+    assert box["thread"].is_alive()
+    runner.available = True  # очистка подтверждена новым экземпляром
+    box["thread"].join(5)
+    assert (box["result"].outcome, box["result"].error_code) == (
+        ExecutionOutcome.FAILED,
+        ErrorCode.AUDIT_INTERRUPTED,
+    )
+
+
+def test_cancel_with_restart_waits_for_clean_engine() -> None:
+    """E1: отмена, на которую ответил новый экземпляр, не освобождает слот до чистого движка."""
+    runner = FakeRunner()
+    runner.auto_finish = False
+    runner.stop_ack = False
+    stop = threading.Event()
+    box = run_async(make_executor(runner), job(), stop)
+    wait_accepted(runner)
+    stop.set()
+    threading.Event().wait(0.1)
+    runner.available = False
+    runner.restart()
+    threading.Event().wait(0.2)
+    assert box["thread"].is_alive()
+    runner.available = True
+    box["thread"].join(5)
+    assert box["result"].error_code is ErrorCode.AUDIT_INTERRUPTED
+
+
+def test_instance_mismatch_after_submit_waits_for_clean_engine() -> None:
+    runner = FakeRunner()
+    runner.lose_submit_response = True  # submit принят, ответ потерян
+    runner.auto_finish = False
+    j = job()
+    executor = make_executor(runner)
+    original = runner._handle
+
+    def handle(req: dict[str, Any]) -> dict[str, Any]:
+        reply = original(req)
+        if req["op"] == "submit" and runner.runs == 1 and runner.instance == first:
+            runner.available = False
+            runner.instance = str(uuid.uuid4())  # перезапуск сразу после приёма
+            runner.jobs.clear()
+        return reply
+
+    first = runner.instance
+    runner._handle = handle  # type: ignore[method-assign]
+    box = run_async(executor, j, threading.Event())
+    threading.Event().wait(0.2)
+    assert box["thread"].is_alive()
+    runner.available = True
+    box["thread"].join(5)
+    assert box["result"].error_code is ErrorCode.AUDIT_INTERRUPTED
+
+
 def test_rejected_submit_is_start_failure() -> None:
     runner = FakeRunner()
     runner.busy = True
@@ -317,6 +390,13 @@ def test_confirm_not_running() -> None:
         {"op": "submit", "instance": runner.instance, "job": {"audit_id": str(j2.audit_id)}}
     )
     assert executor.confirm_not_running(j2.audit_id) is False  # остановка не подтверждена
+
+    # E1: движок анализа не подтвердил чистое состояние (новый экземпляр после перезапуска).
+    runner.restart()
+    runner.available = False
+    assert executor.confirm_not_running(uuid.uuid4()) is False
+    runner.available = True
+    assert executor.confirm_not_running(uuid.uuid4()) is True
 
 
 def test_available_reflects_transport() -> None:

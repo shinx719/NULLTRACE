@@ -349,8 +349,12 @@ def cmd_audits(client: RunnerClient, executor: LabRunnerExecutor) -> None:
 
 
 def cmd_analysis_loss(client: RunnerClient, executor: LabRunnerExecutor) -> None:
-    """Потеря ZAP во время прогона (ZAP останавливает проверка снаружи): итог не COMPLETED,
-    движок не готов, пока ZAP не вернётся и lab-runner не подтвердит чистое состояние."""
+    """Потеря ZAP во время прогона (ZAP останавливает и возвращает проверка снаружи, E1).
+
+    Пока очистка ZAP не подтверждена: итога нет, задание у lab-runner не конечно, слот занят
+    (`active_audit_id`), движок не готов — каждая такая проверка печатается как HELD. После
+    возврата ZAP и подтверждённой очистки итог — не COMPLETED, слот свободен.
+    """
     job = new_job(AuditMode.GRAY_BOX)
     box: dict[str, Any] = {}
     worker = threading.Thread(
@@ -360,20 +364,32 @@ def cmd_analysis_loss(client: RunnerClient, executor: LabRunnerExecutor) -> None
     if wait_state(client, job.audit_id, {"RUNNING"}, 5) != "RUNNING":
         fail("job not running")
     emit(check="analysis_loss", phase="SUBMITTED")
-    worker.join(180)
+    deadline = time.monotonic() + 300
+    while worker.is_alive() and time.monotonic() < deadline:
+        worker.join(2.0)
+        if not worker.is_alive():
+            break
+        try:
+            ping = client.ping()
+            state = client.status(job.audit_id)["state"]
+        except Exception:  # noqa: S112 - lab-runner может быть занят; это не подтверждение
+            continue
+        if state in ("RUNNING", "STOPPING") and ping["active_audit_id"] == str(job.audit_id):
+            if ping["available"] is not False:
+                fail("engine reported ready while ZAP state is uncertain")
+            emit(check="analysis_loss", phase="HELD", runner_state=state)
     result = box.get("r")
     if result is None:
         fail("no result")
     if result.outcome is ExecutionOutcome.COMPLETED:
         fail("false COMPLETED after analysis engine loss")
-    if not wait_ready(client, False, 1):
-        fail("engine reported ready while ZAP state is uncertain")
+    if client.ping()["active_audit_id"] is not None:
+        fail("slot not released after confirmed cleanup")
     emit(
         check="analysis_loss",
         phase="RESULT",
         outcome=result.outcome.value,
         error_code=result.error_code.value if result.error_code else None,
-        available=False,
     )
 
 

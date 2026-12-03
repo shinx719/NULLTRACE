@@ -70,9 +70,14 @@
 
 | | BLACK_BOX | GRAY_BOX |
 |---|---|---|
-| Endpoints (метод + путь + код) | 8; недоступны: `GET /account`, `/account/profile`, `/account/stats`, `/account/documents` — 401 | 12 (`GET /account` — 200 и 401 после выхода) |
+| Наблюдения endpoints (метод + путь + код) | 8 (8 уникальных пар метод + путь); недоступны: `GET /account`, `/account/profile`, `/account/stats`, `/account/documents` — 401 | 12 наблюдений, **11 уникальных пар метод + путь** (`GET /account` — 200 и 401 после выхода) |
 | Находки (правило + endpoint) | 17 | 28 |
 | Правила | `10020-1` (Anti-clickjacking Header), `10021` (X-Content-Type-Options Header Missing), `10038-1` (Content Security Policy Header Not Set), `10202` (Absence of Anti-CSRF Tokens) | те же |
+
+Число наблюдений endpoints не равно числу уникальных endpoints: в GRAY_BOX `GET /account` наблюдается дважды
+(200 и 401). Окончательный подсчёт уникальных endpoints и дедупликация находок — T-016/T-017. Разность 28 − 17
+не является числом уникальных дополнительных находок GRAY_BOX: находки привязаны к наблюдениям endpoints и
+частично повторяют те же правила на тех же путях с другим кодом ответа.
 
 Повторный BLACK_BOX даёт те же endpoints и находки. Версия движка —
 `zap/2.17.1 pscan/0.6.0 pscanrules/79.0.0`.

@@ -213,12 +213,32 @@ print(n("core/view/numberOfMessages", "numberOfMessages"), n("core/view/numberOf
 '
 zap_clean() { [ "$(pyexec "${LR}" <<<"${zap_session}")" = "0 0 0" ] || fail "сессия ZAP не очищена после $1"; }
 
+# E4 (ревью PR #7): остаточные сырые HTTP-данные во временных файлах ZAP (/home/zap — tmpfs, /tmp).
+# Маркеры — вымышленные данные лаборатории: учебные логин и пароль (тело POST /login) и синтетический
+# идентификатор сотрудника из закрытой страницы (тело ответа). Маркеры передаются в ZAP через stdin
+# и нигде не печатаются; в отчёт попадает только число файлов (без имён и содержимого).
+zap_raw_files() {
+  local n
+  n="$( { python3 -I -c 'import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+print(d["username"]); print(d["password"])' lab/.secrets/lab_credentials.json; echo "EMP-0001"; } \
+    | docker exec -i "${ZP}" sh -c 'grep -rlF -f - /home/zap /tmp 2>/dev/null | wc -l' | tr -d ' ')" \
+    || fail "проверка временных файлов ZAP невозможна (закрытый отказ)"
+  [[ "${n}" =~ ^[0-9]+$ ]] || fail "проверка временных файлов ZAP невозможна (закрытый отказ)"
+  printf '%s' "${n}"
+}
+zap_no_raw() {
+  local n; n="$(zap_raw_files)"
+  [ "${n}" = "0" ] || fail "после $1: сырые HTTP-данные прогона остались во временных файлах ZAP (файлов: ${n})"
+}
+
 lab_check ready
 for sub in scenarios stop timeout orphan; do
   lab_check "${sub}"
   zap_clean "${sub}"
+  zap_no_raw "${sub}"
 done
-ok "сценарии BLACK_BOX/GRAY_BOX с наблюдениями ZAP, идемпотентность, отказы, остановка, тайм-аут и recovery подтверждены; после каждого прогона сессия ZAP пуста (сообщений 0, находок 0, очередь 0)"
+ok "сценарии BLACK_BOX/GRAY_BOX с наблюдениями ZAP, идемпотентность, отказы, остановка, тайм-аут и recovery подтверждены; после каждого прогона сессия ZAP пуста (сообщений 0, находок 0, очередь 0), маркеров сырых HTTP-данных во временных файлах ZAP нет"
 
 # --- 5a. Реальные аудиты через API backend; замер ресурсов (T-015) ------------------------------
 stats="${WORKDIR}/stats.log"
@@ -227,6 +247,7 @@ sampler=$!
 lab_check audits
 kill "${sampler}" 2>/dev/null || true; wait "${sampler}" 2>/dev/null || true
 zap_clean "аудитов через API"
+zap_no_raw "аудитов через API"
 peak() {  # peak <container-id>: максимальные CPU % и память по выборкам docker stats
   local name; name="$(docker inspect -f '{{.Name}}' "$1")"; name="${name#/}"
   awk -v n="${name}" '$1==n { c=$2; sub("%","",c); if (c+0>cmax) cmax=c+0;
@@ -235,6 +256,29 @@ peak() {  # peak <container-id>: максимальные CPU % и память 
     END { printf "CPU≤%.1f%% память≤%.0f МиБ PID≤%d (выборок %d)", cmax, mmax, pmax, k }' "${stats}"
 }
 ok "ресурсы при аудитах BLACK_BOX+GRAY_BOX+BLACK_BOX: zap $(peak "${ZP}"); lab-runner $(peak "${LR}"); training-app $(peak "${TA}")"
+
+# --- 5b. E4: положительный контроль и очистка временных файлов ZAP после успешного прогона --------
+# Прогон GRAY_BOX приостанавливается (docker pause lab-runner) после входа: маркеры обязаны найтись
+# во временных файлах ZAP — иначе проверка не доказывает отсутствие данных. После завершения прогона
+# и подтверждённой очистки маркеров нет.
+log="${WORKDIR}/raw.log"
+docker exec "${BE}" python -m nulltrace.lab.lab_check hold >"${log}" 2>&1 &
+raw_pid=$!
+msgs=0
+for _ in $(seq 1 100); do
+  msgs="$(pyexec "${LR}" <<<"${zap_session}" 2>/dev/null | cut -d' ' -f1)" || msgs=0
+  [ "${msgs:-0}" -ge 5 ] && break
+  sleep 0.1
+done
+docker pause "${LR}" >/dev/null
+mid="$(zap_raw_files)" || { docker unpause "${LR}" >/dev/null; exit 1; }
+docker unpause "${LR}" >/dev/null
+wait "${raw_pid}" || { cat "${log}" >&2; fail "положительный контроль: прогон завершился с ошибкой"; }
+grep '"RESULT"' "${log}" | grep -q '"outcome": "COMPLETED"' || { cat "${log}" >&2; fail "положительный контроль: прогон не COMPLETED"; }
+[ "${mid}" -ge 1 ] || fail "положительный контроль: маркеры не найдены во время прогона (сообщений в сессии: ${msgs}) — проверка не доказательна"
+zap_clean "успешного прогона"
+zap_no_raw "успешного прогона"
+ok "временные файлы ZAP: во время прогона маркеры найдены (файлов: ${mid}, положительный контроль), после успешного прогона — 0; отмена и тайм-аут — 0 (раздел 5)"
 
 # --- 6. Потеря связи и восстановление исполнителя -----------------------------------------------
 log="${WORKDIR}/hold.log"
@@ -268,25 +312,34 @@ ok "после восстановления активных прогонов н
 # после проверки версии и очистки сессии ZAP.
 lab_check ready
 zap_clean "перезапуска lab-runner"
-ok "новый экземпляр lab-runner готов только после подтверждённой очистки сессии ZAP"
+zap_no_raw "аварийного завершения lab-runner"
+ok "новый экземпляр lab-runner готов только после подтверждённой очистки сессии ZAP; маркеров сырых HTTP-данных прерванного прогона во временных файлах ZAP нет"
 
-# --- 6a. Потеря ZAP во время прогона: нет ложного COMPLETED, движок не готов до восстановления ---
+# --- 6a. Потеря ZAP во время прогона (E1): слот занят до подтверждённой очистки ZAP ---------------
+# Пока ZAP недоступен, остановка и очистка не подтверждены: lab-runner держит задание в
+# RUNNING/STOPPING, backend не получает итог и не освобождает слот. Итог (не COMPLETED) — только после
+# возврата ZAP и подтверждённой очистки.
 log="${WORKDIR}/zaploss.log"
 docker exec "${BE}" python -m nulltrace.lab.lab_check analysis_loss >"${log}" 2>&1 &
 loss_pid=$!
 for _ in $(seq 1 50); do grep -q '"SUBMITTED"' "${log}" && break; sleep 0.2; done
 grep -q '"SUBMITTED"' "${log}" || { cat "${log}" >&2; fail "analysis_loss: задание не принято"; }
 dc kill -s KILL zap >/dev/null 2>&1
+sleep 45  # дольше тайм-аута подтверждения очистки в lab-runner (30 с)
+grep -q '"RESULT"' "${log}" && { cat "${log}" >&2; fail "итог получен без подтверждённой очистки ZAP"; }
+grep -q '"HELD"' "${log}" || { cat "${log}" >&2; fail "analysis_loss: удержание слота не подтверждено"; }
+held="$(grep -c '"HELD"' "${log}" || true)"
+ok "ZAP аварийно завершён во время прогона: итога нет, задание у lab-runner не конечно, слот занят, движок не готов (${held} проверок за 45 с)"
+dc start zap >/dev/null 2>&1
+for _ in $(seq 1 90); do [ "$(docker inspect -f '{{.State.Health.Status}}' "${ZP}")" = healthy ] && break; sleep 2; done
 wait "${loss_pid}" || { cat "${log}" >&2; fail "analysis_loss завершился с ошибкой"; }
 result="$(grep '"RESULT"' "${log}")"
 [[ "${result}" == *'"outcome": "FAILED"'* ]] || fail "после потери ZAP: ${result}"
 loss_code="$(sed -n 's/.*"error_code": "\([A-Z_]*\)".*/\1/p' <<<"${result}")"
-ok "ZAP аварийно завершён во время прогона: итог FAILED/${loss_code} (не COMPLETED), движок анализа объявлен неготовым"
-dc start zap >/dev/null 2>&1
-for _ in $(seq 1 90); do [ "$(docker inspect -f '{{.State.Health.Status}}' "${ZP}")" = healthy ] && break; sleep 2; done
 lab_check ready
 zap_clean "восстановления ZAP"
-ok "после восстановления ZAP lab-runner подтвердил версию и пустую сессию; запуск снова разрешён"
+zap_no_raw "потери ZAP"
+ok "после возврата ZAP очистка подтверждена: итог FAILED/${loss_code} (не COMPLETED), слот освобождён, сессия пуста, маркеров во временных файлах ZAP нет; запуск снова разрешён"
 
 # --- 7. Секреты не попадают в журналы и хранилища (C4, D3) ---------------------------------------
 # Значения читаются из локального файла и не печатаются. Закрытый отказ: отсутствующий или

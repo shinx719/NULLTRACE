@@ -195,6 +195,27 @@ def run(engine: LabEngine, j: Job) -> dict[str, Any]:
     return engine.result(j.audit_id)
 
 
+def thread_done(engine: LabEngine, j: Job) -> None:
+    """Дождаться окончания потока прогона (не конечного состояния: оно может ждать очистки)."""
+    thread = engine._records[j.audit_id].thread
+    assert thread is not None
+    thread.join(10)
+    assert not thread.is_alive()
+
+
+def assert_held(engine: LabEngine, j: Job) -> None:
+    """E1: очистка ZAP не подтверждена — прогон не конечен, итога нет, слот занят."""
+    assert engine.status(j.audit_id)["state"] in ("RUNNING", "STOPPING")
+    with pytest.raises(ProtocolError) as exc:
+        engine.result(j.audit_id)
+    assert exc.value.code is ErrorCode.NOT_FINISHED
+    ping = engine.ping()
+    assert ping["available"] is False and ping["active_audit_id"] == str(j.audit_id)
+    with pytest.raises(ProtocolError) as exc:
+        engine.submit(job(), engine.instance_id)
+    assert exc.value.code is ErrorCode.BUSY
+
+
 def fetch(engine: LabEngine, j: Job, summary: dict[str, Any]) -> list[dict[str, Any]]:
     items: list[dict[str, Any]] = []
     for page in range(summary["pages"]):
@@ -356,16 +377,19 @@ def test_cleanup_failure_is_not_success(engine: LabEngine, fz: FakeZap) -> None:
         return original(path, params)
 
     fz._handle = handle  # type: ignore[method-assign]
-    res = run(engine, job())
-    assert (res["result"]["outcome"], res["result"]["error_code"]) == ("FAILED", "ANALYSIS_FAILED")
-    assert res["result"]["observations"] is None
-    assert engine.ping()["available"] is False  # состояние ZAP неопределённо
-    with pytest.raises(ProtocolError) as exc:
-        engine.submit(job(), engine.instance_id)
-    assert exc.value.code is ErrorCode.ENGINE_UNAVAILABLE
+    j = job()
+    engine.submit(j, engine.instance_id)
+    thread_done(engine, j)
+    assert_held(engine, j)  # состояние ZAP неопределённо: слот не освобождён
+    assert engine.maintain_once() is False  # очистка снова не подтверждена
+    assert_held(engine, j)
     fz.fail_new_session = False
     fz._handle = original  # type: ignore[method-assign]
-    assert engine.maintain_once()
+    assert engine.maintain_once()  # подтверждённая очистка завершает прогон
+    res: dict[str, Any] = engine.result(j.audit_id)
+    assert (res["result"]["outcome"], res["result"]["error_code"]) == ("FAILED", "ANALYSIS_FAILED")
+    assert res["result"]["observations"] is None
+    assert engine.ping()["available"] is True
 
 
 def test_zap_connection_loss_is_never_completed(engine: LabEngine, fz: FakeZap) -> None:
@@ -383,12 +407,208 @@ def test_zap_connection_loss_is_never_completed(engine: LabEngine, fz: FakeZap) 
         return wrapped
 
     engine._http_factory = failing
-    res = run(engine, job())
-    assert res["result"]["outcome"] == "FAILED"
-    assert res["result"]["error_code"] == "ANALYSIS_FAILED"
-    assert engine.ping()["available"] is False
+    j = job()
+    engine.submit(j, engine.instance_id)
+    thread_done(engine, j)
+    assert_held(engine, j)  # потеря связи с ZAP — не подтверждение остановки (D-017)
+    assert engine.wait_idle(0.3) is False
     fz.down = False
     assert engine.maintain_once()
+    res: dict[str, Any] = engine.result(j.audit_id)
+    assert res["result"]["outcome"] == "FAILED"
+    assert res["result"]["error_code"] == "ANALYSIS_FAILED"
+    assert engine.ping()["available"] is True
+
+
+def zap_lost_during(fz: FakeZap, path: str, gate: threading.Event | None = None) -> Any:
+    """Фабрика HTTP сценария: после шага `path` связь с API ZAP теряется."""
+    original = fz.http
+
+    def factory() -> HttpCall:
+        call = original()
+
+        def wrapped(method: str, p: str, body: bytes | None) -> int:
+            status = call(method, p, body)
+            if p == path:
+                fz.down = True
+                if gate is not None:
+                    gate.wait(5)
+            return status
+
+        return wrapped
+
+    return factory
+
+
+def test_cancel_during_unconfirmed_analysis_keeps_slot(fz: FakeZap) -> None:
+    """E1: отмена при недоступном ZAP подтверждается только после подтверждённой очистки."""
+    gate = threading.Event()
+    eng = make_engine(fz)
+    assert eng.maintain_once()
+    eng._http_factory = zap_lost_during(fz, "/about", gate)
+    j = job()
+    eng.submit(j, eng.instance_id)
+    for _ in range(500):
+        if fz.down:
+            break
+        threading.Event().wait(0.01)
+    assert eng.stop(j.audit_id)["state"] == "STOPPING"
+    gate.set()
+    thread_done(eng, j)
+    assert_held(eng, j)
+    assert eng.status(j.audit_id)["state"] == "STOPPING"  # не STOPPED: ZAP не подтвердил
+    fz.down = False
+    assert eng.maintain_once()
+    res: dict[str, Any] = eng.result(j.audit_id)
+    assert res["state"] == "STOPPED" and res["result"]["observations"] is None
+    assert (len(fz.messages), len(fz.alerts)) == (0, 0)
+
+
+def test_confirmed_cleanup_after_analysis_error_frees_slot(fz: FakeZap) -> None:
+    """E1: подтверждённая очистка + ошибка анализа — конечное FAILED, слот свободен сразу."""
+    eng = make_engine(fz)
+    assert eng.maintain_once()
+    original = fz._handle
+
+    def handle(path: str, params: dict[str, str]) -> Any:
+        if path == "core/view/alerts":
+            raise AnalyzerError("zap api unavailable")  # сбой сбора, очистка проходит
+        return original(path, params)
+
+    fz._handle = handle  # type: ignore[method-assign]
+    res = run(eng, job())
+    assert (res["result"]["outcome"], res["result"]["error_code"]) == ("FAILED", "ANALYSIS_FAILED")
+    assert eng.ping()["available"] is True and eng.ping()["active_audit_id"] is None
+
+
+def test_restart_during_unconfirmed_analysis_does_not_confirm_zap(fz: FakeZap) -> None:
+    """E1: новый экземпляр lab-runner не считает ZAP остановленным и чистым без проверки."""
+    old = make_engine(fz)
+    assert old.maintain_once()
+    old._http_factory = zap_lost_during(fz, "/services")
+    j = job()
+    old.submit(j, old.instance_id)
+    thread_done(old, j)
+    assert_held(old, j)
+    # Процесс прежнего экземпляра «завершён»; в ZAP остались данные прогона.
+    assert fz.messages
+    new = make_engine(fz)
+    assert new.ping()["available"] is False
+    assert new.status(j.audit_id)["state"] == "UNKNOWN"
+    assert new.maintain_once() is False  # ZAP всё ещё недоступен
+    assert new.ping()["available"] is False
+    fz.down = False
+    assert new.maintain_once() is True
+    assert (len(fz.messages), len(fz.alerts)) == (0, 0)
+    assert new.ping()["available"] is True
+
+
+def test_shutdown_waits_for_confirmed_cleanup(fz: FakeZap) -> None:
+    """E1/E2: при завершении работы незавершённая очистка доводится `wait_idle`; без
+    подтверждения остановка не подтверждается."""
+    eng = make_engine(fz)
+    assert eng.maintain_once()
+    eng._http_factory = zap_lost_during(fz, "/login")
+    j = job()
+    eng.submit(j, eng.instance_id)
+    thread_done(eng, j)
+    eng.begin_shutdown()
+    assert eng.wait_idle(0.3) is False
+    assert eng.status(j.audit_id)["state"] == "STOPPING"  # остановка не подтверждена
+    fz.down = False
+    assert eng.wait_idle(5) is True
+    res: dict[str, Any] = eng.result(j.audit_id)
+    assert (res["state"], res["result"]["error_code"]) == ("FAILED", "ANALYSIS_FAILED")
+    assert (len(fz.messages), len(fz.alerts)) == (0, 0)
+
+
+# --- E2: сериализация обслуживания и прогонов ---------------------------------------------------
+
+
+def test_maintenance_does_not_touch_zap_during_run(fz: FakeZap) -> None:
+    gate = threading.Event()
+    original = fz.http
+
+    def slow() -> HttpCall:
+        call = original()
+
+        def wrapped(method: str, path: str, body: bytes | None) -> int:
+            status = call(method, path, body)
+            if path == "/about":
+                gate.wait(5)
+            return status
+
+        return wrapped
+
+    eng = make_engine(fz)
+    assert eng.maintain_once()
+    eng._http_factory = slow
+    j = job()
+    eng.submit(j, eng.instance_id)
+    for _ in range(500):
+        if len(fz.messages) >= 2:
+            break
+        threading.Event().wait(0.01)
+    calls = len(fz.calls)
+    assert eng.maintain_once() is False
+    assert len(fz.calls) == calls  # обслуживание не обращалось к ZAP во время прогона
+    gate.set()
+    assert run_result(eng, j)["result"]["outcome"] == "COMPLETED"
+
+
+def run_result(eng: LabEngine, j: Job) -> dict[str, Any]:
+    assert eng.wait_idle(10)
+    return eng.result(j.audit_id)
+
+
+def test_maintenance_skips_when_zap_session_is_busy(fz: FakeZap) -> None:
+    fz.record("GET", "/", 200)
+    eng = make_engine(fz)
+    with eng._zap_lock:  # сессию ZAP держит другой участник
+        assert eng.maintain_once() is False
+        assert fz.calls == []
+    assert eng.maintain_once() is True
+
+
+def test_stale_readiness_does_not_overwrite_new_audit(fz: FakeZap) -> None:
+    """Задание, принятое во время проверки готовности, не видит её устаревший результат, а его
+    прогон не начинает работу с ZAP, пока проверка не завершилась."""
+    eng = make_engine(fz)
+    assert eng.maintain_once()
+    analyzer = eng._analyzer
+    assert analyzer is not None
+    j = job()
+    seen: dict[str, Any] = {}
+    original_ready = analyzer.ready
+
+    def ready() -> bool:
+        eng.submit(j, eng.instance_id)  # задание принято во время проверки
+        threading.Event().wait(0.1)
+        seen["calls"] = list(fz.calls)
+        return False  # устаревший результат «не готов»
+
+    analyzer.ready = ready  # type: ignore[method-assign]
+    assert eng.maintain_once() is False
+    analyzer.ready = original_ready  # type: ignore[method-assign]
+    assert "context/action/newContext" not in seen["calls"]  # прогон ждал `_zap_lock`
+    res = run_result(eng, j)
+    assert res["result"]["outcome"] == "COMPLETED"
+    assert eng.ping()["available"] is True  # «не готов» из устаревшей проверки не применён
+
+
+def test_maintenance_thread_stops_on_event(fz: FakeZap) -> None:
+    eng = make_engine(fz)
+    stop = threading.Event()
+    thread = threading.Thread(target=eng.run_maintenance, args=(0.01, stop))
+    thread.start()
+    for _ in range(500):
+        if eng.ping()["available"]:
+            break
+        threading.Event().wait(0.01)
+    assert eng.ping()["available"] is True
+    stop.set()
+    thread.join(5)
+    assert not thread.is_alive()
 
 
 def test_passive_scan_timeout_fails(fz: FakeZap) -> None:
