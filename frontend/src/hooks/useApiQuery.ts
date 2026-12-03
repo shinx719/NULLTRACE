@@ -10,6 +10,13 @@ export interface QueryState<T> {
   /** Идёт повторная загрузка (данные текущего ключа уже есть). */
   refreshing: boolean;
   reload: () => void;
+  /**
+   * Номер последнего успешно завершённого запроса (номера растут в порядке начала запросов).
+   * Вместе с mark() позволяет проверить, что получен ответ на запрос, начатый после события.
+   */
+  syncedSeq: number;
+  /** Номер последнего начатого запроса: ответ считается актуальным, если syncedSeq > mark(). */
+  mark: () => number;
 }
 
 interface Settled<T> {
@@ -17,6 +24,7 @@ interface Settled<T> {
   nonce: number;
   data: T | undefined;
   error: ApiError | undefined;
+  syncedSeq: number;
 }
 
 export interface QueryOptions<T> {
@@ -37,6 +45,7 @@ export function useApiQuery<T>(
 ): QueryState<T> {
   const [settled, setSettled] = useState<Settled<T> | null>(null);
   const [nonce, setNonce] = useState(0);
+  const startedRef = useRef(0);
   const fetcherRef = useRef(fetcher);
   const pollRef = useRef(options.pollMs);
   useEffect(() => {
@@ -54,11 +63,13 @@ export function useApiQuery<T>(
       if (next !== null && !controller.signal.aborted) timer = setTimeout(run, next);
     };
     const run = async () => {
+      startedRef.current += 1;
+      const seq = startedRef.current;
       try {
         const data = await fetcherRef.current(controller.signal);
         if (controller.signal.aborted) return;
         last = data;
-        setSettled({ key, nonce, data, error: undefined });
+        setSettled({ key, nonce, data, error: undefined, syncedSeq: seq });
       } catch (error) {
         if (controller.signal.aborted || isAbortError(error)) return;
         const apiError = toApiError(error);
@@ -67,6 +78,7 @@ export function useApiQuery<T>(
           nonce,
           data: prev?.key === key ? prev.data : undefined,
           error: apiError,
+          syncedSeq: prev?.key === key ? prev.syncedSeq : 0,
         }));
       }
       schedule();
@@ -79,6 +91,7 @@ export function useApiQuery<T>(
   }, [key, nonce]);
 
   const reload = useCallback(() => setNonce((n) => n + 1), []);
+  const mark = useCallback(() => startedRef.current, []);
   const current = settled !== null && settled.key === key ? settled : null;
   const fresh = current !== null && current.nonce === nonce;
   return {
@@ -87,5 +100,7 @@ export function useApiQuery<T>(
     loading: key !== null && current?.data === undefined && !fresh,
     refreshing: key !== null && !fresh && current?.data !== undefined,
     reload,
+    syncedSeq: current?.syncedSeq ?? 0,
+    mark,
   };
 }

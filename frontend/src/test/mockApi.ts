@@ -23,6 +23,11 @@ export function apiError(
   return json(status, { error: { code, message: "текст backend не показывается", details } });
 }
 
+/** Сетевая ошибка (соединение разорвано, ответ не получен). */
+export function networkError(): Promise<{ status: number; body: unknown }> {
+  return Promise.reject(new TypeError("Failed to fetch"));
+}
+
 /** Отложенный ответ: тест сам решает, когда его вернуть. */
 export function deferred() {
   let resolve!: (v: { status: number; body: unknown }) => void;

@@ -1,17 +1,18 @@
 import { Pencil, Plus, Power } from "lucide-react";
 import { useState, type FormEvent } from "react";
 import { Link } from "react-router";
-import type { ApiError } from "../api/client";
 import { api } from "../api/endpoints";
 import { ModeBadge } from "../components/Badges";
 import { Callout, Empty, ErrorBox, Loading } from "../components/Feedback";
 import { PageHeader, Panel } from "../components/Layout";
 import { Pagination } from "../components/Pagination";
-import { useApiQuery } from "../hooks/useApiQuery";
+import { useApiQuery, type QueryState } from "../hooks/useApiQuery";
+import { useSyncGuard } from "../hooks/useSyncGuard";
+import { CreateUnknownNotice, SyncNotice } from "../components/SyncNotice";
 import { useMutation } from "../hooks/useMutation";
 import { useSearchState } from "../hooks/useSearchState";
 import { t } from "../i18n";
-import type { LabProfile, Target } from "../types/api";
+import type { LabProfile, Page, Target } from "../types/api";
 import { formatDate } from "../utils/format";
 
 const PAGE = 25;
@@ -49,7 +50,7 @@ export function TargetsPage() {
             </ul>
           )}
         </Panel>
-        <CreateTarget profiles={profiles.data ?? []} onDone={targets.reload} />
+        <CreateTarget profiles={profiles.data ?? []} query={targets} />
       </div>
       <Panel title={t.targets.list} testId="targets-list">
         {targets.loading && <Loading />}
@@ -69,7 +70,7 @@ export function TargetsPage() {
               </thead>
               <tbody>
                 {targets.data.items.map((target) => (
-                  <TargetRow key={target.id} target={target} onChanged={targets.reload} />
+                  <TargetRow key={target.id} target={target} query={targets} />
                 ))}
               </tbody>
             </table>
@@ -117,12 +118,14 @@ function ProfileCard({ profile }: { profile: LabProfile }) {
   );
 }
 
-function CreateTarget({ profiles, onDone }: { profiles: LabProfile[]; onDone: () => void }) {
+type TargetsQuery = QueryState<Page<Target>>;
+
+function CreateTarget({ profiles, query }: { profiles: LabProfile[]; query: TargetsQuery }) {
+  const guard = useSyncGuard(query);
   const available = profiles.filter((p) => p.available);
   const [name, setName] = useState("");
   const [profileId, setProfileId] = useState("");
   const [created, setCreated] = useState<string | null>(null);
-  const [ambiguous, setAmbiguous] = useState(false);
   const create = useMutation((body: { name: string; lab_profile_id: string }) =>
     api.createTarget(body),
   );
@@ -133,16 +136,16 @@ function CreateTarget({ profiles, onDone }: { profiles: LabProfile[]; onDone: ()
     e.preventDefault();
     if (!nameOk || !chosen) return;
     setCreated(null);
-    setAmbiguous(false);
     const result = await create.run({ name: name.trim(), lab_profile_id: chosen });
-    if (result === null) return;
+    // Ушли со страницы — побочных эффектов нет; цель (если создана) видна в списке (H2).
+    if (result === null || !result.current) return;
     if (result.ok) {
       setCreated(result.value.data.name);
       setName("");
-      onDone();
+      query.reload();
     } else if (result.error.ambiguous) {
-      setAmbiguous(true);
-      onDone();
+      // Исход неизвестен: без автоматического повтора; повтор — после проверки списка (H1).
+      guard.begin(true);
     }
   };
 
@@ -188,7 +191,7 @@ function CreateTarget({ profiles, onDone }: { profiles: LabProfile[]; onDone: ()
         <button
           type="submit"
           className="btn btn-primary"
-          disabled={!nameOk || !chosen || create.pending}
+          disabled={!nameOk || !chosen || create.pending || guard.unknownOutcome}
         >
           <Plus className="size-4" aria-hidden />
           {create.pending ? t.common.sending : t.targets.createSubmit}
@@ -198,40 +201,28 @@ function CreateTarget({ profiles, onDone }: { profiles: LabProfile[]; onDone: ()
             {t.targets.created}
           </p>
         )}
-        {create.error && <MutationError error={create.error} ambiguous={ambiguous} />}
+        {create.error && <ErrorBox error={create.error} />}
+        <CreateUnknownNotice guard={guard} kind="target" />
       </form>
     </Panel>
   );
 }
 
-export function MutationError({ error, ambiguous }: { error: ApiError; ambiguous: boolean }) {
-  return (
-    <ErrorBox
-      error={error}
-      extra={ambiguous ? <p className="text-sm">{t.common.ambiguous}</p> : undefined}
-    />
-  );
-}
-
-function TargetRow({ target, onChanged }: { target: Target; onChanged: () => void }) {
+function TargetRow({ target, query }: { target: Target; query: TargetsQuery }) {
+  const guard = useSyncGuard(query);
   const [editing, setEditing] = useState(false);
   const [name, setName] = useState(target.name);
-  const [ambiguous, setAmbiguous] = useState(false);
   const patch = useMutation((body: { name?: string; enabled?: boolean }) =>
     api.updateTarget(target.id, body),
   );
 
   const apply = async (body: { name?: string; enabled?: boolean }) => {
-    setAmbiguous(false);
     const result = await patch.run(body);
-    if (result === null) return;
-    if (result.ok) {
-      setEditing(false);
-      onChanged();
-    } else if (result.error.ambiguous) {
-      setAmbiguous(true);
-      onChanged();
-    }
+    if (result === null || !result.current) return;
+    if (result.ok) setEditing(false);
+    // После любого исхода действия строки заблокированы до подтверждённого обновления списка:
+    // переключение состояния вычисляется из текущего значения и не должно опираться на устаревшее.
+    guard.begin(!result.ok && result.error.ambiguous);
   };
 
   return (
@@ -255,7 +246,7 @@ function TargetRow({ target, onChanged }: { target: Target; onChanged: () => voi
             <button
               type="submit"
               className="btn btn-primary"
-              disabled={!validName(name) || patch.pending}
+              disabled={!validName(name) || patch.pending || guard.syncing}
             >
               {t.common.save}
             </button>
@@ -290,9 +281,12 @@ function TargetRow({ target, onChanged }: { target: Target; onChanged: () => voi
         )}
         {patch.error && (
           <div className="mt-2">
-            <MutationError error={patch.error} ambiguous={ambiguous} />
+            <ErrorBox error={patch.error} />
           </div>
         )}
+        <div className="mt-2">
+          <SyncNotice guard={guard} />
+        </div>
       </td>
       <td className="mono">{target.lab_profile_id}</td>
       <td>
@@ -306,7 +300,7 @@ function TargetRow({ target, onChanged }: { target: Target; onChanged: () => voi
           <button
             type="button"
             className="btn btn-ghost px-2 py-1 text-xs"
-            disabled={patch.pending}
+            disabled={patch.pending || guard.syncing}
             onClick={() => void apply({ enabled: !target.enabled })}
           >
             <Power className="size-3.5" aria-hidden />

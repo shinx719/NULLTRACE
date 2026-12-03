@@ -6,14 +6,15 @@ import { ModeBadge } from "../components/Badges";
 import { Callout, Empty, ErrorBox, Loading } from "../components/Feedback";
 import { PageHeader, Panel } from "../components/Layout";
 import { Pagination } from "../components/Pagination";
-import { useApiQuery } from "../hooks/useApiQuery";
+import { useApiQuery, type QueryState } from "../hooks/useApiQuery";
+import { useSyncGuard } from "../hooks/useSyncGuard";
+import { CreateUnknownNotice } from "../components/SyncNotice";
 import { useMutation } from "../hooks/useMutation";
 import { useTargets } from "../hooks/useReference";
 import { useSearchState } from "../hooks/useSearchState";
 import { t } from "../i18n";
 import type { Audit, ComparisonListItem, Target } from "../types/api";
 import { formatDate, shortId } from "../utils/format";
-import { MutationError } from "./TargetsPage";
 
 const PAGE = 25;
 
@@ -34,7 +35,7 @@ export function ComparisonsPage() {
         targetsLoading={targets.loading}
         initialTarget={params.get("target") ?? ""}
         initialCandidate={params.get("candidate") ?? ""}
-        onAmbiguous={list.reload}
+        listQuery={list}
       />
       <Panel title={t.comparisons.list} testId="comparisons-list">
         {list.loading && <Loading />}
@@ -116,19 +117,19 @@ function CreateComparison({
   targetsLoading,
   initialTarget,
   initialCandidate,
-  onAmbiguous,
+  listQuery,
 }: {
   targets: Target[];
   targetsLoading: boolean;
   initialTarget: string;
   initialCandidate: string;
-  onAmbiguous: () => void;
+  listQuery: QueryState<unknown>;
 }) {
   const navigate = useNavigate();
   const [targetId, setTargetId] = useState(initialTarget);
   const [baseline, setBaseline] = useState("");
   const [candidate, setCandidate] = useState(initialCandidate);
-  const [ambiguous, setAmbiguous] = useState(false);
+  const guard = useSyncGuard(listQuery);
   const chosenTarget = targets.some((x) => x.id === targetId) ? targetId : "";
 
   // Список аудитов API не фильтрует: выбираются все страницы (с ограничением), затем
@@ -160,16 +161,18 @@ function CreateComparison({
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     if (!b || !c || b.id === c.id) return;
-    setAmbiguous(false);
     const result = await create.run({ baseline_audit_id: b.id, candidate_audit_id: c.id });
-    if (result === null) return;
+    // Пользователь ушёл со страницы: перехода и обновления состояния нет. Запрос мог быть
+    // выполнен — результат виден в списке при повторном открытии (H2).
+    if (result === null || !result.current) return;
     if (result.ok) {
       void navigate(`/comparisons/${result.value.data.id}`, {
         state: { existing: result.value.status === 200 },
       });
     } else if (result.error.ambiguous) {
-      setAmbiguous(true);
-      onAmbiguous();
+      // Исход неизвестен: без автоматического повтора и без перехода; повтор — только после
+      // проверки списка пользователем (H1).
+      guard.begin(true);
     }
   };
 
@@ -251,7 +254,7 @@ function CreateComparison({
             <button
               type="submit"
               className="btn btn-primary"
-              disabled={!b || !c || b.id === c.id || create.pending}
+              disabled={!b || !c || b.id === c.id || create.pending || guard.unknownOutcome}
             >
               <GitCompareArrows className="size-4" aria-hidden />
               {create.pending ? t.common.sending : t.comparisons.submit}
@@ -260,7 +263,8 @@ function CreateComparison({
               {t.comparisons.onlyCompleted} {t.comparisons.precheckNote}
             </p>
           </div>
-          {create.error && <MutationError error={create.error} ambiguous={ambiguous} />}
+          {create.error && <ErrorBox error={create.error} />}
+          <CreateUnknownNotice guard={guard} kind="comparison" />
         </form>
       )}
     </Panel>

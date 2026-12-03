@@ -6,14 +6,15 @@ import { ModeBadge, StatusBadge } from "../components/Badges";
 import { Callout, Empty, ErrorBox, Loading } from "../components/Feedback";
 import { PageHeader, Panel } from "../components/Layout";
 import { Pagination } from "../components/Pagination";
-import { useApiQuery } from "../hooks/useApiQuery";
+import { useApiQuery, type QueryState } from "../hooks/useApiQuery";
+import { useSyncGuard } from "../hooks/useSyncGuard";
+import { CreateUnknownNotice } from "../components/SyncNotice";
 import { useMutation } from "../hooks/useMutation";
 import { useTargets } from "../hooks/useReference";
 import { useSearchState } from "../hooks/useSearchState";
 import { t } from "../i18n";
 import { AUDIT_MODES, type Audit, type AuditMode, type Target } from "../types/api";
 import { formatDate, formatDuration, shortId } from "../utils/format";
-import { MutationError } from "./TargetsPage";
 
 const PAGE = 25;
 export const POLL_MS = 2_000;
@@ -34,7 +35,7 @@ export function AuditsPage() {
         targets={targets.data?.items ?? []}
         targetsLoading={targets.loading}
         initialTarget={params.get("target") ?? ""}
-        onAmbiguous={audits.reload}
+        listQuery={audits}
       />
       {targets.error && <ErrorBox error={targets.error} onRetry={targets.reload} />}
       <Panel title={t.audits.history} testId="audits-list">
@@ -106,18 +107,18 @@ function CreateAudit({
   targets,
   targetsLoading,
   initialTarget,
-  onAmbiguous,
+  listQuery,
 }: {
   targets: Target[];
   targetsLoading: boolean;
   initialTarget: string;
-  onAmbiguous: () => void;
+  listQuery: QueryState<unknown>;
 }) {
   const navigate = useNavigate();
   const enabled = targets.filter((x) => x.enabled);
   const [targetId, setTargetId] = useState(initialTarget);
   const [mode, setMode] = useState<AuditMode>("BLACK_BOX");
-  const [ambiguous, setAmbiguous] = useState(false);
+  const guard = useSyncGuard(listQuery);
   const create = useMutation((body: { target_id: string; mode: AuditMode }) =>
     api.createAudit(body),
   );
@@ -126,14 +127,16 @@ function CreateAudit({
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     if (!chosen) return;
-    setAmbiguous(false);
     const result = await create.run({ target_id: chosen, mode });
-    if (result === null) return;
+    // Пользователь ушёл со страницы: перехода и обновления состояния нет. Запрос мог быть
+    // выполнен — результат виден в списке при повторном открытии (H2).
+    if (result === null || !result.current) return;
     if (result.ok) {
       void navigate(`/audits/${result.value.data.id}`);
     } else if (result.error.ambiguous) {
-      setAmbiguous(true);
-      onAmbiguous();
+      // Исход неизвестен: без автоматического повтора и без перехода; повтор — только после
+      // проверки списка пользователем (H1).
+      guard.begin(true);
     }
   };
 
@@ -197,14 +200,19 @@ function CreateAudit({
               ))}
             </div>
           </fieldset>
-          <button type="submit" className="btn btn-primary" disabled={!chosen || create.pending}>
+          <button
+            type="submit"
+            className="btn btn-primary"
+            disabled={!chosen || create.pending || guard.unknownOutcome}
+          >
             <Plus className="size-4" aria-hidden />
             {create.pending ? t.common.sending : t.audits.createSubmit}
           </button>
         </form>
       )}
       <Callout>{t.audits.createdHint}</Callout>
-      {create.error && <MutationError error={create.error} ambiguous={ambiguous} />}
+      {create.error && <ErrorBox error={create.error} />}
+      <CreateUnknownNotice guard={guard} kind="audit" />
     </Panel>
   );
 }

@@ -1,8 +1,8 @@
-import { act, screen, waitFor, within } from "@testing-library/react";
+import { act, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { TARGET, audit } from "../test/fixtures";
-import { apiError, deferred, json, mockApi } from "../test/mockApi";
+import { apiError, deferred, json, mockApi, networkError } from "../test/mockApi";
 import { renderAt } from "../test/render";
 
 const ID = audit().id;
@@ -82,17 +82,71 @@ describe("audit detail", () => {
     expect(api.count("POST", `/v1/audits/${ID}/start`)).toBe(1); // без автоматических повторов
   });
 
-  it("re-reads the audit after an ambiguous mutation result", async () => {
+  // H1: неоднозначный результат мутации.
+  it("H1.1 POST network error, GET ok: state refreshed, outcome still reported as unknown", async () => {
+    let current = audit();
     const api = mockApi({
       ...base,
-      [`GET /v1/audits/${ID}`]: json(200, audit()),
-      [`POST /v1/audits/${ID}/start`]: json(502, "bad gateway"),
+      [`GET /v1/audits/${ID}`]: () => json(200, current),
+      [`POST /v1/audits/${ID}/start`]: () => {
+        current = audit({ status: "RUNNING" }); // запрос дошёл до backend, ответ потерян
+        return networkError();
+      },
     });
     renderAt(`/audits/${ID}`);
     await userEvent.click(await screen.findByRole("button", { name: /Запустить/ }));
-    expect(await screen.findByText(/Состояние перечитано/)).toBeInTheDocument();
-    await waitFor(() => expect(api.count("GET", `/v1/audits/${ID}`)).toBe(2));
+    const unknown = await screen.findByTestId("sync-unknown");
+    expect(unknown).toHaveTextContent("Операция могла быть выполнена");
+    expect(screen.getByTestId("audit-status")).toHaveAttribute("data-status", "RUNNING");
+    expect(screen.queryByRole("button", { name: /Запустить/ })).toBeNull();
+    expect(api.count("POST", `/v1/audits/${ID}/start`)).toBe(1); // без автоматических повторов
+  });
+
+  it("H1.2–H1.4 POST and GET fail: actions stay locked on stale state until GET recovers", async () => {
+    let getFails = false;
+    let current = audit();
+    const api = mockApi({
+      ...base,
+      [`GET /v1/audits/${ID}`]: () => (getFails ? networkError() : json(200, current)),
+      [`POST /v1/audits/${ID}/start`]: () => {
+        getFails = true;
+        current = audit({ status: "RUNNING" });
+        return networkError();
+      },
+    });
+    renderAt(`/audits/${ID}`);
+    await userEvent.click(await screen.findByRole("button", { name: /Запустить/ }));
+    const failed = await screen.findByTestId("sync-failed");
+    expect(failed).toHaveTextContent("действия заблокированы");
+    expect(screen.queryByTestId("sync-unknown")).toBeNull(); // «обновлено» не показывается до успеха
+    // Показан устаревший QUEUED, но конфликтующие действия запрещены.
+    expect(screen.getByTestId("audit-status")).toHaveAttribute("data-status", "QUEUED");
+    expect(screen.getByRole("button", { name: /Запустить/ })).toBeDisabled();
+    expect(screen.getByRole("button", { name: /Отменить/ })).toBeDisabled();
+    // Повтор чтения (GET), а не операции.
+    getFails = false;
+    await userEvent.click(screen.getByRole("button", { name: "Обновить состояние" }));
+    expect(await screen.findByTestId("sync-unknown")).toBeInTheDocument();
+    expect(screen.getByTestId("audit-status")).toHaveAttribute("data-status", "RUNNING");
+    expect(screen.getByRole("button", { name: /Остановить/ })).toBeEnabled();
     expect(api.count("POST", `/v1/audits/${ID}/start`)).toBe(1);
+  });
+
+  it("H1 definite refusal followed by a failed refresh also keeps actions locked", async () => {
+    let getFails = false;
+    mockApi({
+      ...base,
+      [`GET /v1/audits/${ID}`]: () => (getFails ? json(502, "bad gateway") : json(200, audit())),
+      [`POST /v1/audits/${ID}/cancel`]: () => {
+        getFails = true;
+        return apiError(409, "INVALID_STATE_TRANSITION");
+      },
+    });
+    renderAt(`/audits/${ID}`);
+    await userEvent.click(await screen.findByRole("button", { name: /Отменить/ }));
+    expect(await screen.findByTestId("sync-failed")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Запустить/ })).toBeDisabled();
+    expect(screen.queryByTestId("sync-unknown")).toBeNull(); // исход определён (409)
   });
 
   it("polls RUNNING and stops at a terminal status", async () => {

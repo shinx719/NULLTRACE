@@ -1,22 +1,29 @@
 import { GitCompareArrows, Play, Square } from "lucide-react";
-import { useState, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import { Link, useParams } from "react-router";
 import { api } from "../api/endpoints";
 import { ModeBadge, StatusBadge } from "../components/Badges";
 import { Callout, ErrorBox, Loading } from "../components/Feedback";
+import type { QueryState } from "../hooks/useApiQuery";
 import { PageHeader, Panel } from "../components/Layout";
 import { useApiQuery } from "../hooks/useApiQuery";
 import { useMutation } from "../hooks/useMutation";
+import { useSyncGuard } from "../hooks/useSyncGuard";
+import { SyncNotice } from "../components/SyncNotice";
 import { t } from "../i18n";
 import type { Audit } from "../types/api";
 import { auditCodeText } from "../utils/errors";
 import { formatDate, formatDuration, shortId } from "../utils/format";
 import { AuditResults } from "./AuditResults";
 import { POLL_MS } from "./AuditsPage";
-import { MutationError } from "./TargetsPage";
 
 export function AuditDetailPage() {
   const { auditId = "" } = useParams();
+  // Отдельный экземпляр на каждый аудит: состояние операций одного аудита не переносится на другой (H2).
+  return <AuditDetail key={auditId} auditId={auditId} />;
+}
+
+function AuditDetail({ auditId }: { auditId: string }) {
   // Опрос только для RUNNING; прекращается при терминальном статусе.
   const audit = useApiQuery(`audit:${auditId}`, (s) => api.audit(auditId, s), {
     pollMs: (a) => (a.status === "RUNNING" ? POLL_MS : null),
@@ -48,7 +55,7 @@ export function AuditDetailPage() {
         }
       />
       {audit.error && <ErrorBox error={audit.error} onRetry={audit.reload} />}
-      <AuditHeader audit={a} onChanged={audit.reload} refreshing={audit.refreshing} />
+      <AuditHeader audit={a} query={audit} />
       {a.status === "COMPLETED" ? (
         <AuditResults auditId={a.id} />
       ) : (
@@ -60,30 +67,23 @@ export function AuditDetailPage() {
   );
 }
 
-function AuditHeader({
-  audit,
-  onChanged,
-  refreshing,
-}: {
-  audit: Audit;
-  onChanged: () => void;
-  refreshing: boolean;
-}) {
-  const [ambiguous, setAmbiguous] = useState(false);
-  const action = useMutation((kind: "start" | "cancel") =>
-    kind === "start" ? api.startAudit(audit.id) : api.cancelAudit(audit.id),
+function AuditHeader({ audit, query }: { audit: Audit; query: QueryState<Audit> }) {
+  const guard = useSyncGuard(query);
+  const action = useMutation(
+    (kind: "start" | "cancel") =>
+      kind === "start" ? api.startAudit(audit.id) : api.cancelAudit(audit.id),
+    audit.id,
   );
   const stopRequested = audit.status === "RUNNING" && audit.cancel_requested === true;
-  // Кнопки заблокированы во время запроса и до перечитывания состояния после него.
-  const busy = action.pending || refreshing;
+  // Действия запрещены во время запроса и до ответа на чтение, начатое после него: кнопки не
+  // разрешают конфликтующую операцию на основании устаревшего статуса (H1).
+  const busy = action.pending || guard.syncing;
 
   const run = async (kind: "start" | "cancel") => {
-    setAmbiguous(false);
     const result = await action.run(kind);
-    if (result === null) return;
+    if (result === null || !result.current) return;
     // Ответ 202 на отмену RUNNING — только принятие запроса: статус берётся из backend.
-    if (!result.ok && result.error.ambiguous) setAmbiguous(true);
-    onChanged();
+    guard.begin(!result.ok && result.error.ambiguous);
   };
 
   return (
@@ -135,7 +135,8 @@ function AuditHeader({
         </div>
       )}
       {audit.status === "QUEUED" && <p className="text-sm text-slate-400">{t.audits.queuedHint}</p>}
-      {action.error && <MutationError error={action.error} ambiguous={ambiguous} />}
+      {action.error && <ErrorBox error={action.error} />}
+      <SyncNotice guard={guard} />
       <dl className="grid gap-x-6 gap-y-3 text-sm sm:grid-cols-2 xl:grid-cols-4">
         <Field label={t.audits.id} value={<span className="mono break-all">{audit.id}</span>} />
         <Field label={t.audits.created} value={formatDate(audit.created_at)} />
