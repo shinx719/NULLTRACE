@@ -11,7 +11,15 @@ from nulltrace.config import DATABASE_URL_ENV, sqlite_url_for
 from nulltrace.db import Base, make_engine
 from nulltrace.db.migrate import current_revision, downgrade, head_revision, main, upgrade
 
-EXPECTED_TABLES = {"target", "audit", "endpoint", "finding", "comparison", "alembic_version"}
+EXPECTED_TABLES = {
+    "target",
+    "audit",
+    "endpoint",
+    "finding",
+    "finding_occurrence",
+    "comparison",
+    "alembic_version",
+}
 
 
 def _tables(db_url: str) -> set[str]:

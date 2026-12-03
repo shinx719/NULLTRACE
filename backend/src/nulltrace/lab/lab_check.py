@@ -28,6 +28,7 @@ from typing import Any, NoReturn
 
 from sqlalchemy import func, select
 
+from nulltrace.analysis.schemas import NORMALIZATION_VERSION
 from nulltrace.audits.executor import ExecutionJob, ExecutionOutcome
 from nulltrace.audits.runner import AuditRunner
 from nulltrace.audits.service import AuditService
@@ -310,6 +311,35 @@ def stored(audit_id: str) -> tuple[set[tuple[str, str, int]], list[tuple[str, st
     return endpoints, sorted(findings)
 
 
+def api_results(audit_id: str) -> dict[str, Any]:
+    """Результаты аудита через API T-016: сводка, все уникальные endpoints и находки."""
+    out: dict[str, Any] = {}
+    for name in ("summary", "endpoints", "findings"):
+        query = "" if name == "summary" else "?limit=200"
+        code, body = api("GET", f"/v1/audits/{audit_id}/{name}{query}")
+        if code != 200:
+            fail(f"results {name}: {code}")
+        out[name] = body
+    summary, endpoints, findings = out["summary"], out["endpoints"], out["findings"]
+    if summary["normalization_version"] != NORMALIZATION_VERSION:
+        fail("results: normalization version")
+    if (endpoints["total"], endpoints["http_observations"]) != (
+        summary["unique_endpoints"],
+        summary["http_observations"],
+    ) or findings["total"] != summary["findings"]:
+        fail("results: summary does not match pages")
+    return out
+
+
+def results_key(results: dict[str, Any]) -> list[Any]:
+    """Воспроизводимая часть результатов (без идентификаторов строк)."""
+    return [
+        results["endpoints"]["items"],
+        [{k: v for k, v in f.items() if k != "id"} for f in results["findings"]["items"]],
+        {k: v for k, v in results["summary"].items() if k != "audit_id"},
+    ]
+
+
 def cmd_audits(client: RunnerClient, executor: LabRunnerExecutor) -> None:
     """Реальные аудиты BLACK_BOX и GRAY_BOX через HTTP API backend (NULLTRACE_EXECUTOR=lab)."""
     code, target = api(
@@ -327,7 +357,11 @@ def cmd_audits(client: RunnerClient, executor: LabRunnerExecutor) -> None:
         endpoints, findings = stored(audit["id"])
         if not findings:
             fail(f"{mode}: no passive findings")
-        results.setdefault(mode, []).append((endpoints, findings))
+        api_view = api_results(audit["id"])
+        summary = api_view["summary"]
+        if (summary["http_observations"], summary["findings"]) != (len(endpoints), len(findings)):
+            fail(f"{mode}: API results do not match stored observations")
+        results.setdefault(mode, []).append((endpoints, findings, results_key(api_view)))
         emit(
             check="api_audit",
             mode=mode,
@@ -338,9 +372,29 @@ def cmd_audits(client: RunnerClient, executor: LabRunnerExecutor) -> None:
             rules=sorted({f[0] for f in findings}),
             not_accessible=sorted(f"{m} {p} {s}" for m, p, s in endpoints if s >= 400),
         )
+        emit(
+            check="api_results",
+            mode=mode,
+            normalization_version=summary["normalization_version"],
+            http_observations=summary["http_observations"],
+            unique_endpoints=summary["unique_endpoints"],
+            observations_by_class=summary["observations_by_class"],
+            findings=summary["findings"],
+            findings_by_severity=summary["findings_by_severity"],
+            unique_rules=summary["unique_rules"],
+            multi_status_findings=sum(
+                1 for f in api_view["findings"]["items"] if len(f["observed_statuses"]) > 1
+            ),
+        )
     black, gray = results["BLACK_BOX"], results["GRAY_BOX"][0]
-    if black[0] != black[1]:
+    if black[0][:2] != black[1][:2] or black[0][2] != black[1][2]:
         fail("BLACK_BOX results not reproducible")
+    gray_summary = gray[2][2]
+    if (gray_summary["http_observations"], gray_summary["unique_endpoints"]) != (12, 11):
+        fail("GRAY_BOX: observations vs unique endpoints")
+    black_summary = black[0][2][2]
+    if (black_summary["http_observations"], black_summary["unique_endpoints"]) != (8, 8):
+        fail("BLACK_BOX: observations vs unique endpoints")
     if any(m == "POST" and p == "/login" for m, p, _ in black[0][0]):
         fail("GRAY_BOX traffic in BLACK_BOX audit")
     if ("GET", "/account", 200) not in gray[0] or ("GET", "/account", 401) not in gray[0]:

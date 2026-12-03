@@ -41,7 +41,7 @@ from datetime import datetime
 from sqlalchemy import CursorResult, insert, update
 from sqlalchemy.orm import Session, sessionmaker
 
-from nulltrace.analysis.catalog import fingerprint_for, remediation_for, title_for
+from nulltrace.analysis.normalization import NormalizationError, normalize
 from nulltrace.audits.executor import (
     AuditExecutor,
     ExecutionJob,
@@ -51,8 +51,9 @@ from nulltrace.audits.executor import (
 )
 from nulltrace.core.errors import AUDIT_RESULT_CODES, AppError, ErrorCode
 from nulltrace.db.engine import session_scope
-from nulltrace.db.models import Audit, AuditStatus, Endpoint, Finding
+from nulltrace.db.models import Audit, AuditStatus, Endpoint, Finding, FindingOccurrence
 from nulltrace.db.types import finish_time_expr, utcnow
+from nulltrace.lab.registry import get_profile
 
 log = logging.getLogger("nulltrace.audits.runner")
 
@@ -85,7 +86,15 @@ class Finalization:
     error_code: ErrorCode | None
 
 
-type _Rows = tuple[list[dict[str, object]], list[dict[str, object]]]
+type _RowList = list[dict[str, object]]
+type _Rows = tuple[_RowList, _RowList, _RowList]  # endpoint, finding, finding_occurrence
+
+
+def registered_endpoints(profile_id: str, mode: str) -> frozenset[tuple[str, str]]:
+    """Зарегистрированные (метод, путь) шагов профиля и режима; пусто — профиль неизвестен."""
+    profile = get_profile(profile_id)
+    steps = profile.expected_steps(mode) if profile is not None else None
+    return frozenset((st.method, st.path) for st in steps or ())
 
 
 def decide_final_state(
@@ -293,7 +302,8 @@ class AuditRunner:
         hook = self.before_finalize
         if hook is not None:
             hook(job.audit_id)
-        self._complete(job.audit_id, fin, engine_version, observations)
+        allowed = registered_endpoints(job.lab_profile_id, job.mode.value)
+        self._complete(job.audit_id, fin, engine_version, observations, allowed)
 
     def _complete(
         self,
@@ -301,8 +311,9 @@ class AuditRunner:
         fin: Finalization,
         engine_version: str | None,
         observations: Observations | None = None,
+        allowed: frozenset[tuple[str, str]] | None = None,
     ) -> None:
-        if self._finalize(audit_id, fin, engine_version, observations):
+        if self._finalize(audit_id, fin, engine_version, observations, allowed):
             log.info("audit %s finished: %s %s", audit_id, fin.status, fin.error_code or "")
             with self._lock:
                 self._active = None
@@ -333,11 +344,13 @@ class AuditRunner:
                 raise TypeError("unexpected result type")
             rowcount = result.rowcount
             if rowcount == 1 and rows is not None:
-                endpoint_rows, finding_rows = rows
+                endpoint_rows, finding_rows, occurrence_rows = rows
                 if endpoint_rows:
                     s.execute(insert(Endpoint), endpoint_rows)
                 if finding_rows:
                     s.execute(insert(Finding), finding_rows)
+                if occurrence_rows:
+                    s.execute(insert(FindingOccurrence), occurrence_rows)
                 self.before_commit_observations(audit_id)
         return rowcount  # commit выполнен: session_scope завершился без исключения
 
@@ -345,10 +358,18 @@ class AuditRunner:
         """Точка инъекции сбоя записи наблюдений в тестах (вызывается до commit)."""
 
     @staticmethod
-    def _observation_rows(audit_id: uuid.UUID, observations: Observations) -> _Rows:
-        """Минимальная проекция наблюдений в модели T-012. Ошибка каталога — исключение."""
-        ids = {e: uuid.uuid4() for e in observations.endpoints}
-        endpoint_rows: list[dict[str, object]] = [
+    def _observation_rows(
+        audit_id: uuid.UUID,
+        observations: Observations,
+        allowed: frozenset[tuple[str, str]] | None = None,
+    ) -> tuple[_Rows, str]:
+        """Нормализованные наблюдения (T-016, D-020) → строки моделей и версия нормализации.
+
+        Ошибка нормализации — `NormalizationError` (код итога аудита), иначе — исключение.
+        """
+        result = normalize(observations, allowed)
+        ids = {e: uuid.uuid4() for e in result.endpoints}
+        endpoint_rows: _RowList = [
             {
                 "id": endpoint_id,
                 "audit_id": audit_id,
@@ -358,23 +379,39 @@ class AuditRunner:
             }
             for e, endpoint_id in ids.items()
         ]
-        finding_rows: list[dict[str, object]] = [
-            {
-                "id": uuid.uuid4(),
-                "audit_id": audit_id,
-                "endpoint_id": ids[f.endpoint],
-                "engine": f.engine,
-                "rule_id": f.rule_ref,
-                "fingerprint": fingerprint_for(f),
-                "title": title_for(f),
-                "severity": f.severity,
-                "confidence": f.confidence,
-                "cwe_id": f.cwe_id,
-                "remediation": remediation_for(f),
-            }
-            for f in observations.findings
-        ]
-        return endpoint_rows, finding_rows
+        finding_rows: _RowList = []
+        occurrence_rows: _RowList = []
+        for f in result.findings:
+            finding_id = uuid.uuid4()
+            finding_rows.append(
+                {
+                    "id": finding_id,
+                    "audit_id": audit_id,
+                    "endpoint_id": ids[f.endpoint],
+                    "engine": f.engine,
+                    "rule_id": f.rule_id,
+                    "fingerprint": f.fingerprint,
+                    "title": f.title,
+                    "severity": f.severity,
+                    "confidence": f.confidence,
+                    "cwe_id": f.cwe_id,
+                    "remediation": f.remediation,
+                }
+            )
+            occurrence_rows.extend(
+                {
+                    "id": uuid.uuid4(),
+                    "audit_id": audit_id,
+                    "finding_id": finding_id,
+                    "endpoint_id": ids[o.endpoint],
+                    "severity": o.severity,
+                    "confidence": o.confidence,
+                    "cwe_id": o.cwe_id,
+                    "cwe_key": o.cwe_id or 0,
+                }
+                for o in f.occurrences
+            )
+        return (endpoint_rows, finding_rows, occurrence_rows), result.version
 
     def _finalize(
         self,
@@ -382,6 +419,7 @@ class AuditRunner:
         fin: Finalization,
         engine_version: str | None,
         observations: Observations | None = None,
+        allowed: frozenset[tuple[str, str]] | None = None,
     ) -> bool:
         values: dict[str, object] = {
             "status": fin.status,
@@ -393,10 +431,16 @@ class AuditRunner:
         rows: _Rows | None = None
         if observations is not None:
             try:
-                rows = self._observation_rows(audit_id, observations)
+                rows, version = self._observation_rows(audit_id, observations, allowed)
+            except NormalizationError as exc:
+                log.warning("audit %s: observations rejected by normalization", audit_id)
+                return self._finalize(
+                    audit_id, Finalization(AuditStatus.FAILED, exc.code), engine_version
+                )
             except Exception as exc:
                 log.warning("audit %s: observations not mapped: %s", audit_id, type(exc).__name__)
                 return self._finalize(audit_id, PERSIST_FAILED, engine_version)
+            values["normalization_version"] = version
         for attempt in range(1, self._finalize_attempts + 1):
             try:
                 rowcount = (

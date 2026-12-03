@@ -1,0 +1,159 @@
+{
+  "schema": 1,
+  "case": "identical_findings",
+  "description": "Точные повторы одного наблюдения находки схлопываются в одну логическую находку и одно наблюдение.",
+  "input": {
+    "endpoints": [
+      [
+        "GET",
+        "/",
+        200
+      ],
+      [
+        "GET",
+        "/about",
+        200
+      ]
+    ],
+    "findings": [
+      {
+        "r": "10021",
+        "pl": 10021,
+        "rk": "LOW",
+        "cf": "MEDIUM",
+        "cwe": 693,
+        "m": "GET",
+        "p": "/",
+        "s": 200
+      },
+      {
+        "r": "10021",
+        "pl": 10021,
+        "rk": "LOW",
+        "cf": "MEDIUM",
+        "cwe": 693,
+        "m": "GET",
+        "p": "/",
+        "s": 200
+      },
+      {
+        "r": "10021",
+        "pl": 10021,
+        "rk": "LOW",
+        "cf": "MEDIUM",
+        "cwe": 693,
+        "m": "GET",
+        "p": "/",
+        "s": 200
+      },
+      {
+        "r": "10021",
+        "pl": 10021,
+        "rk": "LOW",
+        "cf": "MEDIUM",
+        "cwe": 693,
+        "m": "GET",
+        "p": "/about",
+        "s": 200
+      }
+    ]
+  },
+  "allowed": "training-lab-v1/GRAY_BOX",
+  "expected": {
+    "version": "nulltrace-norm/1",
+    "endpoints": [
+      [
+        "GET",
+        "/",
+        200
+      ],
+      [
+        "GET",
+        "/about",
+        200
+      ]
+    ],
+    "unique_endpoints": [
+      {
+        "method": "GET",
+        "path": "/",
+        "statuses": [
+          200
+        ],
+        "classes": [
+          "SUCCESS"
+        ]
+      },
+      {
+        "method": "GET",
+        "path": "/about",
+        "statuses": [
+          200
+        ],
+        "classes": [
+          "SUCCESS"
+        ]
+      }
+    ],
+    "findings": [
+      {
+        "fingerprint": "zap:v1:6fb494917f8ed1dafaf6091161a5c08f3a829b7a5357d45a99043fd7625f5dc5",
+        "engine": "zap",
+        "rule_id": "10021",
+        "title": "X-Content-Type-Options Header Missing",
+        "severity": "LOW",
+        "confidence": "MEDIUM",
+        "cwe_id": 693,
+        "endpoint": [
+          "GET",
+          "/about",
+          200
+        ],
+        "observed_statuses": [
+          200
+        ],
+        "attributes_consistent": true,
+        "occurrences": [
+          [
+            "GET",
+            "/about",
+            200,
+            "LOW",
+            "MEDIUM",
+            693
+          ]
+        ],
+        "remediation": "Ответ не содержит X-Content-Type-Options: nosniff, и браузер может определять тип содержимого сам (MIME sniffing). Добавьте заголовок X-Content-Type-Options: nosniff ко всем ответам и задавайте точный Content-Type с кодировкой. Проверка: заголовок присутствует во всех ответах, включая ошибки и статические файлы. Пассивная находка: признак в ответе приложения, а не доказанная эксплуатируемая уязвимость. Описание правила: https://www.zaproxy.org/docs/alerts/10021/"
+      },
+      {
+        "fingerprint": "zap:v1:de844118b5d8f880545a91973aceb2554d91bed3318801e71bf64f209c9dd4f9",
+        "engine": "zap",
+        "rule_id": "10021",
+        "title": "X-Content-Type-Options Header Missing",
+        "severity": "LOW",
+        "confidence": "MEDIUM",
+        "cwe_id": 693,
+        "endpoint": [
+          "GET",
+          "/",
+          200
+        ],
+        "observed_statuses": [
+          200
+        ],
+        "attributes_consistent": true,
+        "occurrences": [
+          [
+            "GET",
+            "/",
+            200,
+            "LOW",
+            "MEDIUM",
+            693
+          ]
+        ],
+        "remediation": "Ответ не содержит X-Content-Type-Options: nosniff, и браузер может определять тип содержимого сам (MIME sniffing). Добавьте заголовок X-Content-Type-Options: nosniff ко всем ответам и задавайте точный Content-Type с кодировкой. Проверка: заголовок присутствует во всех ответах, включая ошибки и статические файлы. Пассивная находка: признак в ответе приложения, а не доказанная эксплуатируемая уязвимость. Описание правила: https://www.zaproxy.org/docs/alerts/10021/"
+      }
+    ]
+  }
+}

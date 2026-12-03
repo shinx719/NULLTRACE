@@ -1,0 +1,16 @@
+{
+  "schema": 1,
+  "case": "empty",
+  "description": "Пустые результаты: нет наблюдений endpoint и находок.",
+  "input": {
+    "endpoints": [],
+    "findings": []
+  },
+  "allowed": "training-lab-v1/GRAY_BOX",
+  "expected": {
+    "version": "nulltrace-norm/1",
+    "endpoints": [],
+    "unique_endpoints": [],
+    "findings": []
+  }
+}

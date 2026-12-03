@@ -259,6 +259,31 @@ def test_gray_box_distinguishes_visited_from_accessible(engine: LabEngine) -> No
     assert EndpointObs("GET", "/account", 401) in obs
     assert not EndpointObs("GET", "/account", 401).accessible
     assert EndpointObs("GET", "/account", 200).accessible
+    assert not EndpointObs("POST", "/login", 303).accessible  # перенаправление ≠ доступ (T-016)
+
+
+def test_findings_keep_every_status_and_attribute_variant(engine: LabEngine, fz: FakeZap) -> None:
+    """T-016: lab-runner не уничтожает наблюдения до backend — одно правило на одном пути с
+    кодами 200 и 401 и с разными атрибутами передаётся полностью; точные повторы схлопываются."""
+    original = fz.record
+
+    def record(method: str, path: str, status: int, host: str = TARGET) -> None:
+        original(method, path, status, host)
+        if path == "/account/profile":
+            with fz.lock:  # то же правило, то же сообщение, другой риск
+                fz.alerts.append({**fz.alerts[-1], "risk": "High"})
+
+    fz.record = record  # type: ignore[method-assign]
+    j = job("GRAY_BOX")
+    res = run(engine, j)
+    items = fetch(engine, j, res["result"]["observations"])
+    findings = [i for i in items if i["t"] == "F"]
+    account = {(f["r"], f["s"]) for f in findings if f["p"] == "/account"}
+    assert {("10020-1", 200), ("10020-1", 401), ("10021", 200), ("10021", 401)} <= account
+    profile = {f["rk"] for f in findings if f["p"] == "/account/profile" and f["r"] == "10020-1"}
+    assert profile == {"MEDIUM", "HIGH"}  # расхождение атрибутов не скрыто
+    keys = [json.dumps(f, sort_keys=True) for f in findings]
+    assert len(keys) == len(set(keys))  # точных повторов нет
 
 
 def test_results_carry_no_raw_data_or_free_text(engine: LabEngine) -> None:

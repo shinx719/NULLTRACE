@@ -1,0 +1,139 @@
+{
+  "schema": 1,
+  "case": "different_methods_same_path",
+  "description": "Одно правило на GET /login и POST /login — разные endpoints и разные находки.",
+  "input": {
+    "endpoints": [
+      [
+        "GET",
+        "/login",
+        200
+      ],
+      [
+        "POST",
+        "/login",
+        303
+      ]
+    ],
+    "findings": [
+      {
+        "r": "10202",
+        "pl": 10202,
+        "rk": "MEDIUM",
+        "cf": "LOW",
+        "cwe": 352,
+        "m": "GET",
+        "p": "/login",
+        "s": 200
+      },
+      {
+        "r": "10202",
+        "pl": 10202,
+        "rk": "MEDIUM",
+        "cf": "LOW",
+        "cwe": 352,
+        "m": "POST",
+        "p": "/login",
+        "s": 303
+      }
+    ]
+  },
+  "allowed": "training-lab-v1/GRAY_BOX",
+  "expected": {
+    "version": "nulltrace-norm/1",
+    "endpoints": [
+      [
+        "GET",
+        "/login",
+        200
+      ],
+      [
+        "POST",
+        "/login",
+        303
+      ]
+    ],
+    "unique_endpoints": [
+      {
+        "method": "GET",
+        "path": "/login",
+        "statuses": [
+          200
+        ],
+        "classes": [
+          "SUCCESS"
+        ]
+      },
+      {
+        "method": "POST",
+        "path": "/login",
+        "statuses": [
+          303
+        ],
+        "classes": [
+          "REDIRECT"
+        ]
+      }
+    ],
+    "findings": [
+      {
+        "fingerprint": "zap:v1:0dbbe7883c451cbffe8fb3bfb009b710cfd72c1b4960ac34455c52949347c837",
+        "engine": "zap",
+        "rule_id": "10202",
+        "title": "Absence of Anti-CSRF Tokens",
+        "severity": "MEDIUM",
+        "confidence": "LOW",
+        "cwe_id": 352,
+        "endpoint": [
+          "GET",
+          "/login",
+          200
+        ],
+        "observed_statuses": [
+          200
+        ],
+        "attributes_consistent": true,
+        "occurrences": [
+          [
+            "GET",
+            "/login",
+            200,
+            "MEDIUM",
+            "LOW",
+            352
+          ]
+        ],
+        "remediation": "HTML-форма не содержит анти-CSRF токена, распознаваемого правилом. Для форм, изменяющих состояние, используйте непредсказуемый токен, привязанный к сессии и проверяемый сервером, и cookie сессии с атрибутом SameSite. Правило не проверяет, эксплуатируема ли форма: форма входа и защита SameSite=Strict требуют оценки вручную. Проверка: запрос без корректного токена отклоняется сервером. Пассивная находка: признак в ответе приложения, а не доказанная эксплуатируемая уязвимость. Описание правила: https://www.zaproxy.org/docs/alerts/10202/"
+      },
+      {
+        "fingerprint": "zap:v1:1026be5cce235b58de3f5c62d74cae911e5657d85673893ecf4a4d083ef7a8cc",
+        "engine": "zap",
+        "rule_id": "10202",
+        "title": "Absence of Anti-CSRF Tokens",
+        "severity": "MEDIUM",
+        "confidence": "LOW",
+        "cwe_id": 352,
+        "endpoint": [
+          "POST",
+          "/login",
+          303
+        ],
+        "observed_statuses": [
+          303
+        ],
+        "attributes_consistent": true,
+        "occurrences": [
+          [
+            "POST",
+            "/login",
+            303,
+            "MEDIUM",
+            "LOW",
+            352
+          ]
+        ],
+        "remediation": "HTML-форма не содержит анти-CSRF токена, распознаваемого правилом. Для форм, изменяющих состояние, используйте непредсказуемый токен, привязанный к сессии и проверяемый сервером, и cookie сессии с атрибутом SameSite. Правило не проверяет, эксплуатируема ли форма: форма входа и защита SameSite=Strict требуют оценки вручную. Проверка: запрос без корректного токена отклоняется сервером. Пассивная находка: признак в ответе приложения, а не доказанная эксплуатируемая уязвимость. Описание правила: https://www.zaproxy.org/docs/alerts/10202/"
+      }
+    ]
+  }
+}

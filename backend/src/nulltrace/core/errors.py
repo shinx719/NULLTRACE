@@ -27,6 +27,7 @@ class ErrorCode(enum.StrEnum):
     PAYLOAD_TOO_LARGE = "PAYLOAD_TOO_LARGE"
     CONTROLLER_NOT_READY = "CONTROLLER_NOT_READY"
     CONTROLLER_BLOCKED = "CONTROLLER_BLOCKED"
+    RESULTS_NOT_AVAILABLE = "RESULTS_NOT_AVAILABLE"  # результаты только у COMPLETED (T-016)
     INTERNAL_ERROR = "INTERNAL_ERROR"
     # Коды завершения аудита (Audit.error_code)
     AUDIT_TIMEOUT = "AUDIT_TIMEOUT"
@@ -55,6 +56,7 @@ ERROR_STATUS: dict[ErrorCode, HTTPStatus] = {
     ErrorCode.PAYLOAD_TOO_LARGE: HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
     ErrorCode.CONTROLLER_NOT_READY: HTTPStatus.SERVICE_UNAVAILABLE,
     ErrorCode.CONTROLLER_BLOCKED: HTTPStatus.SERVICE_UNAVAILABLE,
+    ErrorCode.RESULTS_NOT_AVAILABLE: HTTPStatus.CONFLICT,
     ErrorCode.INTERNAL_ERROR: HTTPStatus.INTERNAL_SERVER_ERROR,
 }
 
@@ -76,6 +78,7 @@ ERROR_MESSAGE: dict[ErrorCode, str] = {
     ErrorCode.CONTROLLER_BLOCKED: (
         "Управляющий процесс заблокирован после сбоя финализации; требуется перезапуск backend."
     ),
+    ErrorCode.RESULTS_NOT_AVAILABLE: "Результаты доступны только для завершённого аудита.",
     ErrorCode.INTERNAL_ERROR: "Внутренняя ошибка.",
 }
 

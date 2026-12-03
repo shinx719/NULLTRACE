@@ -1,0 +1,119 @@
+{
+  "schema": 1,
+  "case": "different_alert_refs",
+  "description": "Разные alertRef одного pluginId (10020-1 и 10020-2) не объединяются.",
+  "input": {
+    "endpoints": [
+      [
+        "GET",
+        "/",
+        200
+      ]
+    ],
+    "findings": [
+      {
+        "r": "10020-1",
+        "pl": 10020,
+        "rk": "MEDIUM",
+        "cf": "MEDIUM",
+        "cwe": 1021,
+        "m": "GET",
+        "p": "/",
+        "s": 200
+      },
+      {
+        "r": "10020-2",
+        "pl": 10020,
+        "rk": "MEDIUM",
+        "cf": "MEDIUM",
+        "cwe": 1021,
+        "m": "GET",
+        "p": "/",
+        "s": 200
+      }
+    ]
+  },
+  "allowed": "training-lab-v1/GRAY_BOX",
+  "expected": {
+    "version": "nulltrace-norm/1",
+    "endpoints": [
+      [
+        "GET",
+        "/",
+        200
+      ]
+    ],
+    "unique_endpoints": [
+      {
+        "method": "GET",
+        "path": "/",
+        "statuses": [
+          200
+        ],
+        "classes": [
+          "SUCCESS"
+        ]
+      }
+    ],
+    "findings": [
+      {
+        "fingerprint": "zap:v1:3d8d7c82eef7947244610511f52e24b6cbb849abba3a608c44ced129b9ea5baa",
+        "engine": "zap",
+        "rule_id": "10020-2",
+        "title": "Anti-clickjacking Header",
+        "severity": "MEDIUM",
+        "confidence": "MEDIUM",
+        "cwe_id": 1021,
+        "endpoint": [
+          "GET",
+          "/",
+          200
+        ],
+        "observed_statuses": [
+          200
+        ],
+        "attributes_consistent": true,
+        "occurrences": [
+          [
+            "GET",
+            "/",
+            200,
+            "MEDIUM",
+            "MEDIUM",
+            1021
+          ]
+        ],
+        "remediation": "Проверьте конфигурацию учебного приложения по описанию правила пассивного анализа ZAP. Пассивная находка: признак в ответе приложения, а не доказанная эксплуатируемая уязвимость. Описание правила: https://www.zaproxy.org/docs/alerts/10020-2/"
+      },
+      {
+        "fingerprint": "zap:v1:cca8c451671d93cfe3b2f9674d3de8f41331c121125546fbc2178bacd7de573b",
+        "engine": "zap",
+        "rule_id": "10020-1",
+        "title": "Anti-clickjacking Header",
+        "severity": "MEDIUM",
+        "confidence": "MEDIUM",
+        "cwe_id": 1021,
+        "endpoint": [
+          "GET",
+          "/",
+          200
+        ],
+        "observed_statuses": [
+          200
+        ],
+        "attributes_consistent": true,
+        "occurrences": [
+          [
+            "GET",
+            "/",
+            200,
+            "MEDIUM",
+            "MEDIUM",
+            1021
+          ]
+        ],
+        "remediation": "Ответ не запрещает встраивание страницы во фрейм другого сайта (clickjacking). Задайте для всех HTML-ответов заголовок Content-Security-Policy с директивой frame-ancestors 'none' (или 'self', если встраивание в пределах сайта необходимо); для старых браузеров дополнительно X-Frame-Options: DENY (или SAMEORIGIN). Проверка: заголовок присутствует в ответах всех страниц, повторный пассивный анализ не сообщает правило. Пассивная находка: признак в ответе приложения, а не доказанная эксплуатируемая уязвимость. Описание правила: https://www.zaproxy.org/docs/alerts/10020-1/"
+      }
+    ]
+  }
+}

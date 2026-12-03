@@ -1,0 +1,74 @@
+"""Агрегирование сохранённых результатов для чтения (T-016). Без HTTP API и SQLite.
+
+Сортировка находок стабильна и не зависит от порядка строк в БД: severity по убыванию →
+confidence по убыванию → rule_id → путь → метод → fingerprint.
+"""
+
+from __future__ import annotations
+
+from collections import Counter
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
+
+from nulltrace.analysis.deduplication import CONFIDENCE_RANK, SEVERITY_RANK
+from nulltrace.analysis.normalization import aggregate_endpoints
+from nulltrace.analysis.schemas import FindingView, ResponseClass, classify_status
+from nulltrace.audits.executor import ObservedEndpoint
+from nulltrace.db.models import Confidence, Severity
+
+
+def finding_order(f: FindingView) -> tuple[int, int, str, str, str, str]:
+    return (
+        -SEVERITY_RANK[f.severity],
+        -CONFIDENCE_RANK[f.confidence],
+        f.rule_id,
+        f.endpoint.path,
+        f.endpoint.method.value,
+        f.fingerprint,
+    )
+
+
+def select_findings(
+    findings: Iterable[FindingView],
+    severities: frozenset[Severity] | None = None,
+    confidences: frozenset[Confidence] | None = None,
+) -> list[FindingView]:
+    selected = [
+        f
+        for f in findings
+        if (not severities or f.severity in severities)
+        and (not confidences or f.confidence in confidences)
+    ]
+    return sorted(selected, key=finding_order)
+
+
+@dataclass(frozen=True, slots=True)
+class ResultSummary:
+    http_observations: int
+    unique_endpoints: int
+    observations_by_class: dict[ResponseClass, int]
+    unique_endpoints_by_class: dict[ResponseClass, int]
+    findings: int
+    findings_by_severity: dict[Severity, int]
+    findings_by_confidence: dict[Confidence, int]
+    unique_rules: int
+
+
+def summarize(
+    endpoints: Sequence[ObservedEndpoint], findings: Sequence[FindingView]
+) -> ResultSummary:
+    unique = aggregate_endpoints(endpoints)
+    by_class = Counter(classify_status(e.status) for e in endpoints)
+    unique_by_class = Counter(c for u in unique for c in u.classes)
+    severity = Counter(f.severity for f in findings)
+    confidence = Counter(f.confidence for f in findings)
+    return ResultSummary(
+        http_observations=len(endpoints),
+        unique_endpoints=len(unique),
+        observations_by_class={c: by_class[c] for c in ResponseClass},
+        unique_endpoints_by_class={c: unique_by_class[c] for c in ResponseClass},
+        findings=len(findings),
+        findings_by_severity={s: severity[s] for s in Severity},
+        findings_by_confidence={c: confidence[c] for c in Confidence},
+        unique_rules=len({(f.engine, f.rule_id) for f in findings}),
+    )

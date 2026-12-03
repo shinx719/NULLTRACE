@@ -1,0 +1,1091 @@
+{
+  "schema": 1,
+  "case": "gray_box_lab",
+  "description": "Наблюдения GRAY_BOX training-lab-v1 (синтетика по форме реального прогона, не результат ZAP): 12 наблюдений, 11 уникальных endpoints; одно правило на GET /account с кодами 200 и 401 объединяется.",
+  "input": {
+    "endpoints": [
+      [
+        "GET",
+        "/",
+        200
+      ],
+      [
+        "GET",
+        "/about",
+        200
+      ],
+      [
+        "GET",
+        "/services",
+        200
+      ],
+      [
+        "GET",
+        "/login",
+        200
+      ],
+      [
+        "POST",
+        "/login",
+        303
+      ],
+      [
+        "GET",
+        "/account",
+        200
+      ],
+      [
+        "GET",
+        "/account/profile",
+        200
+      ],
+      [
+        "GET",
+        "/account/documents",
+        200
+      ],
+      [
+        "GET",
+        "/account/documents/doc-001",
+        200
+      ],
+      [
+        "GET",
+        "/account/stats",
+        200
+      ],
+      [
+        "POST",
+        "/logout",
+        303
+      ],
+      [
+        "GET",
+        "/account",
+        401
+      ]
+    ],
+    "findings": [
+      {
+        "r": "10021",
+        "pl": 10021,
+        "rk": "LOW",
+        "cf": "MEDIUM",
+        "cwe": 693,
+        "m": "GET",
+        "p": "/",
+        "s": 200
+      },
+      {
+        "r": "10020-1",
+        "pl": 10020,
+        "rk": "MEDIUM",
+        "cf": "MEDIUM",
+        "cwe": 1021,
+        "m": "GET",
+        "p": "/",
+        "s": 200
+      },
+      {
+        "r": "10021",
+        "pl": 10021,
+        "rk": "LOW",
+        "cf": "MEDIUM",
+        "cwe": 693,
+        "m": "GET",
+        "p": "/about",
+        "s": 200
+      },
+      {
+        "r": "10020-1",
+        "pl": 10020,
+        "rk": "MEDIUM",
+        "cf": "MEDIUM",
+        "cwe": 1021,
+        "m": "GET",
+        "p": "/about",
+        "s": 200
+      },
+      {
+        "r": "10021",
+        "pl": 10021,
+        "rk": "LOW",
+        "cf": "MEDIUM",
+        "cwe": 693,
+        "m": "GET",
+        "p": "/services",
+        "s": 200
+      },
+      {
+        "r": "10020-1",
+        "pl": 10020,
+        "rk": "MEDIUM",
+        "cf": "MEDIUM",
+        "cwe": 1021,
+        "m": "GET",
+        "p": "/services",
+        "s": 200
+      },
+      {
+        "r": "10021",
+        "pl": 10021,
+        "rk": "LOW",
+        "cf": "MEDIUM",
+        "cwe": 693,
+        "m": "GET",
+        "p": "/login",
+        "s": 200
+      },
+      {
+        "r": "10020-1",
+        "pl": 10020,
+        "rk": "MEDIUM",
+        "cf": "MEDIUM",
+        "cwe": 1021,
+        "m": "GET",
+        "p": "/login",
+        "s": 200
+      },
+      {
+        "r": "10021",
+        "pl": 10021,
+        "rk": "LOW",
+        "cf": "MEDIUM",
+        "cwe": 693,
+        "m": "POST",
+        "p": "/login",
+        "s": 303
+      },
+      {
+        "r": "10021",
+        "pl": 10021,
+        "rk": "LOW",
+        "cf": "MEDIUM",
+        "cwe": 693,
+        "m": "GET",
+        "p": "/account",
+        "s": 200
+      },
+      {
+        "r": "10020-1",
+        "pl": 10020,
+        "rk": "MEDIUM",
+        "cf": "MEDIUM",
+        "cwe": 1021,
+        "m": "GET",
+        "p": "/account",
+        "s": 200
+      },
+      {
+        "r": "10021",
+        "pl": 10021,
+        "rk": "LOW",
+        "cf": "MEDIUM",
+        "cwe": 693,
+        "m": "GET",
+        "p": "/account/profile",
+        "s": 200
+      },
+      {
+        "r": "10020-1",
+        "pl": 10020,
+        "rk": "MEDIUM",
+        "cf": "MEDIUM",
+        "cwe": 1021,
+        "m": "GET",
+        "p": "/account/profile",
+        "s": 200
+      },
+      {
+        "r": "10021",
+        "pl": 10021,
+        "rk": "LOW",
+        "cf": "MEDIUM",
+        "cwe": 693,
+        "m": "GET",
+        "p": "/account/documents",
+        "s": 200
+      },
+      {
+        "r": "10020-1",
+        "pl": 10020,
+        "rk": "MEDIUM",
+        "cf": "MEDIUM",
+        "cwe": 1021,
+        "m": "GET",
+        "p": "/account/documents",
+        "s": 200
+      },
+      {
+        "r": "10021",
+        "pl": 10021,
+        "rk": "LOW",
+        "cf": "MEDIUM",
+        "cwe": 693,
+        "m": "GET",
+        "p": "/account/documents/doc-001",
+        "s": 200
+      },
+      {
+        "r": "10020-1",
+        "pl": 10020,
+        "rk": "MEDIUM",
+        "cf": "MEDIUM",
+        "cwe": 1021,
+        "m": "GET",
+        "p": "/account/documents/doc-001",
+        "s": 200
+      },
+      {
+        "r": "10021",
+        "pl": 10021,
+        "rk": "LOW",
+        "cf": "MEDIUM",
+        "cwe": 693,
+        "m": "GET",
+        "p": "/account/stats",
+        "s": 200
+      },
+      {
+        "r": "10020-1",
+        "pl": 10020,
+        "rk": "MEDIUM",
+        "cf": "MEDIUM",
+        "cwe": 1021,
+        "m": "GET",
+        "p": "/account/stats",
+        "s": 200
+      },
+      {
+        "r": "10021",
+        "pl": 10021,
+        "rk": "LOW",
+        "cf": "MEDIUM",
+        "cwe": 693,
+        "m": "POST",
+        "p": "/logout",
+        "s": 303
+      },
+      {
+        "r": "10021",
+        "pl": 10021,
+        "rk": "LOW",
+        "cf": "MEDIUM",
+        "cwe": 693,
+        "m": "GET",
+        "p": "/account",
+        "s": 401
+      },
+      {
+        "r": "10202",
+        "pl": 10202,
+        "rk": "MEDIUM",
+        "cf": "LOW",
+        "cwe": 352,
+        "m": "GET",
+        "p": "/login",
+        "s": 200
+      }
+    ]
+  },
+  "allowed": "training-lab-v1/GRAY_BOX",
+  "expected": {
+    "version": "nulltrace-norm/1",
+    "endpoints": [
+      [
+        "GET",
+        "/",
+        200
+      ],
+      [
+        "GET",
+        "/about",
+        200
+      ],
+      [
+        "GET",
+        "/account",
+        200
+      ],
+      [
+        "GET",
+        "/account",
+        401
+      ],
+      [
+        "GET",
+        "/account/documents",
+        200
+      ],
+      [
+        "GET",
+        "/account/documents/doc-001",
+        200
+      ],
+      [
+        "GET",
+        "/account/profile",
+        200
+      ],
+      [
+        "GET",
+        "/account/stats",
+        200
+      ],
+      [
+        "GET",
+        "/login",
+        200
+      ],
+      [
+        "POST",
+        "/login",
+        303
+      ],
+      [
+        "POST",
+        "/logout",
+        303
+      ],
+      [
+        "GET",
+        "/services",
+        200
+      ]
+    ],
+    "unique_endpoints": [
+      {
+        "method": "GET",
+        "path": "/",
+        "statuses": [
+          200
+        ],
+        "classes": [
+          "SUCCESS"
+        ]
+      },
+      {
+        "method": "GET",
+        "path": "/about",
+        "statuses": [
+          200
+        ],
+        "classes": [
+          "SUCCESS"
+        ]
+      },
+      {
+        "method": "GET",
+        "path": "/account",
+        "statuses": [
+          200,
+          401
+        ],
+        "classes": [
+          "SUCCESS",
+          "ACCESS_DENIED"
+        ]
+      },
+      {
+        "method": "GET",
+        "path": "/account/documents",
+        "statuses": [
+          200
+        ],
+        "classes": [
+          "SUCCESS"
+        ]
+      },
+      {
+        "method": "GET",
+        "path": "/account/documents/doc-001",
+        "statuses": [
+          200
+        ],
+        "classes": [
+          "SUCCESS"
+        ]
+      },
+      {
+        "method": "GET",
+        "path": "/account/profile",
+        "statuses": [
+          200
+        ],
+        "classes": [
+          "SUCCESS"
+        ]
+      },
+      {
+        "method": "GET",
+        "path": "/account/stats",
+        "statuses": [
+          200
+        ],
+        "classes": [
+          "SUCCESS"
+        ]
+      },
+      {
+        "method": "GET",
+        "path": "/login",
+        "statuses": [
+          200
+        ],
+        "classes": [
+          "SUCCESS"
+        ]
+      },
+      {
+        "method": "POST",
+        "path": "/login",
+        "statuses": [
+          303
+        ],
+        "classes": [
+          "REDIRECT"
+        ]
+      },
+      {
+        "method": "POST",
+        "path": "/logout",
+        "statuses": [
+          303
+        ],
+        "classes": [
+          "REDIRECT"
+        ]
+      },
+      {
+        "method": "GET",
+        "path": "/services",
+        "statuses": [
+          200
+        ],
+        "classes": [
+          "SUCCESS"
+        ]
+      }
+    ],
+    "findings": [
+      {
+        "fingerprint": "zap:v1:0dbbe7883c451cbffe8fb3bfb009b710cfd72c1b4960ac34455c52949347c837",
+        "engine": "zap",
+        "rule_id": "10202",
+        "title": "Absence of Anti-CSRF Tokens",
+        "severity": "MEDIUM",
+        "confidence": "LOW",
+        "cwe_id": 352,
+        "endpoint": [
+          "GET",
+          "/login",
+          200
+        ],
+        "observed_statuses": [
+          200
+        ],
+        "attributes_consistent": true,
+        "occurrences": [
+          [
+            "GET",
+            "/login",
+            200,
+            "MEDIUM",
+            "LOW",
+            352
+          ]
+        ],
+        "remediation": "HTML-форма не содержит анти-CSRF токена, распознаваемого правилом. Для форм, изменяющих состояние, используйте непредсказуемый токен, привязанный к сессии и проверяемый сервером, и cookie сессии с атрибутом SameSite. Правило не проверяет, эксплуатируема ли форма: форма входа и защита SameSite=Strict требуют оценки вручную. Проверка: запрос без корректного токена отклоняется сервером. Пассивная находка: признак в ответе приложения, а не доказанная эксплуатируемая уязвимость. Описание правила: https://www.zaproxy.org/docs/alerts/10202/"
+      },
+      {
+        "fingerprint": "zap:v1:0e64a8ff7ab72081a727f061ad4baf4c0add5c8c053896fead77538739336d73",
+        "engine": "zap",
+        "rule_id": "10021",
+        "title": "X-Content-Type-Options Header Missing",
+        "severity": "LOW",
+        "confidence": "MEDIUM",
+        "cwe_id": 693,
+        "endpoint": [
+          "GET",
+          "/account/documents",
+          200
+        ],
+        "observed_statuses": [
+          200
+        ],
+        "attributes_consistent": true,
+        "occurrences": [
+          [
+            "GET",
+            "/account/documents",
+            200,
+            "LOW",
+            "MEDIUM",
+            693
+          ]
+        ],
+        "remediation": "Ответ не содержит X-Content-Type-Options: nosniff, и браузер может определять тип содержимого сам (MIME sniffing). Добавьте заголовок X-Content-Type-Options: nosniff ко всем ответам и задавайте точный Content-Type с кодировкой. Проверка: заголовок присутствует во всех ответах, включая ошибки и статические файлы. Пассивная находка: признак в ответе приложения, а не доказанная эксплуатируемая уязвимость. Описание правила: https://www.zaproxy.org/docs/alerts/10021/"
+      },
+      {
+        "fingerprint": "zap:v1:36abe0d3fcb5403c68973876de4aedcb4acbbfbd04c8f6e578f128edc5ffa3ca",
+        "engine": "zap",
+        "rule_id": "10020-1",
+        "title": "Anti-clickjacking Header",
+        "severity": "MEDIUM",
+        "confidence": "MEDIUM",
+        "cwe_id": 1021,
+        "endpoint": [
+          "GET",
+          "/account/stats",
+          200
+        ],
+        "observed_statuses": [
+          200
+        ],
+        "attributes_consistent": true,
+        "occurrences": [
+          [
+            "GET",
+            "/account/stats",
+            200,
+            "MEDIUM",
+            "MEDIUM",
+            1021
+          ]
+        ],
+        "remediation": "Ответ не запрещает встраивание страницы во фрейм другого сайта (clickjacking). Задайте для всех HTML-ответов заголовок Content-Security-Policy с директивой frame-ancestors 'none' (или 'self', если встраивание в пределах сайта необходимо); для старых браузеров дополнительно X-Frame-Options: DENY (или SAMEORIGIN). Проверка: заголовок присутствует в ответах всех страниц, повторный пассивный анализ не сообщает правило. Пассивная находка: признак в ответе приложения, а не доказанная эксплуатируемая уязвимость. Описание правила: https://www.zaproxy.org/docs/alerts/10020-1/"
+      },
+      {
+        "fingerprint": "zap:v1:3e3299c35704dd55d6823b82d736862e66e62778334b6c95349a6ca514ab9f45",
+        "engine": "zap",
+        "rule_id": "10020-1",
+        "title": "Anti-clickjacking Header",
+        "severity": "MEDIUM",
+        "confidence": "MEDIUM",
+        "cwe_id": 1021,
+        "endpoint": [
+          "GET",
+          "/services",
+          200
+        ],
+        "observed_statuses": [
+          200
+        ],
+        "attributes_consistent": true,
+        "occurrences": [
+          [
+            "GET",
+            "/services",
+            200,
+            "MEDIUM",
+            "MEDIUM",
+            1021
+          ]
+        ],
+        "remediation": "Ответ не запрещает встраивание страницы во фрейм другого сайта (clickjacking). Задайте для всех HTML-ответов заголовок Content-Security-Policy с директивой frame-ancestors 'none' (или 'self', если встраивание в пределах сайта необходимо); для старых браузеров дополнительно X-Frame-Options: DENY (или SAMEORIGIN). Проверка: заголовок присутствует в ответах всех страниц, повторный пассивный анализ не сообщает правило. Пассивная находка: признак в ответе приложения, а не доказанная эксплуатируемая уязвимость. Описание правила: https://www.zaproxy.org/docs/alerts/10020-1/"
+      },
+      {
+        "fingerprint": "zap:v1:4a0079a0818f2f0b1f7a658cbdc2851837ec50d2bacbed2beb25d411a5d1a357",
+        "engine": "zap",
+        "rule_id": "10020-1",
+        "title": "Anti-clickjacking Header",
+        "severity": "MEDIUM",
+        "confidence": "MEDIUM",
+        "cwe_id": 1021,
+        "endpoint": [
+          "GET",
+          "/login",
+          200
+        ],
+        "observed_statuses": [
+          200
+        ],
+        "attributes_consistent": true,
+        "occurrences": [
+          [
+            "GET",
+            "/login",
+            200,
+            "MEDIUM",
+            "MEDIUM",
+            1021
+          ]
+        ],
+        "remediation": "Ответ не запрещает встраивание страницы во фрейм другого сайта (clickjacking). Задайте для всех HTML-ответов заголовок Content-Security-Policy с директивой frame-ancestors 'none' (или 'self', если встраивание в пределах сайта необходимо); для старых браузеров дополнительно X-Frame-Options: DENY (или SAMEORIGIN). Проверка: заголовок присутствует в ответах всех страниц, повторный пассивный анализ не сообщает правило. Пассивная находка: признак в ответе приложения, а не доказанная эксплуатируемая уязвимость. Описание правила: https://www.zaproxy.org/docs/alerts/10020-1/"
+      },
+      {
+        "fingerprint": "zap:v1:527c49822ae62e4959d669515d6c16246a629ac5f2ea41bd08af3e788bb11f24",
+        "engine": "zap",
+        "rule_id": "10021",
+        "title": "X-Content-Type-Options Header Missing",
+        "severity": "LOW",
+        "confidence": "MEDIUM",
+        "cwe_id": 693,
+        "endpoint": [
+          "GET",
+          "/account",
+          200
+        ],
+        "observed_statuses": [
+          200,
+          401
+        ],
+        "attributes_consistent": true,
+        "occurrences": [
+          [
+            "GET",
+            "/account",
+            200,
+            "LOW",
+            "MEDIUM",
+            693
+          ],
+          [
+            "GET",
+            "/account",
+            401,
+            "LOW",
+            "MEDIUM",
+            693
+          ]
+        ],
+        "remediation": "Ответ не содержит X-Content-Type-Options: nosniff, и браузер может определять тип содержимого сам (MIME sniffing). Добавьте заголовок X-Content-Type-Options: nosniff ко всем ответам и задавайте точный Content-Type с кодировкой. Проверка: заголовок присутствует во всех ответах, включая ошибки и статические файлы. Пассивная находка: признак в ответе приложения, а не доказанная эксплуатируемая уязвимость. Описание правила: https://www.zaproxy.org/docs/alerts/10021/"
+      },
+      {
+        "fingerprint": "zap:v1:54a823192f210ea65fc37ab8480c7d8832e1b0fa6f2712ceea114bed5cfa423e",
+        "engine": "zap",
+        "rule_id": "10021",
+        "title": "X-Content-Type-Options Header Missing",
+        "severity": "LOW",
+        "confidence": "MEDIUM",
+        "cwe_id": 693,
+        "endpoint": [
+          "GET",
+          "/account/stats",
+          200
+        ],
+        "observed_statuses": [
+          200
+        ],
+        "attributes_consistent": true,
+        "occurrences": [
+          [
+            "GET",
+            "/account/stats",
+            200,
+            "LOW",
+            "MEDIUM",
+            693
+          ]
+        ],
+        "remediation": "Ответ не содержит X-Content-Type-Options: nosniff, и браузер может определять тип содержимого сам (MIME sniffing). Добавьте заголовок X-Content-Type-Options: nosniff ко всем ответам и задавайте точный Content-Type с кодировкой. Проверка: заголовок присутствует во всех ответах, включая ошибки и статические файлы. Пассивная находка: признак в ответе приложения, а не доказанная эксплуатируемая уязвимость. Описание правила: https://www.zaproxy.org/docs/alerts/10021/"
+      },
+      {
+        "fingerprint": "zap:v1:6fb494917f8ed1dafaf6091161a5c08f3a829b7a5357d45a99043fd7625f5dc5",
+        "engine": "zap",
+        "rule_id": "10021",
+        "title": "X-Content-Type-Options Header Missing",
+        "severity": "LOW",
+        "confidence": "MEDIUM",
+        "cwe_id": 693,
+        "endpoint": [
+          "GET",
+          "/about",
+          200
+        ],
+        "observed_statuses": [
+          200
+        ],
+        "attributes_consistent": true,
+        "occurrences": [
+          [
+            "GET",
+            "/about",
+            200,
+            "LOW",
+            "MEDIUM",
+            693
+          ]
+        ],
+        "remediation": "Ответ не содержит X-Content-Type-Options: nosniff, и браузер может определять тип содержимого сам (MIME sniffing). Добавьте заголовок X-Content-Type-Options: nosniff ко всем ответам и задавайте точный Content-Type с кодировкой. Проверка: заголовок присутствует во всех ответах, включая ошибки и статические файлы. Пассивная находка: признак в ответе приложения, а не доказанная эксплуатируемая уязвимость. Описание правила: https://www.zaproxy.org/docs/alerts/10021/"
+      },
+      {
+        "fingerprint": "zap:v1:8e27f0e104125db9f74afbf955b3e61f0e57373a0164fd2893edb00895611ab3",
+        "engine": "zap",
+        "rule_id": "10021",
+        "title": "X-Content-Type-Options Header Missing",
+        "severity": "LOW",
+        "confidence": "MEDIUM",
+        "cwe_id": 693,
+        "endpoint": [
+          "POST",
+          "/logout",
+          303
+        ],
+        "observed_statuses": [
+          303
+        ],
+        "attributes_consistent": true,
+        "occurrences": [
+          [
+            "POST",
+            "/logout",
+            303,
+            "LOW",
+            "MEDIUM",
+            693
+          ]
+        ],
+        "remediation": "Ответ не содержит X-Content-Type-Options: nosniff, и браузер может определять тип содержимого сам (MIME sniffing). Добавьте заголовок X-Content-Type-Options: nosniff ко всем ответам и задавайте точный Content-Type с кодировкой. Проверка: заголовок присутствует во всех ответах, включая ошибки и статические файлы. Пассивная находка: признак в ответе приложения, а не доказанная эксплуатируемая уязвимость. Описание правила: https://www.zaproxy.org/docs/alerts/10021/"
+      },
+      {
+        "fingerprint": "zap:v1:9b1ee94af42bb2a36dd59c38005ddd61a501dfc92e405265e57eba8489e54755",
+        "engine": "zap",
+        "rule_id": "10021",
+        "title": "X-Content-Type-Options Header Missing",
+        "severity": "LOW",
+        "confidence": "MEDIUM",
+        "cwe_id": 693,
+        "endpoint": [
+          "GET",
+          "/login",
+          200
+        ],
+        "observed_statuses": [
+          200
+        ],
+        "attributes_consistent": true,
+        "occurrences": [
+          [
+            "GET",
+            "/login",
+            200,
+            "LOW",
+            "MEDIUM",
+            693
+          ]
+        ],
+        "remediation": "Ответ не содержит X-Content-Type-Options: nosniff, и браузер может определять тип содержимого сам (MIME sniffing). Добавьте заголовок X-Content-Type-Options: nosniff ко всем ответам и задавайте точный Content-Type с кодировкой. Проверка: заголовок присутствует во всех ответах, включая ошибки и статические файлы. Пассивная находка: признак в ответе приложения, а не доказанная эксплуатируемая уязвимость. Описание правила: https://www.zaproxy.org/docs/alerts/10021/"
+      },
+      {
+        "fingerprint": "zap:v1:b03929a0eaf5dda370128106c9ba266a4f4ce2dec563236ffc9c7acc502652b9",
+        "engine": "zap",
+        "rule_id": "10020-1",
+        "title": "Anti-clickjacking Header",
+        "severity": "MEDIUM",
+        "confidence": "MEDIUM",
+        "cwe_id": 1021,
+        "endpoint": [
+          "GET",
+          "/account/documents",
+          200
+        ],
+        "observed_statuses": [
+          200
+        ],
+        "attributes_consistent": true,
+        "occurrences": [
+          [
+            "GET",
+            "/account/documents",
+            200,
+            "MEDIUM",
+            "MEDIUM",
+            1021
+          ]
+        ],
+        "remediation": "Ответ не запрещает встраивание страницы во фрейм другого сайта (clickjacking). Задайте для всех HTML-ответов заголовок Content-Security-Policy с директивой frame-ancestors 'none' (или 'self', если встраивание в пределах сайта необходимо); для старых браузеров дополнительно X-Frame-Options: DENY (или SAMEORIGIN). Проверка: заголовок присутствует в ответах всех страниц, повторный пассивный анализ не сообщает правило. Пассивная находка: признак в ответе приложения, а не доказанная эксплуатируемая уязвимость. Описание правила: https://www.zaproxy.org/docs/alerts/10020-1/"
+      },
+      {
+        "fingerprint": "zap:v1:b162775535c2b06e9f19e536929d4ddf1f1e595775c97f3d23dc108d3564e028",
+        "engine": "zap",
+        "rule_id": "10021",
+        "title": "X-Content-Type-Options Header Missing",
+        "severity": "LOW",
+        "confidence": "MEDIUM",
+        "cwe_id": 693,
+        "endpoint": [
+          "POST",
+          "/login",
+          303
+        ],
+        "observed_statuses": [
+          303
+        ],
+        "attributes_consistent": true,
+        "occurrences": [
+          [
+            "POST",
+            "/login",
+            303,
+            "LOW",
+            "MEDIUM",
+            693
+          ]
+        ],
+        "remediation": "Ответ не содержит X-Content-Type-Options: nosniff, и браузер может определять тип содержимого сам (MIME sniffing). Добавьте заголовок X-Content-Type-Options: nosniff ко всем ответам и задавайте точный Content-Type с кодировкой. Проверка: заголовок присутствует во всех ответах, включая ошибки и статические файлы. Пассивная находка: признак в ответе приложения, а не доказанная эксплуатируемая уязвимость. Описание правила: https://www.zaproxy.org/docs/alerts/10021/"
+      },
+      {
+        "fingerprint": "zap:v1:b342dfce41649b3cf878dd50d11d3cac6a8115bd96d7379a20d7d67f95f1786e",
+        "engine": "zap",
+        "rule_id": "10020-1",
+        "title": "Anti-clickjacking Header",
+        "severity": "MEDIUM",
+        "confidence": "MEDIUM",
+        "cwe_id": 1021,
+        "endpoint": [
+          "GET",
+          "/account/profile",
+          200
+        ],
+        "observed_statuses": [
+          200
+        ],
+        "attributes_consistent": true,
+        "occurrences": [
+          [
+            "GET",
+            "/account/profile",
+            200,
+            "MEDIUM",
+            "MEDIUM",
+            1021
+          ]
+        ],
+        "remediation": "Ответ не запрещает встраивание страницы во фрейм другого сайта (clickjacking). Задайте для всех HTML-ответов заголовок Content-Security-Policy с директивой frame-ancestors 'none' (или 'self', если встраивание в пределах сайта необходимо); для старых браузеров дополнительно X-Frame-Options: DENY (или SAMEORIGIN). Проверка: заголовок присутствует в ответах всех страниц, повторный пассивный анализ не сообщает правило. Пассивная находка: признак в ответе приложения, а не доказанная эксплуатируемая уязвимость. Описание правила: https://www.zaproxy.org/docs/alerts/10020-1/"
+      },
+      {
+        "fingerprint": "zap:v1:c35a0c9f44fed980b04212cdb94048684b89011fa9ef7704a9a8ec3ef3eb1ec8",
+        "engine": "zap",
+        "rule_id": "10020-1",
+        "title": "Anti-clickjacking Header",
+        "severity": "MEDIUM",
+        "confidence": "MEDIUM",
+        "cwe_id": 1021,
+        "endpoint": [
+          "GET",
+          "/account",
+          200
+        ],
+        "observed_statuses": [
+          200
+        ],
+        "attributes_consistent": true,
+        "occurrences": [
+          [
+            "GET",
+            "/account",
+            200,
+            "MEDIUM",
+            "MEDIUM",
+            1021
+          ]
+        ],
+        "remediation": "Ответ не запрещает встраивание страницы во фрейм другого сайта (clickjacking). Задайте для всех HTML-ответов заголовок Content-Security-Policy с директивой frame-ancestors 'none' (или 'self', если встраивание в пределах сайта необходимо); для старых браузеров дополнительно X-Frame-Options: DENY (или SAMEORIGIN). Проверка: заголовок присутствует в ответах всех страниц, повторный пассивный анализ не сообщает правило. Пассивная находка: признак в ответе приложения, а не доказанная эксплуатируемая уязвимость. Описание правила: https://www.zaproxy.org/docs/alerts/10020-1/"
+      },
+      {
+        "fingerprint": "zap:v1:c5852b72edb0a2bda6658434d1517c90ab9f4a86675afcea6208facfefa18017",
+        "engine": "zap",
+        "rule_id": "10021",
+        "title": "X-Content-Type-Options Header Missing",
+        "severity": "LOW",
+        "confidence": "MEDIUM",
+        "cwe_id": 693,
+        "endpoint": [
+          "GET",
+          "/account/profile",
+          200
+        ],
+        "observed_statuses": [
+          200
+        ],
+        "attributes_consistent": true,
+        "occurrences": [
+          [
+            "GET",
+            "/account/profile",
+            200,
+            "LOW",
+            "MEDIUM",
+            693
+          ]
+        ],
+        "remediation": "Ответ не содержит X-Content-Type-Options: nosniff, и браузер может определять тип содержимого сам (MIME sniffing). Добавьте заголовок X-Content-Type-Options: nosniff ко всем ответам и задавайте точный Content-Type с кодировкой. Проверка: заголовок присутствует во всех ответах, включая ошибки и статические файлы. Пассивная находка: признак в ответе приложения, а не доказанная эксплуатируемая уязвимость. Описание правила: https://www.zaproxy.org/docs/alerts/10021/"
+      },
+      {
+        "fingerprint": "zap:v1:cca8c451671d93cfe3b2f9674d3de8f41331c121125546fbc2178bacd7de573b",
+        "engine": "zap",
+        "rule_id": "10020-1",
+        "title": "Anti-clickjacking Header",
+        "severity": "MEDIUM",
+        "confidence": "MEDIUM",
+        "cwe_id": 1021,
+        "endpoint": [
+          "GET",
+          "/",
+          200
+        ],
+        "observed_statuses": [
+          200
+        ],
+        "attributes_consistent": true,
+        "occurrences": [
+          [
+            "GET",
+            "/",
+            200,
+            "MEDIUM",
+            "MEDIUM",
+            1021
+          ]
+        ],
+        "remediation": "Ответ не запрещает встраивание страницы во фрейм другого сайта (clickjacking). Задайте для всех HTML-ответов заголовок Content-Security-Policy с директивой frame-ancestors 'none' (или 'self', если встраивание в пределах сайта необходимо); для старых браузеров дополнительно X-Frame-Options: DENY (или SAMEORIGIN). Проверка: заголовок присутствует в ответах всех страниц, повторный пассивный анализ не сообщает правило. Пассивная находка: признак в ответе приложения, а не доказанная эксплуатируемая уязвимость. Описание правила: https://www.zaproxy.org/docs/alerts/10020-1/"
+      },
+      {
+        "fingerprint": "zap:v1:cd342fd106fa4cc677ab3d88052993d28156a1023a22c1450293f880c6ff1f7d",
+        "engine": "zap",
+        "rule_id": "10021",
+        "title": "X-Content-Type-Options Header Missing",
+        "severity": "LOW",
+        "confidence": "MEDIUM",
+        "cwe_id": 693,
+        "endpoint": [
+          "GET",
+          "/account/documents/doc-001",
+          200
+        ],
+        "observed_statuses": [
+          200
+        ],
+        "attributes_consistent": true,
+        "occurrences": [
+          [
+            "GET",
+            "/account/documents/doc-001",
+            200,
+            "LOW",
+            "MEDIUM",
+            693
+          ]
+        ],
+        "remediation": "Ответ не содержит X-Content-Type-Options: nosniff, и браузер может определять тип содержимого сам (MIME sniffing). Добавьте заголовок X-Content-Type-Options: nosniff ко всем ответам и задавайте точный Content-Type с кодировкой. Проверка: заголовок присутствует во всех ответах, включая ошибки и статические файлы. Пассивная находка: признак в ответе приложения, а не доказанная эксплуатируемая уязвимость. Описание правила: https://www.zaproxy.org/docs/alerts/10021/"
+      },
+      {
+        "fingerprint": "zap:v1:ddebb3837366ef9eb059e21c9f0ca0f508e112e615f4a54ec6572d354fef5959",
+        "engine": "zap",
+        "rule_id": "10020-1",
+        "title": "Anti-clickjacking Header",
+        "severity": "MEDIUM",
+        "confidence": "MEDIUM",
+        "cwe_id": 1021,
+        "endpoint": [
+          "GET",
+          "/about",
+          200
+        ],
+        "observed_statuses": [
+          200
+        ],
+        "attributes_consistent": true,
+        "occurrences": [
+          [
+            "GET",
+            "/about",
+            200,
+            "MEDIUM",
+            "MEDIUM",
+            1021
+          ]
+        ],
+        "remediation": "Ответ не запрещает встраивание страницы во фрейм другого сайта (clickjacking). Задайте для всех HTML-ответов заголовок Content-Security-Policy с директивой frame-ancestors 'none' (или 'self', если встраивание в пределах сайта необходимо); для старых браузеров дополнительно X-Frame-Options: DENY (или SAMEORIGIN). Проверка: заголовок присутствует в ответах всех страниц, повторный пассивный анализ не сообщает правило. Пассивная находка: признак в ответе приложения, а не доказанная эксплуатируемая уязвимость. Описание правила: https://www.zaproxy.org/docs/alerts/10020-1/"
+      },
+      {
+        "fingerprint": "zap:v1:de844118b5d8f880545a91973aceb2554d91bed3318801e71bf64f209c9dd4f9",
+        "engine": "zap",
+        "rule_id": "10021",
+        "title": "X-Content-Type-Options Header Missing",
+        "severity": "LOW",
+        "confidence": "MEDIUM",
+        "cwe_id": 693,
+        "endpoint": [
+          "GET",
+          "/",
+          200
+        ],
+        "observed_statuses": [
+          200
+        ],
+        "attributes_consistent": true,
+        "occurrences": [
+          [
+            "GET",
+            "/",
+            200,
+            "LOW",
+            "MEDIUM",
+            693
+          ]
+        ],
+        "remediation": "Ответ не содержит X-Content-Type-Options: nosniff, и браузер может определять тип содержимого сам (MIME sniffing). Добавьте заголовок X-Content-Type-Options: nosniff ко всем ответам и задавайте точный Content-Type с кодировкой. Проверка: заголовок присутствует во всех ответах, включая ошибки и статические файлы. Пассивная находка: признак в ответе приложения, а не доказанная эксплуатируемая уязвимость. Описание правила: https://www.zaproxy.org/docs/alerts/10021/"
+      },
+      {
+        "fingerprint": "zap:v1:e723ec436427926a7b2b12d4034e2504bc57095d57ba5007f87dff9ab417e08b",
+        "engine": "zap",
+        "rule_id": "10020-1",
+        "title": "Anti-clickjacking Header",
+        "severity": "MEDIUM",
+        "confidence": "MEDIUM",
+        "cwe_id": 1021,
+        "endpoint": [
+          "GET",
+          "/account/documents/doc-001",
+          200
+        ],
+        "observed_statuses": [
+          200
+        ],
+        "attributes_consistent": true,
+        "occurrences": [
+          [
+            "GET",
+            "/account/documents/doc-001",
+            200,
+            "MEDIUM",
+            "MEDIUM",
+            1021
+          ]
+        ],
+        "remediation": "Ответ не запрещает встраивание страницы во фрейм другого сайта (clickjacking). Задайте для всех HTML-ответов заголовок Content-Security-Policy с директивой frame-ancestors 'none' (или 'self', если встраивание в пределах сайта необходимо); для старых браузеров дополнительно X-Frame-Options: DENY (или SAMEORIGIN). Проверка: заголовок присутствует в ответах всех страниц, повторный пассивный анализ не сообщает правило. Пассивная находка: признак в ответе приложения, а не доказанная эксплуатируемая уязвимость. Описание правила: https://www.zaproxy.org/docs/alerts/10020-1/"
+      },
+      {
+        "fingerprint": "zap:v1:f380d49ab1b300e399b110c828eb8d3ce02f67ef34d42ca0e4c2fee7a83776ad",
+        "engine": "zap",
+        "rule_id": "10021",
+        "title": "X-Content-Type-Options Header Missing",
+        "severity": "LOW",
+        "confidence": "MEDIUM",
+        "cwe_id": 693,
+        "endpoint": [
+          "GET",
+          "/services",
+          200
+        ],
+        "observed_statuses": [
+          200
+        ],
+        "attributes_consistent": true,
+        "occurrences": [
+          [
+            "GET",
+            "/services",
+            200,
+            "LOW",
+            "MEDIUM",
+            693
+          ]
+        ],
+        "remediation": "Ответ не содержит X-Content-Type-Options: nosniff, и браузер может определять тип содержимого сам (MIME sniffing). Добавьте заголовок X-Content-Type-Options: nosniff ко всем ответам и задавайте точный Content-Type с кодировкой. Проверка: заголовок присутствует во всех ответах, включая ошибки и статические файлы. Пассивная находка: признак в ответе приложения, а не доказанная эксплуатируемая уязвимость. Описание правила: https://www.zaproxy.org/docs/alerts/10021/"
+      }
+    ]
+  }
+}

@@ -31,6 +31,7 @@ from nulltrace.api.errors import install_error_handlers
 from nulltrace.api.routes import router as v1_router
 from nulltrace.api.security import ApiGuardMiddleware
 from nulltrace.audits.executor import AuditExecutor, UnavailableExecutor
+from nulltrace.audits.results import ResultsService
 from nulltrace.audits.runner import AuditRunner
 from nulltrace.audits.service import AuditService
 from nulltrace.config import Settings, load_settings
@@ -93,6 +94,7 @@ def create_app(settings: Settings | None = None, executor: AuditExecutor | None 
     app = FastAPI(title="NULLTRACE", version=__version__, lifespan=lifespan)
     app.state.settings = settings
     app.state.audit_service = service
+    app.state.results_service = ResultsService(factory)
     app.state.controller_lock = controller_lock
 
     install_error_handlers(app)
