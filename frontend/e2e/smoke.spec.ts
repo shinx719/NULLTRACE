@@ -27,6 +27,22 @@ test("@smoke UI against the real backend without an executor", async ({ page }) 
   await expect(page.getByText("Результаты доступны только для завершённого аудита.")).toBeVisible();
   await expect(page.getByRole("button", { name: "Запустить" })).toHaveCount(0);
 
+  // Отчёты (T-019): раздел доступен; для незавершённого аудита отчёта нет (через nginx).
+  const auditId = /\/audits\/([0-9a-f-]{36})/.exec(page.url())?.[1] ?? "";
+  const report = await page.request.get(`/api/v1/audits/${auditId}/report?format=pdf`);
+  expect(report.status()).toBe(409);
+  expect((await report.json()).error.code).toBe("RESULTS_NOT_AVAILABLE");
+  const unknown = await page.request.get(`/api/v1/audits/${auditId}/report?format=docx`);
+  expect(unknown.status()).toBe(422);
+  await page
+    .getByRole("navigation", { name: "Основная навигация" })
+    .getByRole("link", { name: "Отчёты" })
+    .click();
+  await expect(page.getByRole("heading", { name: "Отчёты" })).toBeVisible();
+  // Без исполнителя завершённых аудитов нет: незавершённый аудит не предлагается для отчёта.
+  await expect(page.getByTestId("reports-audit")).toBeVisible();
+  await expect(page.locator(`#report-audit option[value="${auditId}"]`)).toHaveCount(0);
+
   // Неизвестный маршрут SPA и неизвестный аудит.
   await page.goto("/audits/00000000-0000-4000-8000-000000000000");
   await expect(page.getByTestId("api-error")).toHaveAttribute("data-error-code", "NOT_FOUND");

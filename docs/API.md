@@ -36,6 +36,8 @@
 | GET | `/v1/comparisons/{id}` | 200 | Метаданные аудитов, версии, агрегированные метрики, предупреждение REQ-027 — T-017 |
 | GET | `/v1/comparisons/{id}/endpoints?group=&changed=&limit=&offset=` | 200 | Элементы сравнения endpoints — T-017 |
 | GET | `/v1/comparisons/{id}/findings?group=&severity=&changed=&limit=&offset=` | 200 | Элементы сравнения находок — T-017 |
+| GET | `/v1/audits/{id}/report?format=&download=` | 200 | Отчёт по завершённому аудиту: HTML, PDF или JSON — T-019 |
+| GET | `/v1/comparisons/{id}/report?format=&download=` | 200 | Отчёт по сравнению: HTML, PDF или JSON — T-019 |
 | GET | `/health` | 200 | Проверка работоспособности |
 
 DELETE не реализован. Служебные маршруты FastAPI: `/openapi.json`, `/docs`, `/docs/oauth2-redirect`, `/redoc`.
@@ -258,6 +260,52 @@ POST /v1/comparisons  (аудиты разных целей)
 409 {"error": {"code": "AUDITS_INCOMPATIBLE", "message": "Аудиты несовместимы для сравнения: …",
      "details": [{"loc": [], "type": "TARGET_MISMATCH"}]}}
 ```
+
+## Отчёты (T-019, D-023)
+
+Отчёт формируется из сохранённых результатов при каждом запросе (не хранится, сеть не используется) и содержит
+полный результат объекта, а не текущую страницу списка.
+
+| Параметр | Значения | По умолчанию |
+|---|---|---|
+| `format` | `html`, `pdf`, `json` | `html` |
+| `download` | `true` — `Content-Disposition: attachment`, иначе `inline` | `false` |
+
+| Формат | `Content-Type` | Особенности |
+|---|---|---|
+| `html` | `text/html; charset=utf-8` | самодостаточный документ без JavaScript и внешних ресурсов |
+| `pdf` | `application/pdf` | A4, вложенные шрифты DejaVu (кириллица), номера страниц |
+| `json` | `application/json` | `schema_version: "nulltrace-report/1"`, схема `docs/schemas/nulltrace-report-1.schema.json` |
+
+Заголовки ответа: `Content-Disposition: inline|attachment; filename="nulltrace-{audit|comparison}-report-{uuid}.{html|pdf|json}"`,
+`Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `Content-Security-Policy` (HTML: `default-src 'none';
+style-src 'sha256-…'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`; JSON:
+`default-src 'none'; frame-ancestors 'none'`; PDF — без CSP).
+
+Ошибки:
+
+| Статус | Код | Когда |
+|---|---|---|
+| 404 | `NOT_FOUND` | аудит или сравнение не найдено |
+| 409 | `RESULTS_NOT_AVAILABLE` | аудит не `COMPLETED` |
+| 409 | `COMPARISON_VERSION_UNSUPPORTED` | сравнение построено неподдерживаемой версией алгоритма |
+| 422 | `VALIDATION_ERROR` | неизвестный `format`, неверный `download` или идентификатор |
+| 422 | `REPORT_TOO_LARGE` | отчёт превышает лимит выбранного формата (D-023 п. 8); выберите другой формат |
+| 429 | `REPORT_BUSY` | одновременно формируется максимальное число отчётов (2); повторите позже |
+
+Обязательные предупреждения JSON (`notices[].code`): `PASSIVE_ANALYSIS_SCOPE`; для аудита без находок —
+`NO_FINDINGS_IS_NOT_SECURITY`; для аудитов, сохранённых до T-016, — `LIMITED_HISTORICAL_DATA`; в сравнении первым —
+`ABSENCE_IS_NOT_REMEDIATION` (REQ-027) и `METRICS_ARE_NOT_SECURITY_RATING`.
+
+```text
+GET /v1/audits/{id}/report?format=pdf&download=true
+200 application/pdf; Content-Disposition: attachment; filename="nulltrace-audit-report-{id}.pdf"
+
+GET /v1/audits/{id}/report?format=docx
+422 {"error": {"code": "VALIDATION_ERROR", …, "details": [{"loc": ["query", "format"], …}]}}
+```
+
+Примеры отчётов (синтетические данные тестовой имитации): `docs/reports/examples/`.
 
 ## Управляющий процесс
 

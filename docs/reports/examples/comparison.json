@@ -1,0 +1,562 @@
+{
+  "schema_version": "nulltrace-report/1",
+  "report_type": "comparison",
+  "generated_at": "2026-12-03T10:57:12Z",
+  "versions": {
+    "platform": "0.1.0",
+    "engine": "zap/2.17.1 pscan/0.6.0 pscanrules/79.0.0",
+    "scenario": "training-lab-v1/scenario-1",
+    "normalization": "nulltrace-norm/1",
+    "comparison_algorithm": "nulltrace-diff/1"
+  },
+  "comparison": {
+    "id": "5893ef17-fecf-4a5c-bcb2-751ad6c358a7",
+    "algorithm_version": "nulltrace-diff/1",
+    "created_at": "2026-12-03T10:57:09.517898Z"
+  },
+  "target": {
+    "id": "da11c38b-fe4b-45d7-bdd0-7f0b47a26a3e",
+    "name": "Учебный стенд NULLTRACE",
+    "lab_profile_id": "training-lab-v1"
+  },
+  "baseline": {
+    "id": "db1f5c1e-f65b-4b3f-8706-d843ccd42b68",
+    "mode": "BLACK_BOX",
+    "status": "COMPLETED",
+    "created_at": "2026-12-03T10:57:09.390869Z",
+    "started_at": "2026-12-03T10:57:09.411980Z",
+    "finished_at": "2026-12-03T10:57:09.423705Z",
+    "engine_version": "zap/2.17.1 pscan/0.6.0 pscanrules/79.0.0",
+    "scenario_version": "training-lab-v1/scenario-1",
+    "normalization_version": "nulltrace-norm/1"
+  },
+  "candidate": {
+    "id": "3546e5ca-ddd5-4eb0-ba8c-48a6d388bf03",
+    "mode": "GRAY_BOX",
+    "status": "COMPLETED",
+    "created_at": "2026-12-03T10:57:09.464075Z",
+    "started_at": "2026-12-03T10:57:09.477109Z",
+    "finished_at": "2026-12-03T10:57:09.485750Z",
+    "engine_version": "zap/2.17.1 pscan/0.6.0 pscanrules/79.0.0",
+    "scenario_version": "training-lab-v1/scenario-1",
+    "normalization_version": "nulltrace-norm/1"
+  },
+  "endpoint_metrics": {
+    "unique": {
+      "baseline_count": 8,
+      "candidate_count": 11,
+      "baseline_only_count": 0,
+      "candidate_only_count": 3,
+      "common_count": 8,
+      "union_count": 11,
+      "jaccard_similarity": 0.727273,
+      "relative_change": 0.375
+    },
+    "success": {
+      "baseline_count": 4,
+      "candidate_count": 9,
+      "baseline_only_count": 0,
+      "candidate_only_count": 5,
+      "common_count": 4,
+      "union_count": 9,
+      "jaccard_similarity": 0.444444,
+      "relative_change": 1.25
+    },
+    "access_denied": {
+      "baseline_count": 4,
+      "candidate_count": 1,
+      "baseline_only_count": 3,
+      "candidate_only_count": 0,
+      "common_count": 1,
+      "union_count": 4,
+      "jaccard_similarity": 0.25,
+      "relative_change": -0.75
+    },
+    "baseline_observations": 8,
+    "candidate_observations": 12,
+    "common_statuses_changed": 4
+  },
+  "finding_metrics": {
+    "findings": {
+      "baseline_count": 3,
+      "candidate_count": 3,
+      "baseline_only_count": 1,
+      "candidate_only_count": 1,
+      "common_count": 2,
+      "union_count": 4,
+      "jaccard_similarity": 0.5,
+      "relative_change": 0.0
+    },
+    "by_severity": [
+      {
+        "severity": "HIGH",
+        "baseline": 0,
+        "candidate": 0,
+        "baseline_only": 0,
+        "candidate_only": 0,
+        "common_unchanged": 0,
+        "changed_from": 0,
+        "changed_to": 0,
+        "relative_change": 0.0
+      },
+      {
+        "severity": "MEDIUM",
+        "baseline": 2,
+        "candidate": 2,
+        "baseline_only": 0,
+        "candidate_only": 0,
+        "common_unchanged": 2,
+        "changed_from": 0,
+        "changed_to": 0,
+        "relative_change": 0.0
+      },
+      {
+        "severity": "LOW",
+        "baseline": 1,
+        "candidate": 0,
+        "baseline_only": 1,
+        "candidate_only": 0,
+        "common_unchanged": 0,
+        "changed_from": 0,
+        "changed_to": 0,
+        "relative_change": -1.0
+      },
+      {
+        "severity": "INFO",
+        "baseline": 0,
+        "candidate": 1,
+        "baseline_only": 0,
+        "candidate_only": 1,
+        "common_unchanged": 0,
+        "changed_from": 0,
+        "changed_to": 0,
+        "relative_change": null
+      },
+      {
+        "severity": "UNKNOWN",
+        "baseline": 0,
+        "candidate": 0,
+        "baseline_only": 0,
+        "candidate_only": 0,
+        "common_unchanged": 0,
+        "changed_from": 0,
+        "changed_to": 0,
+        "relative_change": 0.0
+      }
+    ],
+    "severity_changes": [],
+    "common_changed": 1,
+    "unique_rules": {
+      "baseline_count": 3,
+      "candidate_count": 3,
+      "baseline_only_count": 1,
+      "candidate_only_count": 1,
+      "common_count": 2,
+      "union_count": 4,
+      "jaccard_similarity": 0.5,
+      "relative_change": 0.0
+    }
+  },
+  "endpoints": [
+    {
+      "method": "GET",
+      "path": "/",
+      "group": "COMMON",
+      "baseline_statuses": [
+        200
+      ],
+      "candidate_statuses": [
+        200
+      ],
+      "appeared_statuses": [],
+      "disappeared_statuses": [],
+      "statuses_changed": false
+    },
+    {
+      "method": "GET",
+      "path": "/about",
+      "group": "COMMON",
+      "baseline_statuses": [
+        200
+      ],
+      "candidate_statuses": [
+        200
+      ],
+      "appeared_statuses": [],
+      "disappeared_statuses": [],
+      "statuses_changed": false
+    },
+    {
+      "method": "GET",
+      "path": "/account",
+      "group": "COMMON",
+      "baseline_statuses": [
+        401
+      ],
+      "candidate_statuses": [
+        200,
+        401
+      ],
+      "appeared_statuses": [
+        200
+      ],
+      "disappeared_statuses": [],
+      "statuses_changed": true
+    },
+    {
+      "method": "GET",
+      "path": "/account/documents",
+      "group": "COMMON",
+      "baseline_statuses": [
+        401
+      ],
+      "candidate_statuses": [
+        200
+      ],
+      "appeared_statuses": [
+        200
+      ],
+      "disappeared_statuses": [
+        401
+      ],
+      "statuses_changed": true
+    },
+    {
+      "method": "GET",
+      "path": "/account/documents/doc-001",
+      "group": "CANDIDATE_ONLY",
+      "baseline_statuses": null,
+      "candidate_statuses": [
+        200
+      ],
+      "appeared_statuses": [],
+      "disappeared_statuses": [],
+      "statuses_changed": false
+    },
+    {
+      "method": "GET",
+      "path": "/account/profile",
+      "group": "COMMON",
+      "baseline_statuses": [
+        401
+      ],
+      "candidate_statuses": [
+        200
+      ],
+      "appeared_statuses": [
+        200
+      ],
+      "disappeared_statuses": [
+        401
+      ],
+      "statuses_changed": true
+    },
+    {
+      "method": "GET",
+      "path": "/account/stats",
+      "group": "COMMON",
+      "baseline_statuses": [
+        401
+      ],
+      "candidate_statuses": [
+        200
+      ],
+      "appeared_statuses": [
+        200
+      ],
+      "disappeared_statuses": [
+        401
+      ],
+      "statuses_changed": true
+    },
+    {
+      "method": "GET",
+      "path": "/login",
+      "group": "COMMON",
+      "baseline_statuses": [
+        200
+      ],
+      "candidate_statuses": [
+        200
+      ],
+      "appeared_statuses": [],
+      "disappeared_statuses": [],
+      "statuses_changed": false
+    },
+    {
+      "method": "POST",
+      "path": "/login",
+      "group": "CANDIDATE_ONLY",
+      "baseline_statuses": null,
+      "candidate_statuses": [
+        303
+      ],
+      "appeared_statuses": [],
+      "disappeared_statuses": [],
+      "statuses_changed": false
+    },
+    {
+      "method": "POST",
+      "path": "/logout",
+      "group": "CANDIDATE_ONLY",
+      "baseline_statuses": null,
+      "candidate_statuses": [
+        303
+      ],
+      "appeared_statuses": [],
+      "disappeared_statuses": [],
+      "statuses_changed": false
+    },
+    {
+      "method": "GET",
+      "path": "/services",
+      "group": "COMMON",
+      "baseline_statuses": [
+        200
+      ],
+      "candidate_statuses": [
+        200
+      ],
+      "appeared_statuses": [],
+      "disappeared_statuses": [],
+      "statuses_changed": false
+    }
+  ],
+  "findings": [
+    {
+      "fingerprint": "zap:v1:6fb494917f8ed1dafaf6091161a5c08f3a829b7a5357d45a99043fd7625f5dc5",
+      "engine": "zap",
+      "rule_id": "10021",
+      "title": "X-Content-Type-Options Header Missing",
+      "method": "GET",
+      "path": "/about",
+      "group": "BASELINE_ONLY",
+      "baseline": {
+        "severity": "LOW",
+        "confidence": "MEDIUM",
+        "cwe_id": 693,
+        "status_code": 200,
+        "observed_statuses": [
+          200
+        ],
+        "occurrences": 1,
+        "attributes_consistent": true,
+        "variants": [
+          {
+            "status_code": 200,
+            "severity": "LOW",
+            "confidence": "MEDIUM",
+            "cwe_id": 693
+          }
+        ]
+      },
+      "candidate": null,
+      "changed_fields": [],
+      "appeared_variants": [],
+      "disappeared_variants": [],
+      "remediation": "Ответ не содержит X-Content-Type-Options: nosniff, и браузер может определять тип содержимого сам (MIME sniffing). Добавьте заголовок X-Content-Type-Options: nosniff ко всем ответам и задавайте точный Content-Type с кодировкой. Проверка: заголовок присутствует во всех ответах, включая ошибки и статические файлы. Пассивная находка: признак в ответе приложения, а не доказанная эксплуатируемая уязвимость. Описание правила: https://www.zaproxy.org/docs/alerts/10021/"
+    },
+    {
+      "fingerprint": "zap:v1:0dbbe7883c451cbffe8fb3bfb009b710cfd72c1b4960ac34455c52949347c837",
+      "engine": "zap",
+      "rule_id": "10202",
+      "title": "Absence of Anti-CSRF Tokens",
+      "method": "GET",
+      "path": "/login",
+      "group": "CANDIDATE_ONLY",
+      "baseline": null,
+      "candidate": {
+        "severity": "INFO",
+        "confidence": "LOW",
+        "cwe_id": 352,
+        "status_code": 200,
+        "observed_statuses": [
+          200
+        ],
+        "occurrences": 1,
+        "attributes_consistent": true,
+        "variants": [
+          {
+            "status_code": 200,
+            "severity": "INFO",
+            "confidence": "LOW",
+            "cwe_id": 352
+          }
+        ]
+      },
+      "changed_fields": [],
+      "appeared_variants": [],
+      "disappeared_variants": [],
+      "remediation": "HTML-форма не содержит анти-CSRF токена, распознаваемого правилом. Для форм, изменяющих состояние, используйте непредсказуемый токен, привязанный к сессии и проверяемый сервером, и cookie сессии с атрибутом SameSite. Правило не проверяет, эксплуатируема ли форма: форма входа и защита SameSite=Strict требуют оценки вручную. Проверка: запрос без корректного токена отклоняется сервером. Пассивная находка: признак в ответе приложения, а не доказанная эксплуатируемая уязвимость. Описание правила: https://www.zaproxy.org/docs/alerts/10202/"
+    },
+    {
+      "fingerprint": "zap:v1:cca8c451671d93cfe3b2f9674d3de8f41331c121125546fbc2178bacd7de573b",
+      "engine": "zap",
+      "rule_id": "10020-1",
+      "title": "Anti-clickjacking Header",
+      "method": "GET",
+      "path": "/",
+      "group": "COMMON",
+      "baseline": {
+        "severity": "MEDIUM",
+        "confidence": "MEDIUM",
+        "cwe_id": 1021,
+        "status_code": 200,
+        "observed_statuses": [
+          200
+        ],
+        "occurrences": 1,
+        "attributes_consistent": true,
+        "variants": [
+          {
+            "status_code": 200,
+            "severity": "MEDIUM",
+            "confidence": "MEDIUM",
+            "cwe_id": 1021
+          }
+        ]
+      },
+      "candidate": {
+        "severity": "MEDIUM",
+        "confidence": "MEDIUM",
+        "cwe_id": 1021,
+        "status_code": 200,
+        "observed_statuses": [
+          200
+        ],
+        "occurrences": 1,
+        "attributes_consistent": true,
+        "variants": [
+          {
+            "status_code": 200,
+            "severity": "MEDIUM",
+            "confidence": "MEDIUM",
+            "cwe_id": 1021
+          }
+        ]
+      },
+      "changed_fields": [],
+      "appeared_variants": [],
+      "disappeared_variants": [],
+      "remediation": "Ответ не запрещает встраивание страницы во фрейм другого сайта (clickjacking). Задайте для всех HTML-ответов заголовок Content-Security-Policy с директивой frame-ancestors 'none' (или 'self', если встраивание в пределах сайта необходимо); для старых браузеров дополнительно X-Frame-Options: DENY (или SAMEORIGIN). Проверка: заголовок присутствует в ответах всех страниц, повторный пассивный анализ не сообщает правило. Пассивная находка: признак в ответе приложения, а не доказанная эксплуатируемая уязвимость. Описание правила: https://www.zaproxy.org/docs/alerts/10020-1/"
+    },
+    {
+      "fingerprint": "zap:v1:91462883cd88cbb3e6aa3fc917b5e58c496923975df38a767fe248f798b22508",
+      "engine": "zap",
+      "rule_id": "10038-1",
+      "title": "Content Security Policy (CSP) Header Not Set",
+      "method": "GET",
+      "path": "/account",
+      "group": "COMMON",
+      "baseline": {
+        "severity": "MEDIUM",
+        "confidence": "HIGH",
+        "cwe_id": 693,
+        "status_code": 401,
+        "observed_statuses": [
+          401
+        ],
+        "occurrences": 1,
+        "attributes_consistent": true,
+        "variants": [
+          {
+            "status_code": 401,
+            "severity": "MEDIUM",
+            "confidence": "HIGH",
+            "cwe_id": 693
+          }
+        ]
+      },
+      "candidate": {
+        "severity": "MEDIUM",
+        "confidence": "HIGH",
+        "cwe_id": 693,
+        "status_code": 401,
+        "observed_statuses": [
+          200,
+          401
+        ],
+        "occurrences": 2,
+        "attributes_consistent": false,
+        "variants": [
+          {
+            "status_code": 200,
+            "severity": "LOW",
+            "confidence": "HIGH",
+            "cwe_id": 693
+          },
+          {
+            "status_code": 401,
+            "severity": "MEDIUM",
+            "confidence": "HIGH",
+            "cwe_id": 693
+          }
+        ]
+      },
+      "changed_fields": [
+        "observed_statuses",
+        "occurrences",
+        "attributes_consistent",
+        "variants"
+      ],
+      "appeared_variants": [
+        {
+          "status_code": 200,
+          "severity": "LOW",
+          "confidence": "HIGH",
+          "cwe_id": 693
+        }
+      ],
+      "disappeared_variants": [],
+      "remediation": "Заголовок Content-Security-Policy не задан, браузер не ограничивает источники скриптов, стилей и фреймов. Задайте ограничительную политику, например: default-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'. Новую политику проверяйте сначала в режиме Content-Security-Policy-Report-Only. Проверка: заголовок присутствует в HTML-ответах, приложение работает без нарушений политики. Пассивная находка: признак в ответе приложения, а не доказанная эксплуатируемая уязвимость. Описание правила: https://www.zaproxy.org/docs/alerts/10038-1/"
+    }
+  ],
+  "recommendations": [
+    {
+      "engine": "zap",
+      "rule_id": "10020-1",
+      "title": "Anti-clickjacking Header",
+      "max_severity": "MEDIUM",
+      "findings": 1,
+      "remediation": "Ответ не запрещает встраивание страницы во фрейм другого сайта (clickjacking). Задайте для всех HTML-ответов заголовок Content-Security-Policy с директивой frame-ancestors 'none' (или 'self', если встраивание в пределах сайта необходимо); для старых браузеров дополнительно X-Frame-Options: DENY (или SAMEORIGIN). Проверка: заголовок присутствует в ответах всех страниц, повторный пассивный анализ не сообщает правило. Пассивная находка: признак в ответе приложения, а не доказанная эксплуатируемая уязвимость. Описание правила: https://www.zaproxy.org/docs/alerts/10020-1/"
+    },
+    {
+      "engine": "zap",
+      "rule_id": "10038-1",
+      "title": "Content Security Policy (CSP) Header Not Set",
+      "max_severity": "MEDIUM",
+      "findings": 1,
+      "remediation": "Заголовок Content-Security-Policy не задан, браузер не ограничивает источники скриптов, стилей и фреймов. Задайте ограничительную политику, например: default-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'. Новую политику проверяйте сначала в режиме Content-Security-Policy-Report-Only. Проверка: заголовок присутствует в HTML-ответах, приложение работает без нарушений политики. Пассивная находка: признак в ответе приложения, а не доказанная эксплуатируемая уязвимость. Описание правила: https://www.zaproxy.org/docs/alerts/10038-1/"
+    },
+    {
+      "engine": "zap",
+      "rule_id": "10021",
+      "title": "X-Content-Type-Options Header Missing",
+      "max_severity": "LOW",
+      "findings": 1,
+      "remediation": "Ответ не содержит X-Content-Type-Options: nosniff, и браузер может определять тип содержимого сам (MIME sniffing). Добавьте заголовок X-Content-Type-Options: nosniff ко всем ответам и задавайте точный Content-Type с кодировкой. Проверка: заголовок присутствует во всех ответах, включая ошибки и статические файлы. Пассивная находка: признак в ответе приложения, а не доказанная эксплуатируемая уязвимость. Описание правила: https://www.zaproxy.org/docs/alerts/10021/"
+    },
+    {
+      "engine": "zap",
+      "rule_id": "10202",
+      "title": "Absence of Anti-CSRF Tokens",
+      "max_severity": "INFO",
+      "findings": 1,
+      "remediation": "HTML-форма не содержит анти-CSRF токена, распознаваемого правилом. Для форм, изменяющих состояние, используйте непредсказуемый токен, привязанный к сессии и проверяемый сервером, и cookie сессии с атрибутом SameSite. Правило не проверяет, эксплуатируема ли форма: форма входа и защита SameSite=Strict требуют оценки вручную. Проверка: запрос без корректного токена отклоняется сервером. Пассивная находка: признак в ответе приложения, а не доказанная эксплуатируемая уязвимость. Описание правила: https://www.zaproxy.org/docs/alerts/10202/"
+    }
+  ],
+  "notices": [
+    {
+      "code": "ABSENCE_IS_NOT_REMEDIATION",
+      "message": "Отсутствие находки или endpoint в candidate не означает устранения уязвимости: возможны другой уровень доступа (режим аудита), иное покрытие сценария или недетерминизм анализа. Сравнение характеризует наблюдаемую поверхность и результаты конкретных сценариев, а не полную безопасность приложения."
+    },
+    {
+      "code": "METRICS_ARE_NOT_SECURITY_RATING",
+      "message": "Коэффициент Жаккара характеризует сходство наблюдаемых множеств, а не уровень безопасности. Относительное изменение числа находок не является процентом ухудшения или улучшения защищённости: режимы аудита дают разный уровень доступа и разное покрытие."
+    },
+    {
+      "code": "PASSIVE_ANALYSIS_SCOPE",
+      "message": "Отчёт основан на пассивном анализе HTTP-трафика зарегистрированного сценария в изолированной учебной лаборатории. Пассивная находка — признак в ответе приложения, а не доказанная эксплуатируемая уязвимость. Активные проверки не выполнялись; покрытие ограничено маршрутами и действиями сценария."
+    }
+  ]
+}

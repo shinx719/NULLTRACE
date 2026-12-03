@@ -1,0 +1,1226 @@
+{
+  "$defs": {
+    "AuditInfo": {
+      "additionalProperties": false,
+      "properties": {
+        "created_at": {
+          "format": "date-time",
+          "title": "Created At",
+          "type": "string"
+        },
+        "engine_version": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Engine Version"
+        },
+        "finished_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Finished At"
+        },
+        "id": {
+          "format": "uuid",
+          "title": "Id",
+          "type": "string"
+        },
+        "mode": {
+          "$ref": "#/$defs/AuditMode"
+        },
+        "normalization_version": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Normalization Version"
+        },
+        "scenario_version": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Scenario Version"
+        },
+        "started_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Started At"
+        },
+        "status": {
+          "$ref": "#/$defs/AuditStatus"
+        }
+      },
+      "required": [
+        "id",
+        "mode",
+        "status",
+        "created_at",
+        "started_at",
+        "finished_at",
+        "engine_version",
+        "scenario_version",
+        "normalization_version"
+      ],
+      "title": "AuditInfo",
+      "type": "object"
+    },
+    "AuditMode": {
+      "enum": [
+        "BLACK_BOX",
+        "GRAY_BOX"
+      ],
+      "title": "AuditMode",
+      "type": "string"
+    },
+    "AuditReport": {
+      "additionalProperties": false,
+      "properties": {
+        "audit": {
+          "$ref": "#/$defs/AuditInfo"
+        },
+        "endpoints": {
+          "items": {
+            "$ref": "#/$defs/EndpointItem"
+          },
+          "title": "Endpoints",
+          "type": "array"
+        },
+        "findings": {
+          "items": {
+            "$ref": "#/$defs/FindingItem"
+          },
+          "title": "Findings",
+          "type": "array"
+        },
+        "generated_at": {
+          "format": "date-time",
+          "title": "Generated At",
+          "type": "string"
+        },
+        "limited_data": {
+          "title": "Limited Data",
+          "type": "boolean"
+        },
+        "notices": {
+          "items": {
+            "$ref": "#/$defs/Notice"
+          },
+          "title": "Notices",
+          "type": "array"
+        },
+        "recommendations": {
+          "items": {
+            "$ref": "#/$defs/Recommendation"
+          },
+          "title": "Recommendations",
+          "type": "array"
+        },
+        "report_type": {
+          "const": "audit",
+          "default": "audit",
+          "title": "Report Type",
+          "type": "string"
+        },
+        "schema_version": {
+          "const": "nulltrace-report/1",
+          "default": "nulltrace-report/1",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "summary": {
+          "$ref": "#/$defs/AuditSummary"
+        },
+        "target": {
+          "$ref": "#/$defs/TargetInfo"
+        },
+        "versions": {
+          "$ref": "#/$defs/Versions"
+        }
+      },
+      "required": [
+        "generated_at",
+        "versions",
+        "target",
+        "audit",
+        "limited_data",
+        "summary",
+        "findings",
+        "endpoints",
+        "recommendations",
+        "notices"
+      ],
+      "title": "AuditReport",
+      "type": "object"
+    },
+    "AuditStatus": {
+      "enum": [
+        "QUEUED",
+        "RUNNING",
+        "COMPLETED",
+        "FAILED",
+        "CANCELLED"
+      ],
+      "title": "AuditStatus",
+      "type": "string"
+    },
+    "AuditSummary": {
+      "additionalProperties": false,
+      "properties": {
+        "by_confidence": {
+          "items": {
+            "$ref": "#/$defs/ConfidenceCount"
+          },
+          "title": "By Confidence",
+          "type": "array"
+        },
+        "by_severity": {
+          "items": {
+            "$ref": "#/$defs/SeverityCount"
+          },
+          "title": "By Severity",
+          "type": "array"
+        },
+        "endpoints_access_denied": {
+          "title": "Endpoints Access Denied",
+          "type": "integer"
+        },
+        "endpoints_other": {
+          "title": "Endpoints Other",
+          "type": "integer"
+        },
+        "endpoints_redirect": {
+          "title": "Endpoints Redirect",
+          "type": "integer"
+        },
+        "endpoints_success": {
+          "title": "Endpoints Success",
+          "type": "integer"
+        },
+        "findings": {
+          "title": "Findings",
+          "type": "integer"
+        },
+        "http_observations": {
+          "title": "Http Observations",
+          "type": "integer"
+        },
+        "unique_endpoints": {
+          "title": "Unique Endpoints",
+          "type": "integer"
+        },
+        "unique_rules": {
+          "title": "Unique Rules",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "http_observations",
+        "unique_endpoints",
+        "endpoints_success",
+        "endpoints_redirect",
+        "endpoints_access_denied",
+        "endpoints_other",
+        "findings",
+        "unique_rules",
+        "by_severity",
+        "by_confidence"
+      ],
+      "title": "AuditSummary",
+      "type": "object"
+    },
+    "ComparisonInfo": {
+      "additionalProperties": false,
+      "properties": {
+        "algorithm_version": {
+          "title": "Algorithm Version",
+          "type": "string"
+        },
+        "created_at": {
+          "format": "date-time",
+          "title": "Created At",
+          "type": "string"
+        },
+        "id": {
+          "format": "uuid",
+          "title": "Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "algorithm_version",
+        "created_at"
+      ],
+      "title": "ComparisonInfo",
+      "type": "object"
+    },
+    "ComparisonReport": {
+      "additionalProperties": false,
+      "properties": {
+        "baseline": {
+          "$ref": "#/$defs/AuditInfo"
+        },
+        "candidate": {
+          "$ref": "#/$defs/AuditInfo"
+        },
+        "comparison": {
+          "$ref": "#/$defs/ComparisonInfo"
+        },
+        "endpoint_metrics": {
+          "$ref": "#/$defs/EndpointMetricsItem"
+        },
+        "endpoints": {
+          "items": {
+            "$ref": "#/$defs/EndpointDiffItem"
+          },
+          "title": "Endpoints",
+          "type": "array"
+        },
+        "finding_metrics": {
+          "$ref": "#/$defs/FindingMetricsItem"
+        },
+        "findings": {
+          "items": {
+            "$ref": "#/$defs/FindingDiffItem"
+          },
+          "title": "Findings",
+          "type": "array"
+        },
+        "generated_at": {
+          "format": "date-time",
+          "title": "Generated At",
+          "type": "string"
+        },
+        "notices": {
+          "items": {
+            "$ref": "#/$defs/Notice"
+          },
+          "title": "Notices",
+          "type": "array"
+        },
+        "recommendations": {
+          "items": {
+            "$ref": "#/$defs/Recommendation"
+          },
+          "title": "Recommendations",
+          "type": "array"
+        },
+        "report_type": {
+          "const": "comparison",
+          "default": "comparison",
+          "title": "Report Type",
+          "type": "string"
+        },
+        "schema_version": {
+          "const": "nulltrace-report/1",
+          "default": "nulltrace-report/1",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "target": {
+          "$ref": "#/$defs/TargetInfo"
+        },
+        "versions": {
+          "$ref": "#/$defs/Versions"
+        }
+      },
+      "required": [
+        "generated_at",
+        "versions",
+        "comparison",
+        "target",
+        "baseline",
+        "candidate",
+        "endpoint_metrics",
+        "finding_metrics",
+        "endpoints",
+        "findings",
+        "recommendations",
+        "notices"
+      ],
+      "title": "ComparisonReport",
+      "type": "object"
+    },
+    "Confidence": {
+      "description": "Достоверность находки. Набор значений — предложение T-012, вынесено на ревью (HANDOFF).",
+      "enum": [
+        "CONFIRMED",
+        "HIGH",
+        "MEDIUM",
+        "LOW",
+        "UNKNOWN"
+      ],
+      "title": "Confidence",
+      "type": "string"
+    },
+    "ConfidenceCount": {
+      "additionalProperties": false,
+      "properties": {
+        "confidence": {
+          "$ref": "#/$defs/Confidence"
+        },
+        "count": {
+          "title": "Count",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "confidence",
+        "count"
+      ],
+      "title": "ConfidenceCount",
+      "type": "object"
+    },
+    "DiffGroup": {
+      "enum": [
+        "BASELINE_ONLY",
+        "CANDIDATE_ONLY",
+        "COMMON"
+      ],
+      "title": "DiffGroup",
+      "type": "string"
+    },
+    "EndpointDiffItem": {
+      "additionalProperties": false,
+      "properties": {
+        "appeared_statuses": {
+          "items": {
+            "type": "integer"
+          },
+          "title": "Appeared Statuses",
+          "type": "array"
+        },
+        "baseline_statuses": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "integer"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Baseline Statuses"
+        },
+        "candidate_statuses": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "integer"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Candidate Statuses"
+        },
+        "disappeared_statuses": {
+          "items": {
+            "type": "integer"
+          },
+          "title": "Disappeared Statuses",
+          "type": "array"
+        },
+        "group": {
+          "$ref": "#/$defs/DiffGroup"
+        },
+        "method": {
+          "$ref": "#/$defs/HttpMethod"
+        },
+        "path": {
+          "title": "Path",
+          "type": "string"
+        },
+        "statuses_changed": {
+          "title": "Statuses Changed",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "method",
+        "path",
+        "group",
+        "baseline_statuses",
+        "candidate_statuses",
+        "appeared_statuses",
+        "disappeared_statuses",
+        "statuses_changed"
+      ],
+      "title": "EndpointDiffItem",
+      "type": "object"
+    },
+    "EndpointItem": {
+      "additionalProperties": false,
+      "properties": {
+        "access_denied": {
+          "title": "Access Denied",
+          "type": "boolean"
+        },
+        "method": {
+          "$ref": "#/$defs/HttpMethod"
+        },
+        "path": {
+          "title": "Path",
+          "type": "string"
+        },
+        "redirect": {
+          "title": "Redirect",
+          "type": "boolean"
+        },
+        "statuses": {
+          "items": {
+            "type": "integer"
+          },
+          "title": "Statuses",
+          "type": "array"
+        },
+        "success": {
+          "title": "Success",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "method",
+        "path",
+        "statuses",
+        "success",
+        "redirect",
+        "access_denied"
+      ],
+      "title": "EndpointItem",
+      "type": "object"
+    },
+    "EndpointMetricsItem": {
+      "additionalProperties": false,
+      "properties": {
+        "access_denied": {
+          "$ref": "#/$defs/SetMetricsItem"
+        },
+        "baseline_observations": {
+          "title": "Baseline Observations",
+          "type": "integer"
+        },
+        "candidate_observations": {
+          "title": "Candidate Observations",
+          "type": "integer"
+        },
+        "common_statuses_changed": {
+          "title": "Common Statuses Changed",
+          "type": "integer"
+        },
+        "success": {
+          "$ref": "#/$defs/SetMetricsItem"
+        },
+        "unique": {
+          "$ref": "#/$defs/SetMetricsItem"
+        }
+      },
+      "required": [
+        "unique",
+        "success",
+        "access_denied",
+        "baseline_observations",
+        "candidate_observations",
+        "common_statuses_changed"
+      ],
+      "title": "EndpointMetricsItem",
+      "type": "object"
+    },
+    "FindingDiffItem": {
+      "additionalProperties": false,
+      "properties": {
+        "appeared_variants": {
+          "items": {
+            "$ref": "#/$defs/VariantItem"
+          },
+          "title": "Appeared Variants",
+          "type": "array"
+        },
+        "baseline": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FindingSideItem"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "candidate": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FindingSideItem"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "changed_fields": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Changed Fields",
+          "type": "array"
+        },
+        "disappeared_variants": {
+          "items": {
+            "$ref": "#/$defs/VariantItem"
+          },
+          "title": "Disappeared Variants",
+          "type": "array"
+        },
+        "engine": {
+          "title": "Engine",
+          "type": "string"
+        },
+        "fingerprint": {
+          "title": "Fingerprint",
+          "type": "string"
+        },
+        "group": {
+          "$ref": "#/$defs/DiffGroup"
+        },
+        "method": {
+          "$ref": "#/$defs/HttpMethod"
+        },
+        "path": {
+          "title": "Path",
+          "type": "string"
+        },
+        "remediation": {
+          "title": "Remediation",
+          "type": "string"
+        },
+        "rule_id": {
+          "title": "Rule Id",
+          "type": "string"
+        },
+        "title": {
+          "title": "Title",
+          "type": "string"
+        }
+      },
+      "required": [
+        "fingerprint",
+        "engine",
+        "rule_id",
+        "title",
+        "method",
+        "path",
+        "group",
+        "baseline",
+        "candidate",
+        "changed_fields",
+        "appeared_variants",
+        "disappeared_variants",
+        "remediation"
+      ],
+      "title": "FindingDiffItem",
+      "type": "object"
+    },
+    "FindingItem": {
+      "additionalProperties": false,
+      "properties": {
+        "attributes_consistent": {
+          "title": "Attributes Consistent",
+          "type": "boolean"
+        },
+        "confidence": {
+          "$ref": "#/$defs/Confidence"
+        },
+        "cwe_id": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Cwe Id"
+        },
+        "engine": {
+          "title": "Engine",
+          "type": "string"
+        },
+        "fingerprint": {
+          "title": "Fingerprint",
+          "type": "string"
+        },
+        "method": {
+          "$ref": "#/$defs/HttpMethod"
+        },
+        "observed_statuses": {
+          "items": {
+            "type": "integer"
+          },
+          "title": "Observed Statuses",
+          "type": "array"
+        },
+        "occurrences": {
+          "title": "Occurrences",
+          "type": "integer"
+        },
+        "path": {
+          "title": "Path",
+          "type": "string"
+        },
+        "remediation": {
+          "title": "Remediation",
+          "type": "string"
+        },
+        "rule_id": {
+          "title": "Rule Id",
+          "type": "string"
+        },
+        "severity": {
+          "$ref": "#/$defs/Severity"
+        },
+        "status_code": {
+          "title": "Status Code",
+          "type": "integer"
+        },
+        "title": {
+          "title": "Title",
+          "type": "string"
+        },
+        "variants": {
+          "items": {
+            "$ref": "#/$defs/VariantItem"
+          },
+          "title": "Variants",
+          "type": "array"
+        }
+      },
+      "required": [
+        "fingerprint",
+        "engine",
+        "rule_id",
+        "title",
+        "severity",
+        "confidence",
+        "cwe_id",
+        "method",
+        "path",
+        "status_code",
+        "observed_statuses",
+        "occurrences",
+        "attributes_consistent",
+        "variants",
+        "remediation"
+      ],
+      "title": "FindingItem",
+      "type": "object"
+    },
+    "FindingMetricsItem": {
+      "additionalProperties": false,
+      "properties": {
+        "by_severity": {
+          "items": {
+            "$ref": "#/$defs/SeverityBucketItem"
+          },
+          "title": "By Severity",
+          "type": "array"
+        },
+        "common_changed": {
+          "title": "Common Changed",
+          "type": "integer"
+        },
+        "findings": {
+          "$ref": "#/$defs/SetMetricsItem"
+        },
+        "severity_changes": {
+          "items": {
+            "$ref": "#/$defs/SeverityChangeItem"
+          },
+          "title": "Severity Changes",
+          "type": "array"
+        },
+        "unique_rules": {
+          "$ref": "#/$defs/SetMetricsItem"
+        }
+      },
+      "required": [
+        "findings",
+        "by_severity",
+        "severity_changes",
+        "common_changed",
+        "unique_rules"
+      ],
+      "title": "FindingMetricsItem",
+      "type": "object"
+    },
+    "FindingSideItem": {
+      "additionalProperties": false,
+      "properties": {
+        "attributes_consistent": {
+          "title": "Attributes Consistent",
+          "type": "boolean"
+        },
+        "confidence": {
+          "$ref": "#/$defs/Confidence"
+        },
+        "cwe_id": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Cwe Id"
+        },
+        "observed_statuses": {
+          "items": {
+            "type": "integer"
+          },
+          "title": "Observed Statuses",
+          "type": "array"
+        },
+        "occurrences": {
+          "title": "Occurrences",
+          "type": "integer"
+        },
+        "severity": {
+          "$ref": "#/$defs/Severity"
+        },
+        "status_code": {
+          "title": "Status Code",
+          "type": "integer"
+        },
+        "variants": {
+          "items": {
+            "$ref": "#/$defs/VariantItem"
+          },
+          "title": "Variants",
+          "type": "array"
+        }
+      },
+      "required": [
+        "severity",
+        "confidence",
+        "cwe_id",
+        "status_code",
+        "observed_statuses",
+        "occurrences",
+        "attributes_consistent",
+        "variants"
+      ],
+      "title": "FindingSideItem",
+      "type": "object"
+    },
+    "HttpMethod": {
+      "enum": [
+        "GET",
+        "HEAD",
+        "POST",
+        "PUT",
+        "PATCH",
+        "DELETE",
+        "OPTIONS",
+        "TRACE",
+        "CONNECT"
+      ],
+      "title": "HttpMethod",
+      "type": "string"
+    },
+    "Notice": {
+      "additionalProperties": false,
+      "description": "Предупреждение интерпретации: машиночитаемый код и фиксированный текст.",
+      "properties": {
+        "code": {
+          "title": "Code",
+          "type": "string"
+        },
+        "message": {
+          "title": "Message",
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ],
+      "title": "Notice",
+      "type": "object"
+    },
+    "Recommendation": {
+      "additionalProperties": false,
+      "description": "Рекомендация утверждённого каталога (T-016) по правилу, с числом находок.",
+      "properties": {
+        "engine": {
+          "title": "Engine",
+          "type": "string"
+        },
+        "findings": {
+          "title": "Findings",
+          "type": "integer"
+        },
+        "max_severity": {
+          "$ref": "#/$defs/Severity"
+        },
+        "remediation": {
+          "title": "Remediation",
+          "type": "string"
+        },
+        "rule_id": {
+          "title": "Rule Id",
+          "type": "string"
+        },
+        "title": {
+          "title": "Title",
+          "type": "string"
+        }
+      },
+      "required": [
+        "engine",
+        "rule_id",
+        "title",
+        "max_severity",
+        "findings",
+        "remediation"
+      ],
+      "title": "Recommendation",
+      "type": "object"
+    },
+    "SetMetricsItem": {
+      "additionalProperties": false,
+      "properties": {
+        "baseline_count": {
+          "title": "Baseline Count",
+          "type": "integer"
+        },
+        "baseline_only_count": {
+          "title": "Baseline Only Count",
+          "type": "integer"
+        },
+        "candidate_count": {
+          "title": "Candidate Count",
+          "type": "integer"
+        },
+        "candidate_only_count": {
+          "title": "Candidate Only Count",
+          "type": "integer"
+        },
+        "common_count": {
+          "title": "Common Count",
+          "type": "integer"
+        },
+        "jaccard_similarity": {
+          "title": "Jaccard Similarity",
+          "type": "number"
+        },
+        "relative_change": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Relative Change"
+        },
+        "union_count": {
+          "title": "Union Count",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "baseline_count",
+        "candidate_count",
+        "baseline_only_count",
+        "candidate_only_count",
+        "common_count",
+        "union_count",
+        "jaccard_similarity",
+        "relative_change"
+      ],
+      "title": "SetMetricsItem",
+      "type": "object"
+    },
+    "Severity": {
+      "enum": [
+        "HIGH",
+        "MEDIUM",
+        "LOW",
+        "INFO",
+        "UNKNOWN"
+      ],
+      "title": "Severity",
+      "type": "string"
+    },
+    "SeverityBucketItem": {
+      "additionalProperties": false,
+      "properties": {
+        "baseline": {
+          "title": "Baseline",
+          "type": "integer"
+        },
+        "baseline_only": {
+          "title": "Baseline Only",
+          "type": "integer"
+        },
+        "candidate": {
+          "title": "Candidate",
+          "type": "integer"
+        },
+        "candidate_only": {
+          "title": "Candidate Only",
+          "type": "integer"
+        },
+        "changed_from": {
+          "title": "Changed From",
+          "type": "integer"
+        },
+        "changed_to": {
+          "title": "Changed To",
+          "type": "integer"
+        },
+        "common_unchanged": {
+          "title": "Common Unchanged",
+          "type": "integer"
+        },
+        "relative_change": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Relative Change"
+        },
+        "severity": {
+          "$ref": "#/$defs/Severity"
+        }
+      },
+      "required": [
+        "severity",
+        "baseline",
+        "candidate",
+        "baseline_only",
+        "candidate_only",
+        "common_unchanged",
+        "changed_from",
+        "changed_to",
+        "relative_change"
+      ],
+      "title": "SeverityBucketItem",
+      "type": "object"
+    },
+    "SeverityChangeItem": {
+      "additionalProperties": false,
+      "properties": {
+        "count": {
+          "title": "Count",
+          "type": "integer"
+        },
+        "from_severity": {
+          "$ref": "#/$defs/Severity"
+        },
+        "to_severity": {
+          "$ref": "#/$defs/Severity"
+        }
+      },
+      "required": [
+        "from_severity",
+        "to_severity",
+        "count"
+      ],
+      "title": "SeverityChangeItem",
+      "type": "object"
+    },
+    "SeverityCount": {
+      "additionalProperties": false,
+      "properties": {
+        "count": {
+          "title": "Count",
+          "type": "integer"
+        },
+        "severity": {
+          "$ref": "#/$defs/Severity"
+        }
+      },
+      "required": [
+        "severity",
+        "count"
+      ],
+      "title": "SeverityCount",
+      "type": "object"
+    },
+    "TargetInfo": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "format": "uuid",
+          "title": "Id",
+          "type": "string"
+        },
+        "lab_profile_id": {
+          "title": "Lab Profile Id",
+          "type": "string"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "lab_profile_id"
+      ],
+      "title": "TargetInfo",
+      "type": "object"
+    },
+    "VariantItem": {
+      "additionalProperties": false,
+      "description": "Уникальный вариант наблюдения находки (код ответа и атрибуты).",
+      "properties": {
+        "confidence": {
+          "$ref": "#/$defs/Confidence"
+        },
+        "cwe_id": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Cwe Id"
+        },
+        "severity": {
+          "$ref": "#/$defs/Severity"
+        },
+        "status_code": {
+          "title": "Status Code",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "status_code",
+        "severity",
+        "confidence",
+        "cwe_id"
+      ],
+      "title": "VariantItem",
+      "type": "object"
+    },
+    "Versions": {
+      "additionalProperties": false,
+      "properties": {
+        "comparison_algorithm": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Comparison Algorithm"
+        },
+        "engine": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Engine"
+        },
+        "normalization": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Normalization"
+        },
+        "platform": {
+          "title": "Platform",
+          "type": "string"
+        },
+        "scenario": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Scenario"
+        }
+      },
+      "required": [
+        "platform",
+        "engine",
+        "scenario",
+        "normalization"
+      ],
+      "title": "Versions",
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "discriminator": {
+    "mapping": {
+      "audit": "#/$defs/AuditReport",
+      "comparison": "#/$defs/ComparisonReport"
+    },
+    "propertyName": "report_type"
+  },
+  "oneOf": [
+    {
+      "$ref": "#/$defs/AuditReport"
+    },
+    {
+      "$ref": "#/$defs/ComparisonReport"
+    }
+  ],
+  "title": "NULLTRACE report (nulltrace-report/1)"
+}

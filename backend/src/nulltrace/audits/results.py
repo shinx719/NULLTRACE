@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
+from nulltrace.analysis.comparison_schemas import Variant, variant_order
 from nulltrace.analysis.normalization import aggregate_endpoints, endpoint_order
 from nulltrace.analysis.results import ResultSummary, select_findings, summarize
 from nulltrace.analysis.schemas import EndpointSummary, FindingView
@@ -33,25 +34,33 @@ from nulltrace.db.models import (
     Finding,
     FindingOccurrence,
     Severity,
+    Target,
 )
 
 
 @dataclass(frozen=True, slots=True)
 class AuditResults:
     audit: Audit
+    target: Target
     endpoints: list[ObservedEndpoint]
     findings: list[FindingView]
+    # Уникальные варианты наблюдения по id находки (T-016); пусто для аудитов до T-016.
+    variants: dict[str, tuple[Variant, ...]]
 
 
 class ResultsService:
     def __init__(self, factory: sessionmaker[Session]) -> None:
         self._factory = factory
 
-    def _load(self, audit_id: uuid.UUID) -> AuditResults:
+    def load(self, audit_id: uuid.UUID) -> AuditResults:
+        """Все сохранённые результаты завершённого аудита (используется и отчётами T-019)."""
         with session_scope(self._factory) as s:
             audit = s.get(Audit, audit_id)
             if audit is None:
                 raise AppError(ErrorCode.NOT_FOUND)
+            target = s.get(Target, audit.target_id)
+            if target is None:  # pragma: no cover - FK RESTRICT
+                raise AppError(ErrorCode.INTERNAL_ERROR)
             if audit.status is not AuditStatus.COMPLETED:
                 raise AppError(ErrorCode.RESULTS_NOT_AVAILABLE)
             rows = s.scalars(select(Endpoint).where(Endpoint.audit_id == audit_id)).all()
@@ -62,6 +71,7 @@ class ResultsService:
             ):
                 occurrences[row.finding_id].append(row)
             findings: list[FindingView] = []
+            variants: dict[str, tuple[Variant, ...]] = {}
             for f in s.scalars(select(Finding).where(Finding.audit_id == audit_id)):
                 if f.endpoint_id is None or f.endpoint_id not in by_id:
                     raise AppError(ErrorCode.INTERNAL_ERROR)  # нарушена целостность данных
@@ -70,6 +80,16 @@ class ResultsService:
                 if occ:
                     statuses = tuple(sorted({by_id[o.endpoint_id].status for o in occ}))
                     consistent = len({(o.severity, o.confidence, o.cwe_id) for o in occ}) == 1
+                    variants[str(f.id)] = tuple(
+                        sorted(
+                            {
+                                Variant(by_id[o.endpoint_id].status, o.severity, o.confidence,
+                                        o.cwe_id)
+                                for o in occ
+                            },
+                            key=variant_order,
+                        )
+                    )  # fmt: skip
                 else:  # сохранено до T-016: одно наблюдение
                     statuses, consistent = (endpoint.status,), True
                 findings.append(
@@ -90,14 +110,15 @@ class ResultsService:
                     )
                 )
             s.expunge(audit)
+            s.expunge(target)
             endpoints = sorted(by_id.values(), key=endpoint_order)
-            return AuditResults(audit, endpoints, findings)
+            return AuditResults(audit, target, endpoints, findings, variants)
 
     def endpoints(
         self, audit_id: uuid.UUID, limit: int, offset: int
     ) -> tuple[Page[EndpointSummary], int]:
         """Уникальные endpoints (метод + путь) и число HTTP-наблюдений."""
-        results = self._load(audit_id)
+        results = self.load(audit_id)
         unique = aggregate_endpoints(results.endpoints)
         page = Page(list(unique[offset : offset + limit]), len(unique), limit, offset)
         return page, len(results.endpoints)
@@ -110,10 +131,10 @@ class ResultsService:
         severities: frozenset[Severity] | None = None,
         confidences: frozenset[Confidence] | None = None,
     ) -> Page[FindingView]:
-        results = self._load(audit_id)
+        results = self.load(audit_id)
         selected = select_findings(results.findings, severities, confidences)
         return Page(selected[offset : offset + limit], len(selected), limit, offset)
 
     def summary(self, audit_id: uuid.UUID) -> tuple[Audit, ResultSummary]:
-        results = self._load(audit_id)
+        results = self.load(audit_id)
         return results.audit, summarize(results.endpoints, results.findings)

@@ -1,0 +1,94 @@
+/* NULLTRACE — стиль отчёта (T-019). Светлый фон для чтения и печати, cyan-акцент. Без внешних
+   ресурсов: системные шрифты, без изображений и шрифтов из сети. */
+:root {
+  --ink: #0f172a;
+  --muted: #475569;
+  --line: #cbd5e1;
+  --soft: #f1f5f9;
+  --accent: #0e7490;
+  --accent-soft: #ecfeff;
+  --warn: #92400e;
+  --warn-soft: #fffbeb;
+}
+* { box-sizing: border-box; }
+html { background: #ffffff; color: var(--ink); }
+body {
+  margin: 0 auto;
+  max-width: 64rem;
+  padding: 2rem 2.5rem 3rem;
+  font-family: "DejaVu Sans", "Segoe UI", "Helvetica Neue", Arial, sans-serif;
+  font-size: 10.5pt;
+  line-height: 1.5;
+}
+.cover { border-bottom: 3px solid var(--accent); padding-bottom: 1.25rem; margin-bottom: 1.5rem; }
+.brand { display: flex; align-items: baseline; gap: 1rem; flex-wrap: wrap; }
+.brand-name { font-size: 22pt; font-weight: 700; letter-spacing: 0.12em; color: var(--accent); }
+.brand-tagline { color: var(--muted); font-size: 11pt; letter-spacing: 0.04em; }
+h1, h2, h3 { overflow-wrap: anywhere; }
+h1 { font-size: 18pt; margin: 0.75rem 0 1rem; }
+h2 {
+  font-size: 14pt;
+  margin: 2rem 0 0.75rem;
+  padding-bottom: 0.25rem;
+  border-bottom: 1px solid var(--line);
+  color: var(--accent);
+  break-after: avoid;
+}
+h3 { font-size: 11.5pt; margin: 1.25rem 0 0.5rem; break-after: avoid; }
+p { margin: 0.4rem 0; }
+.muted { color: var(--muted); }
+.mono, code {
+  font-family: "DejaVu Sans Mono", Consolas, "Courier New", monospace;
+  font-size: 9pt;
+  overflow-wrap: anywhere;
+  word-break: break-all;
+}
+table { width: 100%; border-collapse: collapse; margin: 0.5rem 0 1rem; }
+th, td {
+  border: 1px solid var(--line);
+  padding: 0.3rem 0.45rem;
+  text-align: left;
+  vertical-align: top;
+  overflow-wrap: anywhere;
+}
+th { background: var(--soft); font-weight: 600; }
+td.num, th.num { text-align: right; white-space: nowrap; }
+tr { break-inside: avoid; }
+thead { display: table-header-group; }
+table.meta th { width: 32%; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(11rem, 1fr)); gap: 0.6rem; }
+.tile { border: 1px solid var(--line); border-left: 4px solid var(--accent); padding: 0.5rem 0.7rem; }
+.tile-value { font-size: 16pt; font-weight: 700; }
+.tile-label { color: var(--muted); font-size: 9pt; }
+.notice {
+  border: 1px solid #f59e0b;
+  background: var(--warn-soft);
+  color: var(--warn);
+  padding: 0.6rem 0.8rem;
+  margin: 0.75rem 0;
+  break-inside: avoid;
+}
+.notice-code { font-family: "DejaVu Sans Mono", Consolas, monospace; font-size: 8.5pt; }
+.info { border: 1px solid #67e8f9; background: var(--accent-soft); padding: 0.6rem 0.8rem; margin: 0.75rem 0; }
+.finding { border: 1px solid var(--line); padding: 0.6rem 0.8rem; margin: 0.75rem 0; break-inside: avoid; }
+.finding h3 { margin-top: 0; }
+.sev { font-weight: 700; white-space: nowrap; }
+.sev-HIGH { color: #b91c1c; }
+.sev-MEDIUM { color: #c2410c; }
+.sev-LOW { color: #a16207; }
+.sev-INFO { color: #0e7490; }
+.sev-UNKNOWN { color: #475569; }
+.chart { margin: 0.5rem 0 1rem; }
+.chart svg { max-width: 100%; height: auto; }
+footer { margin-top: 2.5rem; padding-top: 0.75rem; border-top: 1px solid var(--line); color: var(--muted); font-size: 9pt; }
+@page {
+  size: A4;
+  margin: 16mm 14mm 18mm;
+  @bottom-left { content: "NULLTRACE — Detect. Analyze. Secure."; font-size: 8pt; color: #475569; }
+  @bottom-right { content: "Стр. " counter(page) " из " counter(pages); font-size: 8pt; color: #475569; }
+}
+@media print {
+  body { max-width: none; padding: 0; font-size: 9.5pt; }
+  h2 { break-before: auto; }
+  .finding, .notice, table.meta { break-inside: avoid; }
+}

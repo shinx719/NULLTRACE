@@ -40,6 +40,8 @@ KNOWN_LOC = frozenset(
         "severity",
         "confidence",
         "changed",
+        "format",
+        "download",
     }
 )
 

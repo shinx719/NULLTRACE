@@ -30,6 +30,8 @@ class ErrorCode(enum.StrEnum):
     RESULTS_NOT_AVAILABLE = "RESULTS_NOT_AVAILABLE"  # результаты только у COMPLETED (T-016)
     AUDITS_INCOMPATIBLE = "AUDITS_INCOMPATIBLE"  # аудиты нельзя сравнивать (T-017, D-021)
     COMPARISON_VERSION_UNSUPPORTED = "COMPARISON_VERSION_UNSUPPORTED"  # неизвестный алгоритм
+    REPORT_TOO_LARGE = "REPORT_TOO_LARGE"  # отчёт превышает лимит формата (T-019, D-023)
+    REPORT_BUSY = "REPORT_BUSY"  # превышено число одновременных генераций отчётов
     INTERNAL_ERROR = "INTERNAL_ERROR"
     # Коды завершения аудита (Audit.error_code)
     AUDIT_TIMEOUT = "AUDIT_TIMEOUT"
@@ -61,6 +63,8 @@ ERROR_STATUS: dict[ErrorCode, HTTPStatus] = {
     ErrorCode.RESULTS_NOT_AVAILABLE: HTTPStatus.CONFLICT,
     ErrorCode.AUDITS_INCOMPATIBLE: HTTPStatus.CONFLICT,
     ErrorCode.COMPARISON_VERSION_UNSUPPORTED: HTTPStatus.CONFLICT,
+    ErrorCode.REPORT_TOO_LARGE: HTTPStatus.UNPROCESSABLE_ENTITY,
+    ErrorCode.REPORT_BUSY: HTTPStatus.TOO_MANY_REQUESTS,
     ErrorCode.INTERNAL_ERROR: HTTPStatus.INTERNAL_SERVER_ERROR,
 }
 
@@ -90,6 +94,10 @@ ERROR_MESSAGE: dict[ErrorCode, str] = {
     ErrorCode.COMPARISON_VERSION_UNSUPPORTED: (
         "Сравнение создано другой версией алгоритма; текущая версия его не пересчитывает."
     ),
+    ErrorCode.REPORT_TOO_LARGE: (
+        "Отчёт в выбранном формате превышает допустимый размер; выберите другой формат."
+    ),
+    ErrorCode.REPORT_BUSY: "Формируется слишком много отчётов одновременно; повторите позже.",
     ErrorCode.INTERNAL_ERROR: "Внутренняя ошибка.",
 }
 

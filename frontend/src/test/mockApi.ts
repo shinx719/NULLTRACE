@@ -8,11 +8,17 @@ export interface Call {
   body: unknown;
 }
 
-export type Reply = { status: number; body: unknown } | Promise<{ status: number; body: unknown }>;
+type Payload = { status: number; body: unknown; raw?: string; type?: string };
+export type Reply = Payload | Promise<Payload>;
 type Handler = (call: Call) => Reply | undefined;
 
 export function json(status: number, body: unknown) {
   return { status, body };
+}
+
+/** Ответ-файл (например, отчёт): тело как есть, с заданным Content-Type. */
+export function file(raw: string, type: string): Payload {
+  return { status: 200, body: null, raw, type };
 }
 
 export function apiError(
@@ -56,10 +62,10 @@ export function mockApi(routes: Record<string, Handler | Reply>) {
       if (signal?.aborted) reject(new DOMException("aborted", "AbortError"));
       signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")));
     });
-    const { status, body } = await Promise.race([Promise.resolve(reply), abort]);
-    return new Response(JSON.stringify(body), {
+    const { status, body, raw, type } = await Promise.race([Promise.resolve(reply), abort]);
+    return new Response(raw ?? JSON.stringify(body), {
       status,
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": type ?? "application/json" },
     });
   });
   vi.stubGlobal("fetch", fetchMock);

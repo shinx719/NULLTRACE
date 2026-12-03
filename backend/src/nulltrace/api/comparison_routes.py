@@ -13,6 +13,8 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Query, Request, Response, status
 
 from nulltrace.analysis.comparison_schemas import (
+    ABSENCE_NOTICE_CODE,
+    ABSENCE_NOTICE_MESSAGE,
     AuditMeta,
     ComparisonResult,
     DiffGroup,
@@ -58,15 +60,7 @@ ERRORS: dict[int | str, dict[str, object]] = {
 
 router = APIRouter(prefix="/v1", responses=ERRORS, tags=["comparisons"])
 
-NOTICE = NoticeOut(
-    code="ABSENCE_IS_NOT_REMEDIATION",
-    message=(
-        "Отсутствие находки или endpoint в candidate не означает устранения уязвимости: возможны "
-        "другой уровень доступа (режим аудита), иное покрытие сценария или недетерминизм анализа. "
-        "Сравнение характеризует наблюдаемую поверхность и результаты конкретных сценариев, а не "
-        "полную безопасность приложения."
-    ),
-)
+NOTICE = NoticeOut(code=ABSENCE_NOTICE_CODE, message=ABSENCE_NOTICE_MESSAGE)
 
 
 def get_comparisons(request: Request) -> ComparisonService:
