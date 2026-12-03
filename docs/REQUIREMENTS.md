@@ -98,4 +98,5 @@
 | REQ-001, REQ-003, REQ-004, REQ-010, REQ-011, REQ-012, REQ-013 (фиксация версий), REQ-014, REQ-015 | T-013 (`docs/API.md`, `ARCHITECTURE.md` §7) | ACCEPTED |
 | REQ-001 (реестр и `/v1/lab-profiles`), REQ-002, REQ-021, REQ-043, REQ-044, REQ-045 (лаборатория) | T-014 (`ARCHITECTURE.md` §8, `docs/lab/training-lab-v1.md`) | ACCEPTED |
 | REQ-013 (версия движка), REQ-020, REQ-021, REQ-040 (ZAP, исполнитель, хранение), REQ-046 (лимиты) | T-015 (`ARCHITECTURE.md` §9, D-019) | REVIEW |
+| REQ-022 (общая схема, каталог), REQ-023 (fingerprint v1, дедупликация), REQ-024 (нормализация endpoints), REQ-040 (проверка содержимого строковых полей, маркеры), REQ-046 (лимиты при нормализации) | T-016 (`ARCHITECTURE.md` §10, D-020, `docs/API.md` «Результаты аудита», golden-тесты `backend/tests/golden/t016`) | REVIEW |
 | REQ-028 (SHOULD, импорт HAR) | отложено: не входит в T-015 (нужны собственный разбор и обезличивание файла; основной путь — трафик сценария) | — |

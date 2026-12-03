@@ -1,0 +1,31 @@
+{
+  "schema": 1,
+  "case": "invalid_rule_plugin_mismatch",
+  "description": "Недопустимые данные отклоняются целиком, без частичного результата.",
+  "input": {
+    "endpoints": [
+      [
+        "GET",
+        "/",
+        200
+      ]
+    ],
+    "findings": [
+      {
+        "r": "10021",
+        "pl": 10020,
+        "rk": "LOW",
+        "cf": "MEDIUM",
+        "cwe": 693,
+        "m": "GET",
+        "p": "/",
+        "s": 200
+      }
+    ]
+  },
+  "allowed": "training-lab-v1/GRAY_BOX",
+  "expected": {
+    "error": "ANALYSIS_FAILED",
+    "reason": "finding rule"
+  }
+}

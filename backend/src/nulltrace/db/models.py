@@ -106,6 +106,7 @@ def _enum(cls: type[enum.StrEnum], name: str) -> Enum:
 LAB_PROFILE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 ERROR_CODE_RE = re.compile(r"^[A-Z][A-Z0-9_]{0,63}$")
 VERSION_MAX = 64
+NORMALIZATION_VERSION_MAX = 32
 PATH_MAX = 2048
 
 
@@ -172,6 +173,12 @@ class Audit(Base):
             f"scenario_version IS NULL OR length(scenario_version) BETWEEN 1 AND {VERSION_MAX}",
             name="scenario_version_length",
         ),
+        # T-016 (D-020): версия алгоритма нормализации; NULL — наблюдения сохранены до T-016.
+        CheckConstraint(
+            "normalization_version IS NULL OR length(normalization_version)"
+            f" BETWEEN 1 AND {NORMALIZATION_VERSION_MAX}",
+            name="normalization_version_length",
+        ),
         # REQ-004: одновременно не более одного выполняющегося аудита.
         Index(
             "uq_audit_single_running",
@@ -194,6 +201,7 @@ class Audit(Base):
     engine_version: Mapped[str | None] = mapped_column(String(VERSION_MAX))
     scenario_version: Mapped[str | None] = mapped_column(String(VERSION_MAX))
     error_code: Mapped[str | None] = mapped_column(String(64))
+    normalization_version: Mapped[str | None] = mapped_column(String(NORMALIZATION_VERSION_MAX))
 
     target: Mapped[Target] = relationship(back_populates="audits")
     endpoints: Mapped[list[Endpoint]] = relationship(
@@ -245,6 +253,9 @@ class Finding(Base):
     __tablename__ = "finding"
     __table_args__ = (
         UniqueConstraint("audit_id", "fingerprint"),
+        # Цель составного FK из finding_occurrence (наблюдение принадлежит тому же аудиту, T-016).
+        # Уникальный индекс, а не ограничение: миграция 0002 не пересоздаёт таблицу finding.
+        Index("uq_finding_id_audit_id", "id", "audit_id", unique=True),
         # Endpoint находки должен принадлежать тому же аудиту.
         # При endpoint_id = NULL ограничение не действует.
         ForeignKeyConstraint(
@@ -281,6 +292,43 @@ class Finding(Base):
         primaryjoin="Finding.endpoint_id == Endpoint.id",
         viewonly=True,
     )
+
+
+class FindingOccurrence(Base):
+    """Наблюдение логической находки на конкретном наблюдении endpoint (T-016, D-020).
+
+    Одна строка на пару (находка, наблюдение endpoint): сохраняет коды ответа и атрибуты каждого
+    наблюдения. Атрибуты находки — атрибуты основного наблюдения. Находка и endpoint принадлежат
+    тому же аудиту (составные FK). Свободного текста и сырых данных нет.
+    """
+
+    __tablename__ = "finding_occurrence"
+    __table_args__ = (
+        UniqueConstraint("finding_id", "endpoint_id"),
+        ForeignKeyConstraint(
+            ["finding_id", "audit_id"],
+            ["finding.id", "finding.audit_id"],
+            name="fk_finding_occurrence_finding_same_audit",
+            ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            ["endpoint_id", "audit_id"],
+            ["endpoint.id", "endpoint.audit_id"],
+            name="fk_finding_occurrence_endpoint_same_audit",
+            ondelete="RESTRICT",
+        ),
+        CheckConstraint("cwe_id IS NULL OR cwe_id > 0", name="cwe_id_positive"),
+        Index("ix_finding_occurrence_audit_id", "audit_id"),
+        Index("ix_finding_occurrence_endpoint_id", "endpoint_id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=_new_uuid)
+    audit_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("audit.id", ondelete="CASCADE"))
+    finding_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    endpoint_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    severity: Mapped[Severity] = mapped_column(_enum(Severity, "severity"))
+    confidence: Mapped[Confidence] = mapped_column(_enum(Confidence, "confidence"))
+    cwe_id: Mapped[int | None] = mapped_column(Integer)
 
 
 class Comparison(Base):

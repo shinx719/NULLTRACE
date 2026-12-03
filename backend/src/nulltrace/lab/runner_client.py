@@ -439,18 +439,23 @@ def _endpoint_of(item: dict[str, Any]) -> ObservedEndpoint:
 
 
 def build_observations(items: list[dict[str, Any]]) -> Observations:
-    """Проверенные элементы → наблюдения. Каждая находка ссылается на наблюдаемый endpoint."""
+    """Проверенные элементы → наблюдения. Каждая находка ссылается на наблюдаемый endpoint.
+
+    Элемент находки — наблюдение правила на наблюдении endpoint (метод, путь, код). Одно правило
+    на одном пути может прийти с разными кодами или атрибутами: окончательная дедупликация —
+    в `nulltrace.analysis` (T-016, D-020). Точный повтор элемента — нарушение контракта.
+    """
     endpoints: list[ObservedEndpoint] = []
     findings: list[ObservedFinding] = []
-    seen_findings: set[tuple[str, str, str]] = set()
+    seen_findings: set[bytes] = set()
     for item in items:
         endpoint = _endpoint_of(item)
         if item["t"] == "E":
             endpoints.append(endpoint)
             continue
-        key = (item["r"], item["m"], item["p"])
+        key = _canonical(item)
         if key in seen_findings:
-            raise ObservationsError()  # предварительный ключ находки повторяется
+            raise ObservationsError()  # точный повтор наблюдения находки
         seen_findings.add(key)
         findings.append(
             ObservedFinding(

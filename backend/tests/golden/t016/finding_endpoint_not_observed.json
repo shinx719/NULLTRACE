@@ -1,0 +1,31 @@
+{
+  "schema": 1,
+  "case": "finding_endpoint_not_observed",
+  "description": "Недопустимые данные отклоняются целиком, без частичного результата.",
+  "input": {
+    "endpoints": [
+      [
+        "GET",
+        "/",
+        200
+      ]
+    ],
+    "findings": [
+      {
+        "r": "10021",
+        "pl": 10021,
+        "rk": "LOW",
+        "cf": "MEDIUM",
+        "cwe": 693,
+        "m": "GET",
+        "p": "/about",
+        "s": 200
+      }
+    ]
+  },
+  "allowed": "training-lab-v1/GRAY_BOX",
+  "expected": {
+    "error": "ANALYSIS_FAILED",
+    "reason": "finding endpoint"
+  }
+}

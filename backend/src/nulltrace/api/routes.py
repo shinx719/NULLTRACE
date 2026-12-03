@@ -1,4 +1,4 @@
-"""Маршруты `/v1`: цели и аудиты. DELETE в T-013 не реализуется."""
+"""Маршруты `/v1`: цели, аудиты и результаты аудитов (T-016). DELETE не реализуется."""
 
 from __future__ import annotations
 
@@ -14,15 +14,22 @@ from nulltrace.api.schemas import (
     AuditCreate,
     AuditOut,
     AuditPage,
+    EndpointResultOut,
+    EndpointResultPage,
     ErrorResponse,
+    FindingOut,
+    FindingPage,
     LabProfileOut,
+    ObservationOut,
+    ResultSummaryOut,
     TargetCreate,
     TargetOut,
     TargetPage,
     TargetUpdate,
 )
+from nulltrace.audits.results import ResultsService
 from nulltrace.audits.service import AuditService
-from nulltrace.db.models import Audit, AuditMode
+from nulltrace.db.models import Audit, AuditMode, Confidence, Severity
 from nulltrace.lab.registry import list_profiles
 
 ERRORS: dict[int | str, dict[str, object]] = {
@@ -38,6 +45,14 @@ def get_service(request: Request) -> AuditService:
 
 
 Service = Annotated[AuditService, Depends(get_service)]
+
+
+def get_results(request: Request) -> ResultsService:
+    results: ResultsService = request.app.state.results_service
+    return results
+
+
+Results = Annotated[ResultsService, Depends(get_results)]
 Limit = Annotated[int, Query(ge=1, le=MAX_LIMIT)]
 Offset = Annotated[int, Query(ge=0, le=MAX_OFFSET)]
 
@@ -144,3 +159,94 @@ def cancel_audit(audit_id: uuid.UUID, service: Service, response: Response) -> A
     audit, done = service.cancel_audit(audit_id)
     response.status_code = status.HTTP_200_OK if done else status.HTTP_202_ACCEPTED
     return _audit_out(service, audit)
+
+
+# --- результаты аудита (T-016) --------------------------------------------------------------------
+
+
+@router.get("/audits/{audit_id}/endpoints", response_model=EndpointResultPage, tags=["results"])
+def get_audit_endpoints(
+    audit_id: uuid.UUID, results: Results, limit: Limit = DEFAULT_LIMIT, offset: Offset = 0
+) -> EndpointResultPage:
+    page, observations = results.endpoints(audit_id, limit, offset)
+    return EndpointResultPage(
+        items=[
+            EndpointResultOut(
+                method=e.method,
+                path=e.path,
+                statuses=list(e.statuses),
+                classes=list(e.classes),
+                success=e.success,
+                redirect=e.redirect,
+                access_denied=e.access_denied,
+            )
+            for e in page.items
+        ],
+        total=page.total,
+        limit=page.limit,
+        offset=page.offset,
+        http_observations=observations,
+    )
+
+
+@router.get("/audits/{audit_id}/findings", response_model=FindingPage, tags=["results"])
+def get_audit_findings(
+    audit_id: uuid.UUID,
+    results: Results,
+    limit: Limit = DEFAULT_LIMIT,
+    offset: Offset = 0,
+    severity: Annotated[list[Severity] | None, Query(max_length=5)] = None,
+    confidence: Annotated[list[Confidence] | None, Query(max_length=5)] = None,
+) -> FindingPage:
+    page = results.findings(
+        audit_id,
+        limit,
+        offset,
+        frozenset(severity) if severity else None,
+        frozenset(confidence) if confidence else None,
+    )
+    return FindingPage(
+        items=[
+            FindingOut(
+                id=uuid.UUID(f.id),
+                engine=f.engine,
+                rule_id=f.rule_id,
+                title=f.title,
+                severity=f.severity,
+                confidence=f.confidence,
+                cwe_id=f.cwe_id,
+                remediation=f.remediation,
+                fingerprint=f.fingerprint,
+                endpoint=ObservationOut(
+                    method=f.endpoint.method, path=f.endpoint.path, status_code=f.endpoint.status
+                ),
+                observed_statuses=list(f.observed_statuses),
+                occurrences=f.occurrences,
+                attributes_consistent=f.attributes_consistent,
+            )
+            for f in page.items
+        ],
+        total=page.total,
+        limit=page.limit,
+        offset=page.offset,
+    )
+
+
+@router.get("/audits/{audit_id}/summary", response_model=ResultSummaryOut, tags=["results"])
+def get_audit_summary(audit_id: uuid.UUID, results: Results) -> ResultSummaryOut:
+    audit, summary = results.summary(audit_id)
+    return ResultSummaryOut(
+        audit_id=audit.id,
+        mode=audit.mode,
+        engine_version=audit.engine_version,
+        scenario_version=audit.scenario_version,
+        normalization_version=audit.normalization_version,
+        http_observations=summary.http_observations,
+        unique_endpoints=summary.unique_endpoints,
+        observations_by_class=summary.observations_by_class,
+        unique_endpoints_by_class=summary.unique_endpoints_by_class,
+        findings=summary.findings,
+        findings_by_severity=summary.findings_by_severity,
+        findings_by_confidence=summary.findings_by_confidence,
+        unique_rules=summary.unique_rules,
+    )

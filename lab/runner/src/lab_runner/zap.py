@@ -167,8 +167,8 @@ class EndpointObs:
 
     @property
     def accessible(self) -> bool:
-        """Посещённый endpoint, ответ которого не означает отказа в доступе (2xx/3xx)."""
-        return 200 <= self.status < 400
+        """Успешный ответ (2xx). Перенаправление само по себе не доказывает доступ (T-016)."""
+        return 200 <= self.status < 300
 
 
 @dataclass(frozen=True, slots=True)
@@ -194,6 +194,18 @@ class AnalysisContext:
 
     base_url: str
     budget: Budget = field(default_factory=Budget)
+
+
+def _finding_order(f: FindingObs) -> tuple[str, str, str, int, str, str, int]:
+    return (
+        f.rule_ref,
+        f.endpoint.path,
+        f.endpoint.method,
+        f.endpoint.status,
+        f.risk,
+        f.confidence,
+        -1 if f.cwe is None else f.cwe,
+    )
 
 
 # --- анализатор ---------------------------------------------------------------------------------
@@ -399,7 +411,10 @@ class ZapAnalyzer:
     def _alerts(
         self, ctx: AnalysisContext, total: int, by_id: dict[str, EndpointObs]
     ) -> tuple[FindingObs, ...]:
-        found: dict[tuple[str, str, str], FindingObs] = {}
+        # Только точные повторы (одно правило, одно наблюдение endpoint, одни и те же атрибуты)
+        # схлопываются: разные коды ответа и расхождения атрибутов передаются backend, где
+        # выполняется документированная дедупликация (T-016, D-020).
+        found: set[FindingObs] = set()
         for alert in self._page(ctx, "core/view/alerts", "alerts", total):
             ref = _field(alert, "alertRef")
             plugin = _field(alert, "pluginId")
@@ -422,10 +437,8 @@ class ZapAnalyzer:
             endpoint = by_id.get(str(_field(alert, "messageId")))
             if endpoint is None:
                 raise AnalyzerError("zap alert without message")
-            key = (ref, endpoint.method, endpoint.path)
-            if key not in found:  # предварительный ключ находки: правило + endpoint
-                found[key] = FindingObs(ref, plugin_id, risk, conf, cwe, endpoint)
-        return tuple(found[k] for k in sorted(found))
+            found.add(FindingObs(ref, plugin_id, risk, conf, cwe, endpoint))
+        return tuple(sorted(found, key=_finding_order))
 
     def abort(self) -> None:
         """Остановка прогона: очередь пассивного анализа очищается."""

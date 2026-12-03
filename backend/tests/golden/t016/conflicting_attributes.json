@@ -1,0 +1,121 @@
+{
+  "schema": 1,
+  "case": "conflicting_attributes",
+  "description": "Совпадающий fingerprint, разные severity/confidence/CWE: основное наблюдение — наивысшая severity, затем confidence; атрибуты не смешиваются, расхождение отмечено.",
+  "input": {
+    "endpoints": [
+      [
+        "GET",
+        "/account",
+        200
+      ],
+      [
+        "GET",
+        "/account",
+        401
+      ]
+    ],
+    "findings": [
+      {
+        "r": "10038-1",
+        "pl": 10038,
+        "rk": "MEDIUM",
+        "cf": "HIGH",
+        "cwe": 693,
+        "m": "GET",
+        "p": "/account",
+        "s": 200
+      },
+      {
+        "r": "10038-1",
+        "pl": 10038,
+        "rk": "HIGH",
+        "cf": "LOW",
+        "cwe": null,
+        "m": "GET",
+        "p": "/account",
+        "s": 401
+      },
+      {
+        "r": "10038-1",
+        "pl": 10038,
+        "rk": "MEDIUM",
+        "cf": "HIGH",
+        "cwe": 693,
+        "m": "GET",
+        "p": "/account",
+        "s": 401
+      }
+    ]
+  },
+  "allowed": "training-lab-v1/GRAY_BOX",
+  "expected": {
+    "version": "nulltrace-norm/1",
+    "endpoints": [
+      [
+        "GET",
+        "/account",
+        200
+      ],
+      [
+        "GET",
+        "/account",
+        401
+      ]
+    ],
+    "unique_endpoints": [
+      {
+        "method": "GET",
+        "path": "/account",
+        "statuses": [
+          200,
+          401
+        ],
+        "classes": [
+          "SUCCESS",
+          "ACCESS_DENIED"
+        ]
+      }
+    ],
+    "findings": [
+      {
+        "fingerprint": "zap:v1:91462883cd88cbb3e6aa3fc917b5e58c496923975df38a767fe248f798b22508",
+        "engine": "zap",
+        "rule_id": "10038-1",
+        "title": "Content Security Policy (CSP) Header Not Set",
+        "severity": "HIGH",
+        "confidence": "LOW",
+        "cwe_id": null,
+        "endpoint": [
+          "GET",
+          "/account",
+          401
+        ],
+        "observed_statuses": [
+          200,
+          401
+        ],
+        "attributes_consistent": false,
+        "occurrences": [
+          [
+            "GET",
+            "/account",
+            401,
+            "HIGH",
+            "LOW",
+            null
+          ],
+          [
+            "GET",
+            "/account",
+            200,
+            "MEDIUM",
+            "HIGH",
+            693
+          ]
+        ],
+        "remediation": "Заголовок Content-Security-Policy не задан, браузер не ограничивает источники скриптов, стилей и фреймов. Задайте ограничительную политику, например: default-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'. Новую политику проверяйте сначала в режиме Content-Security-Policy-Report-Only. Проверка: заголовок присутствует в HTML-ответах, приложение работает без нарушений политики. Пассивная находка: признак в ответе приложения, а не доказанная эксплуатируемая уязвимость. Описание правила: https://www.zaproxy.org/docs/alerts/10038-1/"
+      }
+    ]
+  }
+}

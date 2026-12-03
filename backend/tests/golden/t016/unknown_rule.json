@@ -1,0 +1,80 @@
+{
+  "schema": 1,
+  "case": "unknown_rule",
+  "description": "Правило вне каталога: заголовок из идентификатора, общая рекомендация.",
+  "input": {
+    "endpoints": [
+      [
+        "GET",
+        "/",
+        200
+      ]
+    ],
+    "findings": [
+      {
+        "r": "99999",
+        "pl": 99999,
+        "rk": "INFO",
+        "cf": "LOW",
+        "cwe": null,
+        "m": "GET",
+        "p": "/",
+        "s": 200
+      }
+    ]
+  },
+  "allowed": "training-lab-v1/GRAY_BOX",
+  "expected": {
+    "version": "nulltrace-norm/1",
+    "endpoints": [
+      [
+        "GET",
+        "/",
+        200
+      ]
+    ],
+    "unique_endpoints": [
+      {
+        "method": "GET",
+        "path": "/",
+        "statuses": [
+          200
+        ],
+        "classes": [
+          "SUCCESS"
+        ]
+      }
+    ],
+    "findings": [
+      {
+        "fingerprint": "zap:v1:5b8016a0d2a6fdafcc79b70ecb603b5c4fbe20026da2b7b5c2ea1c923179b053",
+        "engine": "zap",
+        "rule_id": "99999",
+        "title": "ZAP passive rule 99999",
+        "severity": "INFO",
+        "confidence": "LOW",
+        "cwe_id": null,
+        "endpoint": [
+          "GET",
+          "/",
+          200
+        ],
+        "observed_statuses": [
+          200
+        ],
+        "attributes_consistent": true,
+        "occurrences": [
+          [
+            "GET",
+            "/",
+            200,
+            "INFO",
+            "LOW",
+            null
+          ]
+        ],
+        "remediation": "Проверьте конфигурацию учебного приложения по описанию правила пассивного анализа ZAP. Пассивная находка: признак в ответе приложения, а не доказанная эксплуатируемая уязвимость. Описание правила: https://www.zaproxy.org/docs/alerts/99999/"
+      }
+    ]
+  }
+}

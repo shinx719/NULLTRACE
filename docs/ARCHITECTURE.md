@@ -43,7 +43,7 @@
 | `nulltrace.lab` | Реестр учебных профилей (`lab_profile_id` → описание стенда и сценария) | T-014 |
 | `nulltrace.audits` | Жизненный цикл аудита, ограничение «один RUNNING», API управления | T-013 |
 | `nulltrace.engines.zap` | Адаптер пассивного анализа ZAP (на стороне лабораторного исполнителя) | T-015 |
-| `nulltrace.normalize` | Нормализация находок и endpoints, вычисление fingerprint, дедупликация | T-016 |
+| `nulltrace.analysis` | Нормализация находок и endpoints, fingerprint, дедупликация, каталог правил, агрегаты результатов (без HTTP и SQLite, D-020) | T-015, T-016 |
 | `nulltrace.diff` | Дифференциальное сравнение аудитов, `algorithm_version` | T-017 |
 | `nulltrace.reports` | Отчёты по аудиту и сравнению | T-019 |
 | `nulltrace.api` | HTTP API (Pydantic-схемы) | T-013 и далее |
@@ -70,9 +70,10 @@
 | Сущность | Поля | Ключевые ограничения |
 |---|---|---|
 | Target | `id` UUID, `name`, `lab_profile_id`, `enabled`, `created_at` | `name` уникально |
-| Audit | `id` UUID, `target_id` FK, `mode`, `status`, `created_at`, `started_at`, `finished_at`, `engine_version`, `scenario_version`, `error_code` | CHECK `mode` и `status`; не более одного `RUNNING` (частичный уникальный индекс); `finished_at ≥ started_at` |
+| Audit | `id` UUID, `target_id` FK, `mode`, `status`, `created_at`, `started_at`, `finished_at`, `engine_version`, `scenario_version`, `error_code`, `normalization_version` (T-016; `NULL` — до T-016) | CHECK `mode` и `status`; не более одного `RUNNING` (частичный уникальный индекс); `finished_at ≥ started_at` |
 | Endpoint | `id` UUID, `audit_id` FK, `method`, `path`, `status_code` | `path` начинается с `/`, без `?` и `#`; `status_code` 100–599 |
 | Finding | `id` UUID, `audit_id` FK, `endpoint_id` FK nullable, `engine`, `rule_id`, `fingerprint`, `title`, `severity`, `confidence`, `cwe_id`, `remediation`, `created_at` | UNIQUE (`audit_id`, `fingerprint`); CHECK `severity`; endpoint принадлежит тому же аудиту |
+| FindingOccurrence (T-016) | `id` UUID, `audit_id`, `finding_id`, `endpoint_id`, `severity`, `confidence`, `cwe_id` | UNIQUE (`finding_id`, `endpoint_id`); находка и endpoint — того же аудита (составные FK); миграция `0002` |
 | Comparison | `id` UUID, `baseline_audit_id` FK, `candidate_audit_id` FK, `algorithm_version`, `created_at` | baseline ≠ candidate |
 
 Все даты — UTC. Сырые URL, учётные данные и HTTP-сообщения в моделях отсутствуют. Реализация и решения,
@@ -275,7 +276,8 @@ worker (`--workers` не задаётся). Сервис `migrate` выполн�
 - **Наблюдения.** Endpoint — метод, путь (без query) и код ответа: посещение не означает доступность (401 ≠ доступ).
   Находка — `alertRef`, `pluginId`, риск, уверенность, CWE и endpoint. Свободный текст ZAP (`name`, `description`,
   `evidence`, `other`, `solution`, `param`, заголовки, тела) за пределы lab-runner не передаётся; ложные
-  срабатывания (`False Positive`) пропускаются; предварительная дедупликация — правило + метод + путь.
+  срабатывания (`False Positive`) пропускаются; lab-runner убирает только точные дубликаты элементов (T-016,
+  D-020), дедупликация логических находок — в backend (§10).
 - **Передача (протокол v1, D-018).** `result` содержит сводку `observations` (`endpoints`, `findings`, `pages`,
   `digest`), операция `observations` возвращает страницу (≤ 4 КиБ). Клиент проверяет экземпляр, `audit_id`, номер и
   число страниц, схему каждого элемента, количества, лимиты и SHA-256 элементов; любое несоответствие —
@@ -294,6 +296,26 @@ worker (`--workers` не задаётся). Сервис `migrate` выполн�
 - **Неоднозначный отказ** (ревью PR #6): если ответ на `submit` потерян, а повтор отклонён, клиент отправляет
   `stop` тому же экземпляру и ждёт конечного состояния; слот освобождается только после этого.
 - **Версии:** `Audit.engine_version = "zap/2.17.1 pscan/0.6.0 pscanrules/79.0.0"`; lab-runner 0.2.0.
+
+## 10. Нормализация и результаты аудита (T-016, D-020, REVIEW)
+
+```
+наблюдения (протокол v1) → normalize(): проверка содержимого, пути профиля и режима, лимиты
+                         → deduplicate(): fingerprint v1, основное наблюдение по приоритету
+                         → строки endpoint / finding / finding_occurrence + normalization_version
+                           (одна транзакция с RUNNING → COMPLETED)
+```
+
+- `nulltrace.analysis` не импортирует API и SQLite: `schemas` (типы, классы кода), `normalization` (проверка и
+  нормализация, лимиты REQ-046), `fingerprint` (v1), `deduplication` (D-020), `catalog` (заголовки и рекомендации),
+  `results` (фильтры, сортировка, сводка). Чтение из БД — `nulltrace.audits.results.ResultsService`.
+- Ошибка нормализации → `FAILED` с `ANALYSIS_FAILED` (недопустимые значения) или `LIMIT_EXCEEDED`; строки не
+  записываются. Сбой записи → `FAILED`/`EXECUTOR_ERROR` без данных (как в T-015).
+- Endpoint: наблюдение — метод + путь + код, уникальный endpoint — метод + путь. Находка: одна строка `finding`
+  на fingerprint, наблюдения по кодам ответа — в `finding_occurrence`.
+- API: `GET /v1/audits/{id}/endpoints|findings|summary` (`docs/API.md`), только для `COMPLETED`.
+- Golden-тесты: `backend/tests/golden/t016/*.json` — синтетические наблюдения (без сырых отчётов ZAP) и ожидаемый
+  нормализованный результат; каждый случай проверяется и на перестановках входа.
 
 ## 6. Источники инженерного обзора
 

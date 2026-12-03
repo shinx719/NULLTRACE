@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "case": "duplicate_endpoint_observation",
+  "description": "Недопустимые данные отклоняются целиком, без частичного результата.",
+  "input": {
+    "endpoints": [
+      [
+        "GET",
+        "/",
+        200
+      ],
+      [
+        "GET",
+        "/",
+        200
+      ]
+    ],
+    "findings": []
+  },
+  "allowed": "training-lab-v1/GRAY_BOX",
+  "expected": {
+    "error": "ANALYSIS_FAILED",
+    "reason": "duplicate endpoint observation"
+  }
+}

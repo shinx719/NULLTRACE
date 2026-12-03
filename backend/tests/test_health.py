@@ -45,6 +45,9 @@ EXPECTED_API_ROUTES = {
     ("GET", "/v1/audits/{audit_id}"),
     ("POST", "/v1/audits/{audit_id}/start"),
     ("POST", "/v1/audits/{audit_id}/cancel"),
+    ("GET", "/v1/audits/{audit_id}/endpoints"),
+    ("GET", "/v1/audits/{audit_id}/findings"),
+    ("GET", "/v1/audits/{audit_id}/summary"),
 }
 EXPECTED_SERVICE_PATHS = {"/openapi.json", "/docs", "/docs/oauth2-redirect", "/redoc"}
 

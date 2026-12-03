@@ -227,10 +227,25 @@ def test_finding_must_reference_observed_endpoint() -> None:
     assert result.error_code is ErrorCode.ANALYSIS_FAILED
 
 
-def test_duplicate_finding_key_rejected() -> None:
-    items = [*GRAY_ENDPOINTS, FINDING, {**FINDING, "rk": "LOW"}]
+def test_exact_duplicate_finding_rejected() -> None:
+    items = [*GRAY_ENDPOINTS, FINDING, dict(FINDING)]
     result = executor_for(AnalysisRunner(items)).execute(job(), threading.Event())
     assert result.error_code is ErrorCode.ANALYSIS_FAILED
+
+
+def test_finding_variants_reach_backend_for_deduplication() -> None:
+    """T-016: одно правило на одном пути с разными атрибутами или кодами — не нарушение контракта;
+    окончательная дедупликация выполняется в `nulltrace.analysis`."""
+    items = [
+        *GRAY_ENDPOINTS,
+        FINDING,
+        {**FINDING, "rk": "LOW"},
+        {**FINDING, "p": "/account", "s": 200},
+        {**FINDING, "p": "/account", "s": 401},
+    ]
+    result = executor_for(AnalysisRunner(items)).execute(job(), threading.Event())
+    assert result.outcome is ExecutionOutcome.COMPLETED
+    assert result.observations is not None and len(result.observations.findings) == 4
 
 
 def test_transient_page_loss_is_retried() -> None:
