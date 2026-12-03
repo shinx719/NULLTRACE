@@ -1,16 +1,19 @@
-"""Проверки секрета лаборатории с закрытым отказом (ревью PR #6, D3).
+"""Проверки секретов лаборатории с закрытым отказом (ревью PR #6, D3; T-015, D-019).
 
-Режимы (запуск: `python3 -I lab/scripts/secret_scan.py <режим> <файл секрета> [...]`):
+Файлы секретов:
+- учебные учётные данные — JSON-объект ровно с ключами `username` и `password`, значения — строки
+  8–128 символов из алфавита генератора `[A-Za-z0-9._~-]`. В этом алфавите значения не меняются при
+  URL- и JSON-кодировании, поэтому поиск точного значения покрывает и закодированные формы;
+- ключ API ZAP — одна строка `[A-Za-z0-9]{32,128}` (допускается завершающий перевод строки).
 
-- `validate SECRET` — проверить файл секрета: обычный файл, JSON-объект ровно с ключами
-  `username` и `password`, значения — строки 8–128 символов из алфавита генератора
-  `[A-Za-z0-9._~-]`. В этом алфавите значения не меняются при URL- и JSON-кодировании, поэтому
-  поиск точного значения покрывает и закодированные формы.
-- `scan SECRET TARGET [--min-files N]` — искать значения в файле или каталоге. Любой
+Режимы (запуск: `python3 -I lab/scripts/secret_scan.py <режим> ...`):
+
+- `validate SECRET...` — проверить файлы секретов (обычный файл, допустимый формат и значения);
+- `scan --target TARGET [--min-files N] SECRET...` — искать значения в файле или каталоге. Любой
   нечитаемый объект (битая ссылка, нет доступа, FIFO, устройство, ошибка обхода) — отказ.
-  Вывод содержит только количества, без имён файлов (имя файла может содержать секрет).
-- `redact SECRET` — копировать stdin в stdout, заменяя значения на `<REDACTED>`. Если секрет
-  недоступен или некорректен, не выводится ни один байт stdin.
+  Вывод содержит только количества, без имён файлов (имя файла может содержать секрет);
+- `redact SECRET...` — копировать stdin в stdout, заменяя значения на `<REDACTED>`. Если хотя бы
+  один секрет недоступен или некорректен, не выводится ни один байт stdin.
 
 Коды выхода: 0 — успех/чисто, 1 — значения найдены, 2 — проверка невозможна (закрытый отказ).
 Значения секрета никогда не печатаются и не передаются через аргументы командной строки.
@@ -26,8 +29,9 @@ import sys
 from pathlib import Path
 
 ALLOWED = re.compile(r"[A-Za-z0-9._~-]{8,128}")
+API_KEY = re.compile(rb"[A-Za-z0-9]{32,128}\n?")
 KEYS = {"username", "password"}
-LABELS = {"username": "логин", "password": "пароль"}
+LABELS = {"username": "логин", "password": "пароль", "api_key": "ключ API ZAP"}
 REDACTED = b"<REDACTED>"
 MAX_SECRET_BYTES = 4096
 
@@ -45,9 +49,16 @@ def load_secret(path: str) -> dict[str, bytes]:
         raise ScanError("файл секрета не является обычным файлом допустимого размера")
     try:
         raw = Path(path).read_bytes()
+    except OSError:
+        raise ScanError("файл секрета не читается") from None
+    if not raw.startswith(b"{"):
+        if not API_KEY.fullmatch(raw):
+            raise ScanError("файл ключа: недопустимое значение")
+        return {"api_key": raw.rstrip(b"\n")}
+    try:
         data = json.loads(raw.decode("utf-8"))
-    except (OSError, ValueError, RecursionError):
-        raise ScanError("файл секрета не читается или повреждён") from None
+    except (ValueError, RecursionError):
+        raise ScanError("файл секрета повреждён") from None
     if not isinstance(data, dict) or set(data) != KEYS:
         raise ScanError("файл секрета: неверная структура")
     values: dict[str, bytes] = {}
@@ -121,37 +132,67 @@ def redact(values: dict[str, bytes]) -> None:
     out.flush()
 
 
+USAGE = (
+    "usage: secret_scan.py validate|redact SECRET... | scan --target T [--min-files N] SECRET..."
+)
+
+
+def load_all(paths: list[str]) -> dict[str, bytes]:
+    """Значения всех секретов; метки повторяющихся видов нумеруются."""
+    if not paths:
+        raise ScanError("не указаны файлы секретов")
+    values: dict[str, bytes] = {}
+    for index, path in enumerate(paths):
+        for label, value in load_secret(path).items():
+            values[label if label not in values else f"{label}#{index}"] = value
+    return values
+
+
+def _parse_scan(args: list[str]) -> tuple[str, int, list[str]]:
+    target: str | None = None
+    min_files = 0
+    rest = list(args)
+    while rest and rest[0].startswith("--"):
+        flag = rest.pop(0)
+        if not rest:
+            raise ScanError("неверные аргументы scan")
+        value = rest.pop(0)
+        if flag == "--target" and target is None:
+            target = value
+        elif flag == "--min-files" and value.isdigit():
+            min_files = int(value)
+        else:
+            raise ScanError("неверные аргументы scan")
+    if target is None:
+        raise ScanError("не указана цель scan")
+    return target, min_files, rest
+
+
 def main(argv: list[str]) -> int:
-    if len(argv) < 2 or argv[0] not in {"validate", "scan", "redact"}:
-        print(
-            "usage: secret_scan.py validate|scan|redact SECRET [TARGET] [--min-files N]",
-            file=sys.stderr,
-        )
+    if not argv or argv[0] not in {"validate", "scan", "redact"}:
+        print(USAGE, file=sys.stderr)
         return 2
-    mode, secret = argv[0], argv[1]
+    mode = argv[0]
     try:
-        values = load_secret(secret)
-        if mode == "validate":
-            print("OK: файл секрета корректен")
-            return 0
-        if mode == "redact":
-            if len(argv) != 2:
-                raise ScanError("лишние аргументы")
+        if mode == "scan":
+            target, min_files, secrets = _parse_scan(argv[1:])
+            values = load_all(secrets)
+            hits, total = scan(values, target, min_files)
+        else:
+            values = load_all(argv[1:])
+            if mode == "validate":
+                print(f"OK: файлы секретов корректны ({len(argv) - 1})")
+                return 0
             redact(values)
             return 0
-        rest = argv[2:]
-        min_files = 0
-        if len(rest) == 3 and rest[1] == "--min-files" and rest[2].isdigit():
-            min_files = int(rest[2])
-        elif len(rest) != 1:
-            raise ScanError("неверные аргументы scan")
-        hits, total = scan(values, rest[0], min_files)
     except ScanError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
     found = {k: n for k, n in hits.items() if n}
     if found:
-        detail = ", ".join(f"{LABELS[k]}: файлов {n}" for k, n in sorted(found.items()))
+        detail = ", ".join(
+            f"{LABELS[k.split('#')[0]]}: файлов {n}" for k, n in sorted(found.items())
+        )
         print(f"FOUND: {detail} (проверено файлов: {total})")
         return 1
     print(f"CLEAN: проверено файлов: {total}")

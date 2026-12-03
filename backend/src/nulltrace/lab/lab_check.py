@@ -8,6 +8,9 @@
     python -m nulltrace.lab.lab_check timeout     # тайм-аут через управляющее ядро (временная БД)
     python -m nulltrace.lab.lab_check orphan      # «осиротевшее» задание останавливается
     python -m nulltrace.lab.lab_check hold        # потеря связи: ждёт подтверждения (CI)
+    python -m nulltrace.lab.lab_check audits      # T-015: реальные аудиты через API backend и ZAP
+    python -m nulltrace.lab.lab_check analysis_loss  # T-015: потеря ZAP во время прогона
+    python -m nulltrace.lab.lab_check ready       # готовность движка анализа (ping available)
 """
 
 from __future__ import annotations
@@ -17,17 +20,21 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.error
+import urllib.request
 import uuid
 from pathlib import Path
 from typing import Any, NoReturn
 
+from sqlalchemy import func, select
+
 from nulltrace.audits.executor import ExecutionJob, ExecutionOutcome
 from nulltrace.audits.runner import AuditRunner
 from nulltrace.audits.service import AuditService
-from nulltrace.config import sqlite_url_for
+from nulltrace.config import load_settings, sqlite_url_for
 from nulltrace.db.engine import make_engine, make_session_factory
 from nulltrace.db.migrate import upgrade
-from nulltrace.db.models import AuditMode, AuditStatus
+from nulltrace.db.models import AuditMode, AuditStatus, Endpoint, Finding
 from nulltrace.lab.registry import REGISTRY
 from nulltrace.lab.runner_client import (
     LabRunnerExecutor,
@@ -69,14 +76,16 @@ def cmd_scenarios(client: RunnerClient, executor: LabRunnerExecutor) -> None:
         job = new_job(mode)
         result = executor.execute(job, threading.Event())
         reply = client.result(job.audit_id)["result"]
-        if result.outcome is not ExecutionOutcome.COMPLETED:
-            fail(f"{mode.value}: outcome {result.outcome}")
+        if result.outcome is not ExecutionOutcome.COMPLETED or result.observations is None:
+            fail(f"{mode.value}: outcome {result.outcome} {result.error_code}")
         emit(
             check="scenario",
             mode=mode.value,
             outcome=result.outcome.value,
             steps=f"{reply['steps_passed']}/{reply['steps_total']}",
             engine_version=result.engine_version,
+            endpoints=len(result.observations.endpoints),
+            findings=len(result.observations.findings),
         )
         again = client.submit(job, str(client.ping()["instance"]))
         if again.get("duplicate") is not True or again.get("state") != "COMPLETED":
@@ -222,6 +231,168 @@ def cmd_hold(client: RunnerClient, executor: LabRunnerExecutor) -> None:
     )
 
 
+def wait_ready(client: RunnerClient, want: bool, timeout: float) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            if client.ping()["available"] is want:
+                return True
+        except Exception:  # noqa: S110 — недоступность исполнителя: повтор до срока
+            pass
+        time.sleep(0.25)
+    return False
+
+
+def cmd_ready(client: RunnerClient, executor: LabRunnerExecutor) -> None:
+    if not wait_ready(client, True, 120):
+        fail("analysis engine not ready")
+    emit(check="engine_ready", available=True, engine=client.ping()["engine_version"])
+
+
+API = "http://127.0.0.1:8000"
+
+
+def api(method: str, path: str, body: dict[str, Any] | None = None) -> tuple[int, Any]:
+    data = None if body is None else json.dumps(body).encode()
+    # Адрес фиксирован (API backend в этом контейнере): схема http, не из внешних данных.
+    request = urllib.request.Request(API + path, data=data, method=method)  # noqa: S310
+    request.add_header("Content-Type", "application/json")
+    try:
+        with urllib.request.urlopen(request, timeout=10) as response:  # noqa: S310
+            return response.status, json.loads(response.read() or b"null")
+    except urllib.error.HTTPError as exc:
+        return exc.code, json.loads(exc.read() or b"null")
+
+
+def run_api_audit(target_id: str, mode: str) -> dict[str, Any]:
+    code, audit = api("POST", "/v1/audits", {"target_id": target_id, "mode": mode})
+    if code != 201:
+        fail(f"create audit: {code}")
+    deadline = time.monotonic() + 60
+    while True:  # запуск разрешён только при готовом движке анализа
+        code, _ = api("POST", f"/v1/audits/{audit['id']}/start")
+        if code == 202:
+            break
+        if code != 503 or time.monotonic() > deadline:
+            fail(f"start audit: {code}")
+        time.sleep(0.5)
+    deadline = time.monotonic() + 180
+    while time.monotonic() < deadline:
+        _, current = api("GET", f"/v1/audits/{audit['id']}")
+        if current["status"] not in ("QUEUED", "RUNNING"):
+            return dict(current)
+        time.sleep(0.5)
+    fail("audit did not finish")
+
+
+def stored(audit_id: str) -> tuple[set[tuple[str, str, int]], list[tuple[str, str, str, str]]]:
+    """Сохранённые наблюдения аудита (только чтение рабочей БД backend)."""
+    engine = make_engine(load_settings().database_url)
+    try:
+        with make_session_factory(engine)() as s:
+            aid = uuid.UUID(audit_id)
+            endpoints = {
+                (e.method.value, e.path, e.status_code)
+                for e in s.scalars(select(Endpoint).where(Endpoint.audit_id == aid))
+            }
+            findings = [
+                (f.rule_id, f.severity.value, f.endpoint.method.value, f.endpoint.path)
+                for f in s.scalars(select(Finding).where(Finding.audit_id == aid))
+                if f.endpoint is not None
+            ]
+            total = s.scalar(
+                select(func.count()).select_from(Finding).where(Finding.audit_id == aid)
+            )
+            if total != len(findings):
+                fail("finding without endpoint")
+    finally:
+        engine.dispose()
+    return endpoints, sorted(findings)
+
+
+def cmd_audits(client: RunnerClient, executor: LabRunnerExecutor) -> None:
+    """Реальные аудиты BLACK_BOX и GRAY_BOX через HTTP API backend (NULLTRACE_EXECUTOR=lab)."""
+    code, target = api(
+        "POST",
+        "/v1/targets",
+        {"name": f"lab-check-{uuid.uuid4().hex[:8]}", "lab_profile_id": PROFILE.id},
+    )
+    if code != 201:
+        fail(f"create target: {code}")
+    results: dict[str, list[Any]] = {}
+    for mode in ("BLACK_BOX", "GRAY_BOX", "BLACK_BOX"):
+        audit = run_api_audit(target["id"], mode)
+        if audit["status"] != "COMPLETED":
+            fail(f"{mode}: {audit['status']} {audit['error_code']}")
+        endpoints, findings = stored(audit["id"])
+        if not findings:
+            fail(f"{mode}: no passive findings")
+        results.setdefault(mode, []).append((endpoints, findings))
+        emit(
+            check="api_audit",
+            mode=mode,
+            status=audit["status"],
+            engine_version=audit["engine_version"],
+            endpoints=len(endpoints),
+            findings=len(findings),
+            rules=sorted({f[0] for f in findings}),
+            not_accessible=sorted(f"{m} {p} {s}" for m, p, s in endpoints if s >= 400),
+        )
+    black, gray = results["BLACK_BOX"], results["GRAY_BOX"][0]
+    if black[0] != black[1]:
+        fail("BLACK_BOX results not reproducible")
+    if any(m == "POST" and p == "/login" for m, p, _ in black[0][0]):
+        fail("GRAY_BOX traffic in BLACK_BOX audit")
+    if ("GET", "/account", 200) not in gray[0] or ("GET", "/account", 401) not in gray[0]:
+        fail("GRAY_BOX: visited vs accessible not distinguished")
+    emit(check="audits_isolated_and_reproducible", black_box_repeat_equal=True)
+
+
+def cmd_analysis_loss(client: RunnerClient, executor: LabRunnerExecutor) -> None:
+    """Потеря ZAP во время прогона (ZAP останавливает и возвращает проверка снаружи, E1).
+
+    Пока очистка ZAP не подтверждена: итога нет, задание у lab-runner не конечно, слот занят
+    (`active_audit_id`), движок не готов — каждая такая проверка печатается как HELD. После
+    возврата ZAP и подтверждённой очистки итог — не COMPLETED, слот свободен.
+    """
+    job = new_job(AuditMode.GRAY_BOX)
+    box: dict[str, Any] = {}
+    worker = threading.Thread(
+        target=lambda: box.update(r=executor.execute(job, threading.Event())), daemon=True
+    )
+    worker.start()
+    if wait_state(client, job.audit_id, {"RUNNING"}, 5) != "RUNNING":
+        fail("job not running")
+    emit(check="analysis_loss", phase="SUBMITTED")
+    deadline = time.monotonic() + 300
+    while worker.is_alive() and time.monotonic() < deadline:
+        worker.join(2.0)
+        if not worker.is_alive():
+            break
+        try:
+            ping = client.ping()
+            state = client.status(job.audit_id)["state"]
+        except Exception:  # noqa: S112 - lab-runner может быть занят; это не подтверждение
+            continue
+        if state in ("RUNNING", "STOPPING") and ping["active_audit_id"] == str(job.audit_id):
+            if ping["available"] is not False:
+                fail("engine reported ready while ZAP state is uncertain")
+            emit(check="analysis_loss", phase="HELD", runner_state=state)
+    result = box.get("r")
+    if result is None:
+        fail("no result")
+    if result.outcome is ExecutionOutcome.COMPLETED:
+        fail("false COMPLETED after analysis engine loss")
+    if client.ping()["active_audit_id"] is not None:
+        fail("slot not released after confirmed cleanup")
+    emit(
+        check="analysis_loss",
+        phase="RESULT",
+        outcome=result.outcome.value,
+        error_code=result.error_code.value if result.error_code else None,
+    )
+
+
 def client_path() -> str:
     return "/run/nulltrace-lab/runner.sock"
 
@@ -232,6 +403,9 @@ COMMANDS = {
     "timeout": cmd_timeout,
     "orphan": cmd_orphan,
     "hold": cmd_hold,
+    "audits": cmd_audits,
+    "analysis_loss": cmd_analysis_loss,
+    "ready": cmd_ready,
 }
 
 

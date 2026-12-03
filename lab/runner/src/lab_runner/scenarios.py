@@ -90,10 +90,17 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 HttpCall = Callable[[str, str, bytes | None], int]
 
 
-def make_http(base_url: str) -> HttpCall:
-    """HTTP-клиент одного прогона: новые cookies, без редиректов, с тайм-аутом."""
+def make_http(base_url: str, proxy_url: str | None = None) -> HttpCall:
+    """HTTP-клиент одного прогона: новые cookies, без редиректов, с тайм-аутом.
+
+    `proxy_url` — прокси ZAP из конфигурации исполнителя (T-015); без него системные прокси не
+    используются.
+    """
+    proxies = {"http": proxy_url} if proxy_url else {}
     opener = urllib.request.build_opener(
-        urllib.request.HTTPCookieProcessor(CookieJar()), _NoRedirect()
+        urllib.request.ProxyHandler(proxies),
+        urllib.request.HTTPCookieProcessor(CookieJar()),
+        _NoRedirect(),
     )
 
     def call(method: str, path: str, body: bytes | None) -> int:

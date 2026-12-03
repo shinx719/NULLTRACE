@@ -35,6 +35,8 @@ class ErrorCode(enum.StrEnum):
     EXECUTOR_START_FAILED = "EXECUTOR_START_FAILED"
     SCENARIO_FAILED = "SCENARIO_FAILED"
     LAB_TARGET_UNREACHABLE = "LAB_TARGET_UNREACHABLE"
+    ANALYSIS_FAILED = "ANALYSIS_FAILED"  # движок анализа не дал достоверного результата (T-015)
+    LIMIT_EXCEEDED = "LIMIT_EXCEEDED"  # превышен лимит данных аудита (REQ-046, T-015)
 
 
 ERROR_STATUS: dict[ErrorCode, HTTPStatus] = {
@@ -86,6 +88,8 @@ AUDIT_RESULT_CODES = frozenset(
         ErrorCode.EXECUTOR_START_FAILED,
         ErrorCode.SCENARIO_FAILED,
         ErrorCode.LAB_TARGET_UNREACHABLE,
+        ErrorCode.ANALYSIS_FAILED,
+        ErrorCode.LIMIT_EXCEEDED,
     }
 )
 

@@ -10,13 +10,18 @@
 #   - секрет учебных учётных данных — только training-app и lab-runner, только чтение (D-012);
 #   - read_only, cap_drop: ALL, no-new-privileges, непривилегированные пользователи, ограниченные tmpfs,
 #     лимиты CPU, памяти и числа процессов; Docker socket и privileged не используются.
-# Бюджет ресурсов: training-app 0.5 CPU / 256 МиБ / 64 PID; lab-runner 1 CPU / 512 МиБ / 128 PID.
-# Лимит WSL2 — 6 CPU / 8 ГБ: остаётся запас для backend, frontend и ZAP (T-015).
+#   - ZAP (T-015, D-019): производный минимизированный образ (только пассивный анализ), только сеть lab,
+#     ключ API — секрет zap_api_key (только ZAP и lab-runner), домашний каталог ZAP — tmpfs.
+# Бюджет ресурсов: training-app 0.5 CPU / 256 МиБ / 64 PID; lab-runner 1 CPU / 512 МиБ / 128 PID;
+# ZAP 2 CPU / 2 ГиБ / 256 PID (heap 1024 МиБ). Лимит WSL2 — 6 CPU / 8 ГБ.
 
 services:
   backend:
     # Доступ к сокету lab-runner через общую группу (gid 10010). Сеть lab не подключается.
     group_add: ["10010"]
+    environment:
+      # Полная лабораторная конфигурация: запуск аудита через lab-runner после проверки готовности движка.
+      NULLTRACE_EXECUTOR: lab
     volumes:
       - lab-socket:/run/nulltrace-lab
 
@@ -50,13 +55,18 @@ services:
     depends_on:
       training-app:
         condition: service_healthy
+      zap:
+        condition: service_healthy
     environment:
       LAB_SOCKET_PATH: /run/nulltrace-lab/runner.sock
       LAB_TARGET_URL: http://training-app:8080
       LAB_CREDENTIALS_FILE: /run/secrets/lab_credentials
       LAB_STEP_DELAY_S: "0.25"
+      LAB_ZAP_URL: http://zap:8090
+      LAB_ZAP_KEY_FILE: /run/secrets/zap_api_key
     secrets:
       - lab_credentials
+      - zap_api_key
     volumes:
       - lab-socket:/run/nulltrace-lab
     tmpfs:
@@ -66,6 +76,34 @@ services:
     cpus: 1.0
     mem_limit: 512m
     pids_limit: 128
+
+  zap:
+    build:
+      context: ./lab/zap
+    image: nulltrace-zap:dev
+    read_only: true
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+    environment:
+      ZAP_HEAP: 1024m
+      ZAP_PORT: "8090"
+    secrets:
+      - zap_api_key
+    tmpfs:
+      - /home/zap:size=256m,uid=1000,gid=1000,mode=0700
+      - /tmp:size=64m,mode=1777
+    healthcheck:
+      test: ["CMD-SHELL", "curl --silent --output /dev/null --fail http://localhost:8090/ || exit 1"]
+      interval: 5s
+      timeout: 3s
+      start_period: 90s
+      retries: 5
+    networks: [lab]
+    stop_grace_period: 20s
+    cpus: 2.0
+    mem_limit: 2g
+    pids_limit: 256
 
 networks:
   lab:
@@ -79,3 +117,6 @@ secrets:
   lab_credentials:
     # Локальный файл вне Git (lab/.secrets — в .gitignore); создаётся generate-lab-secrets.sh.
     file: ./lab/.secrets/lab_credentials.json
+  zap_api_key:
+    # Ключ API ZAP (D-019): локальный файл вне Git, только ZAP и lab-runner.
+    file: ./lab/.secrets/zap_api_key

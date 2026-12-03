@@ -1,9 +1,9 @@
 """Точка входа FastAPI-приложения.
 
-`create_app()` собирает приложение: настройки, БД, исполнитель (по умолчанию — «недоступен»,
-T-014/T-015), супервизор выполнения, сервис аудитов, маршруты `/v1`, обработчики ошибок и защиту
-API. Исполнитель и настройки передаются явно (dependency injection) — так тесты подставляют
-тестовый исполнитель.
+`create_app()` собирает приложение: настройки, БД, исполнитель (по умолчанию — «недоступен»;
+`NULLTRACE_EXECUTOR=lab` — lab-runner, T-015), супервизор выполнения, сервис аудитов,
+маршруты `/v1`, обработчики ошибок и защиту API. Исполнитель и настройки передаются явно
+(dependency injection) — так тесты подставляют тестовый исполнитель.
 
 Жизненный цикл (lifespan):
 1. Блокировка управляющего процесса (`core.process_lock`) берётся **до** восстановления.
@@ -38,6 +38,7 @@ from nulltrace.core.logging_setup import configure_logging
 from nulltrace.core.process_lock import ControllerLock, lock_path_for_database
 from nulltrace.db.engine import make_engine, make_session_factory
 from nulltrace.db.location import canonical_sqlite_url, resolve_sqlite_database
+from nulltrace.lab.runner_client import LabRunnerExecutor, RunnerClient, UnixSocketTransport
 
 log = logging.getLogger("nulltrace")
 
@@ -48,6 +49,12 @@ class HealthResponse(BaseModel):
     version: str
 
 
+def _default_executor(settings: Settings) -> AuditExecutor:
+    if settings.executor == "lab":
+        return LabRunnerExecutor(RunnerClient(UnixSocketTransport()))
+    return UnavailableExecutor()
+
+
 def create_app(settings: Settings | None = None, executor: AuditExecutor | None = None) -> FastAPI:
     settings = settings or load_settings()
     # B1: один канонический путь к файлу БД для движка и для блокировки. Неподдерживаемый URL
@@ -55,7 +62,7 @@ def create_app(settings: Settings | None = None, executor: AuditExecutor | None 
     database_path = resolve_sqlite_database(settings.database_url)
     engine = make_engine(canonical_sqlite_url(database_path))  # соединение открывается лениво
     factory = make_session_factory(engine)
-    runner = AuditRunner(executor or UnavailableExecutor(), factory, settings.audit_timeout_s)
+    runner = AuditRunner(executor or _default_executor(settings), factory, settings.audit_timeout_s)
     service = AuditService(factory, runner)
     controller_lock = ControllerLock(lock_path_for_database(settings.database_url))
 
