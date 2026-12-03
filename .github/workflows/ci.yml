@@ -83,6 +83,8 @@ jobs:
       - run: npm run lint
       - run: npm run format:check
       - run: npm run typecheck
+      # T-018: модульные и компонентные тесты UI (Vitest, jsdom).
+      - run: npm test
       - run: npm run build
       - run: npm audit --audit-level=high
 
@@ -110,6 +112,17 @@ jobs:
           [[ "${page}" == *'<div id="root"></div>'* ]]
       - name: API smoke via nginx proxy (T-013)
         run: BACKEND_URL=http://127.0.0.1:8000 bash .github/scripts/api-smoke.sh http://127.0.0.1:8080/api
+      # T-018: браузерный E2E UI против реального backend без исполнителя (до проверки журналов,
+      # чтобы гигиена журналов охватывала и трафик UI). Версия Playwright закреплена в package-lock.json.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26"
+      - name: UI E2E smoke (Playwright, Chromium)
+        working-directory: frontend
+        run: |
+          npm ci --no-audit --no-fund
+          npx playwright install --with-deps chromium
+          npx playwright test --grep @smoke
       - name: Log hygiene — backend and nginx logs contain no request data (T-013, B2)
         run: bash .github/scripts/log-hygiene-check.sh
       # Отдельный тестовый проект Compose (nulltrace-test) с собственным volume и портами; удаляется по завершении.
@@ -149,8 +162,8 @@ jobs:
   lab-compose:
     name: lab-compose (isolation, transport, scenarios, ZAP passive analysis — T-014, T-015)
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
-    needs: [backend, lab]
+    timeout-minutes: 35
+    needs: [backend, frontend, lab]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -165,6 +178,16 @@ jobs:
       - run: docker compose -f compose.yaml -f compose.lab.yaml up --build --detach --wait --wait-timeout 240
       - name: Lab isolation, hardening, transport, scenarios, stop, connection loss, secrets
         run: bash lab/scripts/lab-check.sh
+      # T-018: полный демонстрационный сценарий через UI (цель → BLACK_BOX → GRAY_BOX → сравнение).
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26"
+      - name: UI E2E in the training lab (Playwright, Chromium)
+        working-directory: frontend
+        run: |
+          npm ci --no-audit --no-fund
+          npx playwright install --with-deps chromium
+          npx playwright test --grep @lab
       # C4: при провале журналы выводятся только с маскированием учебных учётных данных.
       - name: Logs on failure (redacted)
         if: failure()

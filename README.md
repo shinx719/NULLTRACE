@@ -43,6 +43,26 @@ npm run dev
 
 Откройте http://127.0.0.1:5173. Запросы `/api/*` dev-сервер проксирует на backend.
 
+Проверки frontend: `npm run lint`, `npm run typecheck`, `npm test` (Vitest), `npm run build`.
+
+## Пользовательский интерфейс (T-018)
+
+После запуска через Docker Compose откройте http://127.0.0.1:8080. Демонстрационный сценарий выполняется в UI:
+«Цели» → новая цель учебного профиля → «Аудиты» → BLACK_BOX → «Запустить» → результаты → GRAY_BOX → «Сравнить»
+(baseline — BLACK_BOX). Для запуска аудитов нужна лабораторная конфигурация (`compose.lab.yaml`, раздел ниже);
+в основной конфигурации запуск отклоняется с кодом `EXECUTOR_UNAVAILABLE`.
+
+Браузерные E2E (Playwright) — против развёрнутого стека, из каталога `frontend/`:
+
+```bash
+npx playwright install chromium      # или PW_CHANNEL=msedge / chrome — установленный браузер
+npx playwright test --grep @smoke    # основная конфигурация (без исполнителя)
+npx playwright test --grep @lab      # лаборатория: полный сценарий BLACK_BOX → GRAY_BOX → сравнение
+```
+
+`E2E_BASE_URL` (по умолчанию `http://127.0.0.1:8080`, только локальный адрес), `E2E_SCREENSHOT_DIR` — сохранить
+скриншоты. Скриншоты реального сценария: [`docs/ui/t018/`](docs/ui/t018/).
+
 ## Запуск через Docker Compose
 
 Из корня репозитория (на Windows — в WSL от root, см. D-009):
