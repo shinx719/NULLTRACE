@@ -352,7 +352,7 @@ GET  /v1/comparisons/{id}[/endpoints|/findings] ─▶ ComparisonService.get:
 - Состояние вида (вкладки, фильтры, смещение) — в URL; пагинация и фильтры — через API.
 - Скриншоты реального сценария BLACK_BOX → GRAY_BOX: `docs/ui/t018/`.
 
-## 13. Отчёты (T-019, D-023, REVIEW)
+## 13. Отчёты (T-019, D-023, ACCEPTED)
 
 - `nulltrace.reports`: модель отчёта → HTML (встроенный CSS, inline SVG), PDF (`fpdf2` + DejaVu), JSON
   (`nulltrace-report/1`, схема `docs/schemas/nulltrace-report-1.schema.json`). Все три формата строятся из одного
