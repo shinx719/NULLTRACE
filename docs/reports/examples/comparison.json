@@ -1,7 +1,7 @@
 {
   "schema_version": "nulltrace-report/1",
   "report_type": "comparison",
-  "generated_at": "2026-12-03T10:04:24Z",
+  "generated_at": "2026-12-03T10:57:12Z",
   "versions": {
     "platform": "0.1.0",
     "engine": "zap/2.17.1 pscan/0.6.0 pscanrules/79.0.0",
@@ -10,33 +10,33 @@
     "comparison_algorithm": "nulltrace-diff/1"
   },
   "comparison": {
-    "id": "e67bb46d-4571-491e-a8b7-bb661b2c0beb",
+    "id": "5893ef17-fecf-4a5c-bcb2-751ad6c358a7",
     "algorithm_version": "nulltrace-diff/1",
-    "created_at": "2026-12-03T10:04:21.936668Z"
+    "created_at": "2026-12-03T10:57:09.517898Z"
   },
   "target": {
-    "id": "f5dd3e16-a976-4c1b-b0eb-6f7228c59d3d",
+    "id": "da11c38b-fe4b-45d7-bdd0-7f0b47a26a3e",
     "name": "Учебный стенд NULLTRACE",
     "lab_profile_id": "training-lab-v1"
   },
   "baseline": {
-    "id": "5ddd78c7-78cf-487f-bff4-1efeb1a1b4d8",
+    "id": "db1f5c1e-f65b-4b3f-8706-d843ccd42b68",
     "mode": "BLACK_BOX",
     "status": "COMPLETED",
-    "created_at": "2026-12-03T10:04:21.839078Z",
-    "started_at": "2026-12-03T10:04:21.853612Z",
-    "finished_at": "2026-12-03T10:04:21.861431Z",
+    "created_at": "2026-12-03T10:57:09.390869Z",
+    "started_at": "2026-12-03T10:57:09.411980Z",
+    "finished_at": "2026-12-03T10:57:09.423705Z",
     "engine_version": "zap/2.17.1 pscan/0.6.0 pscanrules/79.0.0",
     "scenario_version": "training-lab-v1/scenario-1",
     "normalization_version": "nulltrace-norm/1"
   },
   "candidate": {
-    "id": "02a02cdd-7433-4687-b4bb-fd5748e6e846",
+    "id": "3546e5ca-ddd5-4eb0-ba8c-48a6d388bf03",
     "mode": "GRAY_BOX",
     "status": "COMPLETED",
-    "created_at": "2026-12-03T10:04:21.881517Z",
-    "started_at": "2026-12-03T10:04:21.897583Z",
-    "finished_at": "2026-12-03T10:04:21.897583Z",
+    "created_at": "2026-12-03T10:57:09.464075Z",
+    "started_at": "2026-12-03T10:57:09.477109Z",
+    "finished_at": "2026-12-03T10:57:09.485750Z",
     "engine_version": "zap/2.17.1 pscan/0.6.0 pscanrules/79.0.0",
     "scenario_version": "training-lab-v1/scenario-1",
     "normalization_version": "nulltrace-norm/1"

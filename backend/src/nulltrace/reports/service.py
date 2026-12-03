@@ -11,12 +11,15 @@
 - `MAX_ROWS` — строки отчёта (находки + endpoints) для HTML и JSON: покрывает максимальное
   сравнение двух аудитов в пределах лимитов, поэтому любой допустимый аудит или сравнение
   выгружается целиком;
-- `MAX_PDF_UNITS` — для PDF: время генерации растёт линейно, а блок находки в ≈ 10 раз
-  (в сравнении ≈ 18 раз) дороже строки таблицы endpoints (замер D-023, линейно: ≈ 35 мс на
-  находку, ≈ 3,4 мс на строку endpoint). Единицы: находка аудита — 10, находка сравнения — 18,
-  endpoint — 1. Предел удерживает генерацию в пределах ≈ `PDF_TIME_BUDGET_S`; больший отчёт —
-  в HTML или JSON;
-- `MAX_DOCUMENT_BYTES` — проверка размера готового документа (защита в глубину);
+- `MAX_PDF_UNITS` — для PDF: время генерации растёт линейно по числу выводимых элементов и объёму
+  текста (замер D-023 после ревью I1). Единица — строка таблицы с коротким текстом (≈ 2 мс):
+  блок находки аудита — 20, сравнения — 28, каждая строка таблицы вариантов — 1, строка
+  endpoint — 1, плюс 1 за каждые `PDF_TEXT_CHARS_PER_UNIT` знаков длинных значений (путь, списки
+  HTTP-статусов). Предел соответствует расчётному времени ≈ `PDF_TIME_BUDGET_S` — это ориентир для
+  выбора предела, а не жёсткий тайм-аут генерации; больший отчёт — в HTML или JSON;
+- `MAX_DOCUMENT_BYTES` — проверка размера готового документа: не выдаёт чрезмерно большой
+  документ, но не ограничивает пиковую память генерации (её ограничивают предварительные лимиты
+  и `MAX_CONCURRENT`);
 - `MAX_CONCURRENT` — одновременные генерации; при превышении — 429 `REPORT_BUSY`.
 При превышении лимита отчёт не выдаётся (ни повреждённым, ни усечённым): `REPORT_TOO_LARGE`.
 Ошибка экспорта не меняет статус аудита: сервис только читает.
@@ -79,9 +82,11 @@ from nulltrace.reports.report_schemas import (
 )
 
 MAX_ROWS = 30_000  # 2 × (5 000 находок + 10 000 endpoints)
-MAX_PDF_UNITS = 4_000
-PDF_FINDING_UNITS = {"audit": 10, "comparison": 18}
-PDF_TIME_BUDGET_S = 15
+MAX_PDF_UNITS = 7_000
+PDF_FINDING_UNITS = {"audit": 20, "comparison": 28}
+PDF_VARIANT_UNITS = 1
+PDF_TEXT_CHARS_PER_UNIT = 48
+PDF_TIME_BUDGET_S = 15  # расчётный ориентир для MAX_PDF_UNITS (не тайм-аут)
 MAX_DOCUMENT_BYTES = 64 * 1024 * 1024
 MAX_CONCURRENT = 2
 
@@ -110,8 +115,37 @@ def filename_for(kind: str, object_id: uuid.UUID, fmt: ReportFormat) -> str:
     return f"nulltrace-{kind}-report-{object_id}.{fmt.value}"
 
 
+def _text_units(*values: str) -> int:
+    return sum(len(v) for v in values) // PDF_TEXT_CHARS_PER_UNIT
+
+
+def _statuses_text(values: Iterable[int] | None) -> str:
+    return ", ".join(map(str, values or ()))
+
+
 def pdf_units(kind: str, report: AuditReport | ComparisonReport) -> int:
-    return PDF_FINDING_UNITS[kind] * len(report.findings) + len(report.endpoints)
+    """Расчётная стоимость PDF (ревью PR #12, I1): находки, все выводимые строки вариантов,
+    endpoints и объём длинного текста. Значения — в D-023 п. 8."""
+    units = PDF_FINDING_UNITS[kind] * len(report.findings)
+    if isinstance(report, AuditReport):
+        for f in report.findings:
+            units += PDF_VARIANT_UNITS * len(f.variants)
+            units += _text_units(f.path, _statuses_text(f.observed_statuses))
+        for e in report.endpoints:
+            units += 1 + _text_units(e.path, _statuses_text(e.statuses))
+        return units
+    for d in report.findings:
+        sides = [s for s in (d.baseline, d.candidate) if s is not None]
+        rows = sum(len(s.variants) for s in sides)
+        rows += len(d.appeared_variants) + len(d.disappeared_variants)
+        units += PDF_VARIANT_UNITS * rows
+        units += _text_units(d.path, *(_statuses_text(s.observed_statuses) for s in sides))
+    for x in report.endpoints:
+        row = 1 + _text_units(
+            x.path, _statuses_text(x.baseline_statuses), _statuses_text(x.candidate_statuses)
+        )
+        units += 2 * row if x.statuses_changed else row  # строка и в 3.4, и в 4.5
+    return units
 
 
 def _now() -> datetime:

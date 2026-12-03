@@ -194,8 +194,10 @@ def test_all_observation_variants_preserved(lab: Lab, pair: tuple[str, str]) -> 
     assert account.attributes_consistent is False
     html = get(lab, f"/v1/audits/{gray}/report").text
     assert "200 · LOW · HIGH · CWE-693" in html and "401 · MEDIUM · HIGH · CWE-693" in html
-    text, _ = pdf_text(get(lab, f"/v1/audits/{gray}/report?format=pdf").content)
-    assert "200 · LOW · HIGH · CWE-693" in text and "401 · MEDIUM · HIGH · CWE-693" in text
+    _, flat = pdf_flat(get(lab, f"/v1/audits/{gray}/report?format=pdf").content)
+    # В PDF варианты — отдельная таблица (ревью PR #12, I1): строка на вариант.
+    assert "Варианты наблюдений: 2" in flat
+    assert all(occurrences_of(flat, variant_text(v)) == 1 for v in account.variants)
 
 
 def test_audit_pdf_report(lab: Lab, pair: tuple[str, str], no_network: list[object]) -> None:
@@ -447,9 +449,14 @@ def test_size_limits_reject_instead_of_truncating(
 ) -> None:
     _, gray = pair
     report = report_json(lab, "audits", gray)
+    assert isinstance(report, AuditReport)
     rows = len(report.findings) + len(report.endpoints)
     units = report_service.pdf_units("audit", report)
-    assert units == 10 * len(report.findings) + len(report.endpoints)
+    assert units == (
+        report_service.PDF_FINDING_UNITS["audit"] * len(report.findings)
+        + sum(len(f.variants) for f in report.findings)
+        + len(report.endpoints)
+    )  # короткие пути и списки статусов учебного профиля не добавляют текстовых единиц
     monkeypatch.setattr(report_service, "MAX_PDF_UNITS", units - 1)
     assert_error(lab.client.get(f"/v1/audits/{gray}/report?format=pdf"), 422, "REPORT_TOO_LARGE")
     assert get(lab, f"/v1/audits/{gray}/report?format=html").status_code == 200
@@ -518,3 +525,204 @@ def test_endpoint_status_classes_in_audit_report(lab: Lab, pair: tuple[str, str]
         == len({(e["m"], e["p"]) for e in BLACK_ENDPOINTS})
     )
     assert sum(c.count for c in s.by_severity) == s.findings == len(BLACK_FINDINGS)
+
+
+# --- ревью PR #12, I1: многостраничные варианты и взвешенный лимит PDF ----------------------------
+
+ACCOUNT = ("GET", "/account")
+CWES: list[int | None] = [None, *range(1, 500)]  # 500 значений, включая NULL
+
+
+def account_findings(variants: list[tuple[int, str, int | None]]) -> list[dict[str, Any]]:
+    """Одна логическая находка 10038-1 на GET /account; каждый элемент — наблюдение с уникальным
+    вариантом (код ответа профиля, severity, CWE). Коды ответа — только наблюдаемые профилем:
+    лаборатория принимает лишь endpoints сценария, поэтому варианты различаются атрибутами."""
+    return [item("10038-1", rk, "HIGH", cwe, *ACCOUNT, s) for s, rk, cwe in variants]
+
+
+def pdf_flat(content: bytes) -> tuple[int, str]:
+    reader = PdfReader(io.BytesIO(content))
+    text = " ".join(page.extract_text() for page in reader.pages)
+    return len(reader.pages), re.sub(r"\s+", " ", text)
+
+
+def variant_text(v: Any) -> str:
+    from nulltrace.reports.pdf import _variant_row
+
+    return " ".join(_variant_row(v))
+
+
+def occurrences_of(text: str, needle: str) -> int:
+    return len(re.findall(rf"(?<![\d-]){re.escape(needle)}(?!\d)", text))
+
+
+def test_pdf_finding_with_many_variants_spans_pages_and_keeps_all(
+    lab: Lab, no_network: list[object]
+) -> None:
+    variants = [(s, "MEDIUM", cwe) for s in (200, 401) for cwe in CWES]
+    audit_id = lab.run("GRAY_BOX", account_findings(variants))
+    before = get(lab, f"/v1/audits/{audit_id}").json()
+    report = report_json(lab, "audits", audit_id)
+    assert isinstance(report, AuditReport)
+    finding = next(f for f in report.findings if f.rule_id == "10038-1")
+    assert len(finding.variants) == len(variants) == 1000  # уникальные варианты одной находки
+    assert any(v.cwe_id is None for v in finding.variants)
+    api = get(lab, f"/v1/audits/{audit_id}/findings?limit=200").json()["items"]
+    entry = next(f for f in api if f["rule_id"] == "10038-1")
+    assert entry["occurrences"] == len(finding.variants)  # число вариантов по API T-016
+    assert entry["fingerprint"] == finding.fingerprint
+
+    pages, text = pdf_flat(get(lab, f"/v1/audits/{audit_id}/report?format=pdf").content)
+    assert pages > 20  # таблица вариантов одной находки занимает много страниц
+    assert "Варианты наблюдений: 1000" in text
+    for v in finding.variants:  # каждый вариант выведен, включая CWE «не указан»
+        assert occurrences_of(text, variant_text(v)) == 1, variant_text(v)
+    html = get(lab, f"/v1/audits/{audit_id}/report?format=html").text
+    for v in finding.variants:
+        assert e_variant(v) in html
+    assert get(lab, f"/v1/audits/{audit_id}").json() == before  # исходный аудит не изменён
+
+
+def e_variant(v: Any) -> str:
+    from nulltrace.reports import texts
+
+    return texts.fmt_variant(v.status_code, v.severity, v.confidence, v.cwe_id)
+
+
+def test_pdf_comparison_with_many_appeared_and_disappeared_variants(
+    lab: Lab, no_network: list[object]
+) -> None:
+    black = lab.run("BLACK_BOX", account_findings([(401, "MEDIUM", cwe) for cwe in CWES]))
+    common = [(401, "MEDIUM", cwe) for cwe in CWES[:100]]
+    gray = lab.run(
+        "GRAY_BOX",
+        account_findings([*common, *((s, "LOW", cwe) for s in (200, 401) for cwe in CWES)]),
+    )
+    before = [get(lab, f"/v1/audits/{a}").json() for a in (black, gray)]
+    cid = lab.compare(black, gray)["id"]
+    report = report_json(lab, "comparisons", cid)
+    assert isinstance(report, ComparisonReport)
+    f = next(x for x in report.findings if x.rule_id == "10038-1")
+    assert f.baseline is not None and f.candidate is not None
+    assert len(f.disappeared_variants) == 400 and len(f.appeared_variants) == 1000
+    assert {v.severity for v in f.appeared_variants} == {Severity.LOW}
+    assert {v.severity for v in f.disappeared_variants} == {Severity.MEDIUM}
+    assert any(v.cwe_id is None for v in f.appeared_variants)
+    api = get(lab, f"/v1/comparisons/{cid}/findings?limit=200").json()["items"]
+    entry = next(x for x in api if x["rule_id"] == "10038-1")
+    assert [v.model_dump(mode="json") for v in f.appeared_variants] == entry["appeared_variants"]
+    assert [v.model_dump(mode="json") for v in f.disappeared_variants] == entry[
+        "disappeared_variants"
+    ]
+
+    pages, text = pdf_flat(get(lab, f"/v1/comparisons/{cid}/report?format=pdf").content)
+    assert pages > 40
+    for caption, n in (
+        ("Baseline: варианты наблюдений", len(f.baseline.variants)),
+        ("Candidate: варианты наблюдений", len(f.candidate.variants)),
+        ("Варианты только в candidate", len(f.appeared_variants)),
+        ("Варианты только в baseline", len(f.disappeared_variants)),
+    ):
+        assert f"{caption}: {n}" in text
+    expected: dict[str, int] = {}
+    for group in (f.baseline.variants, f.candidate.variants, f.appeared_variants,
+                  f.disappeared_variants):  # fmt: skip
+        for v in group:
+            expected[variant_text(v)] = expected.get(variant_text(v), 0) + 1
+    for row, count in expected.items():  # каждая строка каждой из четырёх таблиц выведена
+        assert occurrences_of(text, row) == count, row
+
+    again = report_json(lab, "comparisons", cid)  # JSON повторного запроса — те же данные
+    assert again.model_dump(exclude={"generated_at"}) == report.model_dump(exclude={"generated_at"})
+    html = get(lab, f"/v1/comparisons/{cid}/report?format=html").text
+    assert all(e_variant(v) in html for v in [*f.appeared_variants, *f.disappeared_variants])
+    assert [get(lab, f"/v1/audits/{a}").json() for a in (black, gray)] == before
+
+
+def test_pdf_budget_counts_variants_and_rejects_without_truncation(
+    lab: Lab, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    audit_id = lab.run("GRAY_BOX", account_findings([(401, "LOW", cwe) for cwe in CWES]))
+    report = report_json(lab, "audits", audit_id)
+    assert isinstance(report, AuditReport)
+    variants = sum(len(f.variants) for f in report.findings)
+    assert variants >= len(CWES)
+    units = report_service.pdf_units("audit", report)
+    base = report_service.PDF_FINDING_UNITS["audit"] * len(report.findings) + len(report.endpoints)
+    assert units == base + variants  # каждая выводимая строка варианта учитывается
+    monkeypatch.setattr(report_service, "MAX_PDF_UNITS", units - 1)
+    r = lab.client.get(f"/v1/audits/{audit_id}/report?format=pdf")
+    assert_error(r, 422, "REPORT_TOO_LARGE")
+    assert not r.content.startswith(b"%PDF")
+    for fmt in ("html", "json"):  # данные доступны в других форматах целиком
+        assert get(lab, f"/v1/audits/{audit_id}/report?format={fmt}").status_code == 200
+    monkeypatch.setattr(report_service, "MAX_PDF_UNITS", units)
+    assert get(lab, f"/v1/audits/{audit_id}/report?format=pdf").content.startswith(b"%PDF")
+    assert get(lab, f"/v1/audits/{audit_id}").json()["status"] == "COMPLETED"
+
+
+def test_pdf_variant_units_cover_comparison_tables() -> None:
+    """Сравнение: учитываются варианты обеих сторон и обе разности, а не только число находок."""
+    sample = Path(__file__).resolve().parents[2] / "docs" / "reports" / "examples"
+    data = json.loads((sample / "comparison.json").read_text(encoding="utf-8"))
+    before = report_service.pdf_units("comparison", parse_json(json.dumps(data).encode()))
+    common = next(f for f in data["findings"] if f["group"] == "COMMON")
+    extra = [
+        {"status_code": 401, "severity": "LOW", "confidence": "HIGH", "cwe_id": cwe}
+        for cwe in [None, *range(1, 100)]
+    ]
+    for key in ("appeared_variants", "disappeared_variants"):
+        common[key] = [*common[key], *extra]
+    for side in ("baseline", "candidate"):
+        common[side]["variants"] = [*common[side]["variants"], *extra]
+    after = report_service.pdf_units("comparison", parse_json(json.dumps(data).encode()))
+    assert after - before == 4 * len(extra) * report_service.PDF_VARIANT_UNITS
+
+
+def test_pdf_splits_tall_cells_and_counts_long_text() -> None:
+    """Контракт хранения допускает endpoint с сотнями кодов ответа и путь до 2 048 знаков: такая
+    ячейка не помещается на страницу A4 и делится на строки-продолжения без потери текста."""
+    from nulltrace.reports.pdf import render_pdf
+
+    sample = Path(__file__).resolve().parents[2] / "docs" / "reports" / "examples"
+    data = json.loads((sample / "audit-gray.json").read_text(encoding="utf-8"))
+    long_path = ("/" + "/".join(f"seg{i:05d}" for i in range(300)))[:2048]
+    data["endpoints"][0]["statuses"] = list(range(100, 600))
+    data["endpoints"][1]["path"] = long_path
+    data["findings"][0]["observed_statuses"] = list(range(100, 600))
+    report = parse_json(json.dumps(data).encode())
+    assert isinstance(report, AuditReport)
+    _, text = pdf_flat(render_pdf(report))
+    # Части длинной ячейки идут в строках-продолжениях: сегменты пути — все и по порядку.
+    # pypdf извлекает остальные ячейки той же строки таблицы между частями пути — убираем их.
+    from nulltrace.reports import texts
+
+    row = data["endpoints"][1]
+    others = texts.fmt_statuses(row["statuses"]) + "".join(
+        texts.fmt_bool(row[k]) for k in ("success", "redirect", "access_denied")
+    )
+    compact = text.replace(" ", "")
+    assert compact.count(others.replace(" ", "")) >= 1
+    segments = re.findall(r"seg\d{5}", compact.replace(others.replace(" ", ""), ""))
+    assert segments == re.findall(r"seg\d{5}", long_path)
+    for code in range(100, 600):  # список кодов endpoint и наблюдаемые статусы находки
+        assert len(re.findall(rf"(?<![\w.:-]){code}(?![\w:])", text)) >= 2, code
+    plain = report_service.pdf_units("audit", parse_json((sample / "audit-gray.json").read_bytes()))
+    assert report_service.pdf_units("audit", report) > plain + 40  # длинный текст учтён
+
+
+def test_pdf_cell_split_preserves_every_line() -> None:
+    from nulltrace.reports import pdf as pdf_module
+
+    doc = pdf_module._Pdf("t")
+    doc.add_page()
+    value = ", ".join(str(c) for c in range(100, 600))
+    cols, fonts = [20.0, 30.0], [(pdf_module.SANS, 8.0), (pdf_module.SANS, 8.0)]
+    lines = doc._lines(value, cols[1], fonts[1])
+    assert len(lines) > 2 * pdf_module.MAX_CELL_LINES
+    parts = doc._fit(["метка", value], cols, fonts)
+    assert len(parts) == -(-len(lines) // pdf_module.MAX_CELL_LINES)
+    assert all(len(p[1].split("\n")) <= pdf_module.MAX_CELL_LINES for p in parts)
+    assert "\n".join(p[1] for p in parts).split("\n") == lines
+    assert "".join(lines).replace(" ", "") == value.replace(" ", "")
+    assert doc._fit(["a", "b"], cols, fonts) == [["a", "b"]]

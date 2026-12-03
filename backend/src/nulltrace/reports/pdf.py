@@ -10,16 +10,21 @@
 
 Формат A4, колонтитулы и номера страниц («Стр. N»). Общее число страниц не выводится: подстановка
 псевдонима числа страниц действует на весь текст документа, включая пользовательские строки.
+
+Многостраничность (ревью PR #12, I1): строка таблицы fpdf2 не переносится между страницами, а
+слишком высокая строка вызывает ошибку. Поэтому варианты наблюдений выводятся отдельной таблицей
+(строка на вариант, части по `CHUNK_ROWS`, заголовок повторяется на новой странице), а значение
+ячейки длиннее `MAX_CELL_LINES` строк делится на строки-продолжения. Данные не сокращаются.
 """
 
 from __future__ import annotations
 
 from collections.abc import Sequence
 from importlib import resources
-from typing import Any
+from typing import Any, cast
 
 from fpdf import FPDF
-from fpdf.enums import WrapMode, XPos, YPos
+from fpdf.enums import MethodReturnValue, WrapMode, XPos, YPos
 from fpdf.fonts import FontFace
 from fpdf.util import Padding
 
@@ -55,8 +60,18 @@ SEVERITY_RGB: dict[Severity, tuple[int, int, int]] = {
     Severity.UNKNOWN: (100, 116, 139),
 }
 SANS, MONO = "DejaVu", "DejaVuMono"
-MONO_FACE = FontFace(family=MONO, size_pt=7.5)
+MONO_SIZE = 7.5
+MONO_FACE = FontFace(family=MONO, size_pt=MONO_SIZE)
 CHUNK_ROWS = 100
+LINE_H = 4.2
+CELL_PADDING = 1.2
+# Наибольшее число строк текста в одной ячейке: 40 × 4,2 мм ≈ 170 мм — заведомо меньше рабочей
+# высоты страницы A4 (≈ 255 мм), поэтому строка таблицы всегда помещается на страницу.
+MAX_CELL_LINES = 40
+# Значения не длиннее этого и без переводов строк заведомо укладываются в MAX_CELL_LINES строк
+# самой узкой колонки отчёта (≥ 10 мм, ≥ 5 знаков в строке) — их высота не измеряется.
+SHORT_CELL_CHARS = 120
+VARIANT_HEAD = ["HTTP-статус", "Severity", "Confidence", "CWE"]
 
 
 class _Pdf(FPDF):
@@ -179,7 +194,10 @@ class _Pdf(FPDF):
         data = list(rows) or [["нет данных", *[""] * (len(cols) - 1)]]
         # Большая таблица fpdf2 обрабатывается сверхлинейно: строки выводятся частями по
         # CHUNK_ROWS (каждая часть — своя таблица с заголовком, визуально таблица непрерывна).
+        fonts = [(MONO, MONO_SIZE) if i in mono else (SANS, size) for i in range(len(cols))]
+        data = [part for values in data for part in self._fit(values, cols, fonts)]
         for start in range(0, len(data), CHUNK_ROWS):
+            self.set_font(SANS, "", size)
             with self.table_ctx(cols, head is not None) as table:
                 if head is not None:
                     row = table.row()
@@ -192,6 +210,9 @@ class _Pdf(FPDF):
         self.ln(2)
 
     def table_ctx(self, cols: Sequence[float], headings: bool) -> Any:
+        # Ячейки таблицы fpdf2 заливаются текущим цветом заливки; без сброса они наследуют цвет
+        # последнего столбца графика или предупреждения (найдено визуальной проверкой, ревью I1).
+        self.set_fill_color(255, 255, 255)
         return super().table(
             col_widths=cols,
             width=self.width,
@@ -199,8 +220,8 @@ class _Pdf(FPDF):
             v_align="TOP",
             first_row_as_headings=headings,
             headings_style=FontFace(emphasis="BOLD", fill_color=SOFT),
-            line_height=4.2,
-            padding=1.2,
+            line_height=LINE_H,
+            padding=CELL_PADDING,
             wrapmode=WrapMode.WORD,
             markdown=False,
         )
@@ -210,12 +231,56 @@ class _Pdf(FPDF):
         self.set_font(SANS, "", 8)
         self.set_draw_color(*LINE)
         cols = [self.width * 0.32, self.width * 0.68]
+        parts: list[tuple[list[str], bool]] = []
+        for i, (k, v) in enumerate(rows):
+            fonts = [(SANS, 8.0), (MONO, MONO_SIZE) if i in mono else (SANS, 8.0)]
+            for j, values in enumerate(self._fit([k, v], cols, fonts)):
+                if j:  # строка-продолжение длинного значения
+                    values[0] = f"{k} (продолжение)"
+                parts.append((values, i in mono))
+        self.set_font(SANS, "", 8)
         with self.table_ctx(cols, False) as table:
-            for i, (k, v) in enumerate(rows):
+            for (k, v), is_mono in parts:
                 row = table.row()
                 row.cell(k, style=FontFace(emphasis="BOLD", fill_color=SOFT))
-                row.cell(v, style=MONO_FACE if i in mono else None)
+                row.cell(v, style=MONO_FACE if is_mono else None)
         self.ln(2)
+
+    def _lines(self, text: str, width: float, font: tuple[str, float]) -> list[str]:
+        """Строки, на которые fpdf2 разобьёт текст ячейки (тот же шрифт, ширина и перенос)."""
+        if len(text) <= SHORT_CELL_CHARS and "\n" not in text:
+            return [text]
+        self.set_font(font[0], "", font[1])
+        lines = cast(
+            list[str],
+            self.multi_cell(
+                width - 2 * CELL_PADDING,
+                LINE_H,
+                text,
+                dry_run=True,
+                output=MethodReturnValue.LINES,
+                wrapmode=WrapMode.WORD,
+                markdown=False,
+                padding=0,
+            ),
+        )
+        return lines or [""]
+
+    def _fit(
+        self, values: Sequence[str], cols: Sequence[float], fonts: Sequence[tuple[str, float]]
+    ) -> list[list[str]]:
+        """Строка таблицы → одна или несколько строк не выше `MAX_CELL_LINES` строк текста.
+
+        Длинное значение делится по границам строк переноса; i-я часть каждой ячейки попадает в
+        i-ю строку-продолжение. Весь текст сохраняется (ни одна строка не отбрасывается)."""
+        split = [self._lines(v, w, f) for v, w, f in zip(values, cols, fonts, strict=True)]
+        if all(len(lines) <= MAX_CELL_LINES for lines in split):
+            return [list(values)]
+        count = max(-(-len(lines) // MAX_CELL_LINES) for lines in split)
+        return [
+            ["\n".join(lines[k * MAX_CELL_LINES : (k + 1) * MAX_CELL_LINES]) for lines in split]
+            for k in range(count)
+        ]
 
     def tiles(self, items: Sequence[tuple[str, object]]) -> None:
         self.grid(None, [[k, str(v)] for k, v in items], [3, 1])
@@ -250,11 +315,24 @@ class _Pdf(FPDF):
         self.set_text_color(*INK)
         self.ln(2)
 
+    def label(self, text: str) -> None:
+        self.set_font(SANS, "B", 8.5)
+        self.multi_cell(0, 4.6, text, new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+        self.ln(0.5)
+
     def finding_block(
-        self, title: str, rows: Sequence[tuple[str, str]], mono: Sequence[int]
+        self,
+        title: str,
+        rows: Sequence[tuple[str, str]],
+        mono: Sequence[int],
+        variants: Sequence[tuple[str, Sequence[VariantItem]]] = (),
     ) -> None:
         self.h3(title)
         self.meta(rows, mono)
+        for caption, items in variants:
+            if items:
+                self.label(f"{caption}: {len(items)}")
+                self.grid(VARIANT_HEAD, [_variant_row(v) for v in items], [1, 1.2, 1.2, 1])
 
 
 def _versions(v: Versions) -> list[tuple[str, str]]:
@@ -281,11 +359,19 @@ def _audit_rows(a: AuditInfo) -> list[tuple[str, str]]:
 
 
 def _variants(items: Sequence[VariantItem]) -> str:
+    """Значение поля в карточке находки; сами варианты — отдельной таблицей (`finding_block`)."""
     if not items:
         return "не сохранены (аудит до T-016)"
-    return "\n".join(
-        texts.fmt_variant(v.status_code, v.severity, v.confidence, v.cwe_id) for v in items
-    )
+    return f"{len(items)} — см. таблицу ниже"
+
+
+def _variant_row(v: VariantItem) -> list[str]:
+    return [
+        str(v.status_code),
+        texts.SEVERITY[v.severity],
+        texts.CONFIDENCE[v.confidence],
+        texts.fmt_cwe(v.cwe_id),
+    ]
 
 
 def _cover(pdf: _Pdf, kind: str, rows: list[tuple[str, str]], mono: Sequence[int]) -> None:
@@ -345,6 +431,7 @@ def _finding(pdf: _Pdf, f: FindingItem, number: str) -> None:
             ("Рекомендация", f.remediation),
         ],
         (0, 4, 9),
+        [("Варианты наблюдений", f.variants)],
     )
 
 
@@ -489,7 +576,16 @@ def _diff_finding(pdf: _Pdf, f: FindingDiffItem, number: str) -> None:
             rows.append(("Варианты только в baseline", _variants(f.disappeared_variants)))
     rows += [("Fingerprint", f.fingerprint), ("Рекомендация", f.remediation)]
     mono = [i for i, (k, _) in enumerate(rows) if k in {"rule_id", "Метод и путь", "Fingerprint"}]
-    pdf.finding_block(f"{number}. {f.title}", rows, mono)
+    tables: list[tuple[str, Sequence[VariantItem]]] = [
+        ("Baseline: варианты наблюдений", f.baseline.variants if f.baseline else []),
+        ("Candidate: варианты наблюдений", f.candidate.variants if f.candidate else []),
+    ]
+    if f.group is DiffGroup.COMMON:
+        tables += [
+            ("Варианты только в candidate", f.appeared_variants),
+            ("Варианты только в baseline", f.disappeared_variants),
+        ]
+    pdf.finding_block(f"{number}. {f.title}", rows, mono, tables)
 
 
 def _findings_block(pdf: _Pdf, items: Sequence[FindingDiffItem], number: str, empty: str) -> None:
@@ -581,7 +677,7 @@ def render_comparison_pdf(r: ComparisonReport) -> bytes:
             _set_row("Логические находки", fm.findings),
             _set_row("Уникальные правила", fm.unique_rules),
         ],
-        [2.6, 0.7, 0.7, 0.9, 0.9, 0.9, 1.2, 1.3, 2.6],
+        [2.6, 0.7, 0.7, 0.9, 0.9, 0.9, 1.6, 1.3, 2.3],
         size=7,
     )
     pdf.notice(texts.METRICS_NOTICE)
