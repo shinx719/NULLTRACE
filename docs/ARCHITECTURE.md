@@ -73,7 +73,7 @@
 | Audit | `id` UUID, `target_id` FK, `mode`, `status`, `created_at`, `started_at`, `finished_at`, `engine_version`, `scenario_version`, `error_code`, `normalization_version` (T-016; `NULL` — до T-016) | CHECK `mode` и `status`; не более одного `RUNNING` (частичный уникальный индекс); `finished_at ≥ started_at` |
 | Endpoint | `id` UUID, `audit_id` FK, `method`, `path`, `status_code` | `path` начинается с `/`, без `?` и `#`; `status_code` 100–599 |
 | Finding | `id` UUID, `audit_id` FK, `endpoint_id` FK nullable, `engine`, `rule_id`, `fingerprint`, `title`, `severity`, `confidence`, `cwe_id`, `remediation`, `created_at` | UNIQUE (`audit_id`, `fingerprint`); CHECK `severity`; endpoint принадлежит тому же аудиту |
-| FindingOccurrence (T-016) | `id` UUID, `audit_id`, `finding_id`, `endpoint_id`, `severity`, `confidence`, `cwe_id` | UNIQUE (`finding_id`, `endpoint_id`); находка и endpoint — того же аудита (составные FK); миграция `0002` |
+| FindingOccurrence (T-016) | `id` UUID, `audit_id`, `finding_id`, `endpoint_id`, `severity`, `confidence`, `cwe_id`, `cwe_key` | один уникальный вариант наблюдения: UNIQUE (`finding_id`, `endpoint_id`, `severity`, `confidence`, `cwe_key`), CHECK `cwe_key = coalesce(cwe_id, 0)`; находка и endpoint — того же аудита (составные FK); миграция `0002` |
 | Comparison | `id` UUID, `baseline_audit_id` FK, `candidate_audit_id` FK, `algorithm_version`, `created_at` | baseline ≠ candidate |
 
 Все даты — UTC. Сырые URL, учётные данные и HTTP-сообщения в моделях отсутствуют. Реализация и решения,
@@ -312,7 +312,8 @@ worker (`--workers` не задаётся). Сервис `migrate` выполн�
 - Ошибка нормализации → `FAILED` с `ANALYSIS_FAILED` (недопустимые значения) или `LIMIT_EXCEEDED`; строки не
   записываются. Сбой записи → `FAILED`/`EXECUTOR_ERROR` без данных (как в T-015).
 - Endpoint: наблюдение — метод + путь + код, уникальный endpoint — метод + путь. Находка: одна строка `finding`
-  на fingerprint, наблюдения по кодам ответа — в `finding_occurrence`.
+  на fingerprint, все уникальные варианты наблюдения (код ответа, severity, confidence, CWE) — в `finding_occurrence`
+  (ревью PR #9, F1).
 - API: `GET /v1/audits/{id}/endpoints|findings|summary` (`docs/API.md`), только для `COMPLETED`.
 - Golden-тесты: `backend/tests/golden/t016/*.json` — синтетические наблюдения (без сырых отчётов ZAP) и ожидаемый
   нормализованный результат; каждый случай проверяется и на перестановках входа.

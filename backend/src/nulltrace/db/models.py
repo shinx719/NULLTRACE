@@ -297,14 +297,17 @@ class Finding(Base):
 class FindingOccurrence(Base):
     """Наблюдение логической находки на конкретном наблюдении endpoint (T-016, D-020).
 
-    Одна строка на пару (находка, наблюдение endpoint): сохраняет коды ответа и атрибуты каждого
-    наблюдения. Атрибуты находки — атрибуты основного наблюдения. Находка и endpoint принадлежат
-    тому же аудиту (составные FK). Свободного текста и сырых данных нет.
+    Одна строка на уникальный вариант (находка, наблюдение endpoint, severity, confidence, CWE):
+    сохраняет коды ответа и расхождения атрибутов (ревью PR #9, F1). Атрибуты находки — атрибуты
+    основного варианта. Уникальность — по `cwe_key = coalesce(cwe_id, 0)` (CHECK): NULL в SQLite не
+    равен NULL, а CWE > 0 по CHECK, поэтому 0 не совпадает с реальным CWE. Отдельная колонка вместо
+    индекса по выражению — чтобы схема сравнивалась с миграциями (Alembic не отражает такие
+    индексы). Находка и endpoint принадлежат тому же аудиту (составные FK). Свободного текста и
+    сырых данных нет.
     """
 
     __tablename__ = "finding_occurrence"
     __table_args__ = (
-        UniqueConstraint("finding_id", "endpoint_id"),
         ForeignKeyConstraint(
             ["finding_id", "audit_id"],
             ["finding.id", "finding.audit_id"],
@@ -318,8 +321,18 @@ class FindingOccurrence(Base):
             ondelete="RESTRICT",
         ),
         CheckConstraint("cwe_id IS NULL OR cwe_id > 0", name="cwe_id_positive"),
+        CheckConstraint("cwe_key = coalesce(cwe_id, 0)", name="cwe_key_matches"),
         Index("ix_finding_occurrence_audit_id", "audit_id"),
         Index("ix_finding_occurrence_endpoint_id", "endpoint_id"),
+        Index(
+            "uq_finding_occurrence_variant",
+            "finding_id",
+            "endpoint_id",
+            "severity",
+            "confidence",
+            "cwe_key",
+            unique=True,
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=_new_uuid)
@@ -329,6 +342,7 @@ class FindingOccurrence(Base):
     severity: Mapped[Severity] = mapped_column(_enum(Severity, "severity"))
     confidence: Mapped[Confidence] = mapped_column(_enum(Confidence, "confidence"))
     cwe_id: Mapped[int | None] = mapped_column(Integer)
+    cwe_key: Mapped[int] = mapped_column(Integer)  # coalesce(cwe_id, 0), ключ уникальности
 
 
 class Comparison(Base):

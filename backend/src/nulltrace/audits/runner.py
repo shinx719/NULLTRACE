@@ -407,6 +407,7 @@ class AuditRunner:
                     "severity": o.severity,
                     "confidence": o.confidence,
                     "cwe_id": o.cwe_id,
+                    "cwe_key": o.cwe_id or 0,
                 }
                 for o in f.occurrences
             )

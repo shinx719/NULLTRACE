@@ -75,8 +75,12 @@ def upgrade() -> None:
             nullable=False,
         ),
         sa.Column("cwe_id", sa.Integer(), nullable=True),
+        sa.Column("cwe_key", sa.Integer(), nullable=False),
         sa.CheckConstraint(
             "cwe_id IS NULL OR cwe_id > 0", name=op.f("ck_finding_occurrence_cwe_id_positive")
+        ),
+        sa.CheckConstraint(
+            "cwe_key = coalesce(cwe_id, 0)", name=op.f("ck_finding_occurrence_cwe_key_matches")
         ),
         sa.ForeignKeyConstraint(
             ["audit_id"],
@@ -97,15 +101,20 @@ def upgrade() -> None:
             ondelete="RESTRICT",
         ),
         sa.PrimaryKeyConstraint("id", name="pk_finding_occurrence"),
-        sa.UniqueConstraint(
-            "finding_id", "endpoint_id", name="uq_finding_occurrence_finding_id_endpoint_id"
-        ),
+    )
+    # Уникальный вариант наблюдения (ревью PR #9, F1): cwe_key = coalesce(cwe_id, 0), CWE > 0 по CHECK.
+    op.create_index(
+        "uq_finding_occurrence_variant",
+        "finding_occurrence",
+        ["finding_id", "endpoint_id", "severity", "confidence", "cwe_key"],
+        unique=True,
     )
     op.create_index("ix_finding_occurrence_audit_id", "finding_occurrence", ["audit_id"])
     op.create_index("ix_finding_occurrence_endpoint_id", "finding_occurrence", ["endpoint_id"])
 
 
 def downgrade() -> None:
+    op.drop_index("uq_finding_occurrence_variant", table_name="finding_occurrence")
     op.drop_index("ix_finding_occurrence_endpoint_id", table_name="finding_occurrence")
     op.drop_index("ix_finding_occurrence_audit_id", table_name="finding_occurrence")
     op.drop_table("finding_occurrence")

@@ -119,8 +119,9 @@ GET-запросы состояние не меняют. `*` в настройк
 - **`/findings`** — логические находки (одна на fingerprint). Фильтры: `severity` и `confidence`, повторяемые
   (`?severity=HIGH&severity=MEDIUM`), значения — перечисления (иначе 422). Сортировка стабильна: severity ↓ →
   confidence ↓ → `rule_id` → путь → метод → fingerprint. `endpoint` — основное наблюдение (D-020),
-  `observed_statuses` — коды всех наблюдений находки, `occurrences` — их число, `attributes_consistent = false` —
-  наблюдения сообщили разные severity/confidence/CWE. `confidence` — уверенность движка в признаке, а не
+  `observed_statuses` — коды всех наблюдений находки, `occurrences` — число уникальных вариантов наблюдения
+  (наблюдение endpoint + severity + confidence + CWE), `attributes_consistent = false` — варианты сообщили разные
+  severity/confidence/CWE, в том числе на одном и том же коде ответа. `confidence` — уверенность движка в признаке, а не
   подтверждение эксплуатируемости.
 - **`/summary`** — `http_observations`, `unique_endpoints`, распределения по классам кода (наблюдений и
   уникальных endpoints; endpoint с кодами 200 и 401 учитывается в обоих классах), `findings`, распределения по

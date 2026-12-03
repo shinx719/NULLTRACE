@@ -3,16 +3,20 @@
 Правило:
 
 1. Наблюдения группируются по fingerprint v1 (правило + метод + путь).
-2. Внутри группы — не более одного наблюдения на наблюдение endpoint (метод, путь, код). Если
-   движок сообщил одно правило для одного наблюдения endpoint с разными атрибутами, остаётся
-   наблюдение с наивысшим приоритетом (п. 3).
+2. Внутри группы сохраняются все **уникальные варианты** наблюдения: (наблюдение endpoint,
+   severity, confidence, CWE). Точные дубликаты схлопываются; варианты одного наблюдения endpoint
+   с разными атрибутами сохраняются (ревью PR #9, F1) — иначе расхождение атрибутов терялось бы, и
+   `attributes_consistent` ошибочно становился бы true. Дополнительных логических находок
+   варианты не создают.
 3. Приоритет наблюдения (детерминированный, не зависит от порядка входа):
    severity по убыванию (HIGH > MEDIUM > LOW > INFO > UNKNOWN) → confidence по убыванию
    (CONFIRMED > HIGH > MEDIUM > LOW > UNKNOWN) → наличие CWE → меньший CWE → меньший код ответа.
    Наивысшая серьёзность выбрана, чтобы не занижать риск; confidence и CWE берутся из **того же**
    наблюдения — комбинации атрибутов разных наблюдений не синтезируются.
 4. Основное наблюдение — первое по приоритету; его атрибуты и endpoint становятся атрибутами
-   логической находки. Остальные наблюдения сохраняются (коды ответа, расхождения атрибутов).
+   логической находки. Остальные варианты сохраняются (коды ответа, расхождения атрибутов).
+   Внутри группы правило, метод и путь одинаковы, поэтому ключ приоритета различает любые два
+   варианта: порядок полный и не зависит от порядка входа.
 """
 
 from __future__ import annotations
@@ -21,7 +25,7 @@ from collections.abc import Callable, Iterable
 
 from nulltrace.analysis.fingerprint import fingerprint
 from nulltrace.analysis.schemas import NormalizedFinding
-from nulltrace.audits.executor import ObservedEndpoint, ObservedFinding
+from nulltrace.audits.executor import ObservedFinding
 from nulltrace.db.models import Confidence, Severity
 
 SEVERITY_RANK: dict[Severity, int] = {
@@ -63,15 +67,12 @@ def deduplicate(
     remediation: Callable[[ObservedFinding], str],
 ) -> tuple[NormalizedFinding, ...]:
     """Логические находки, упорядоченные по fingerprint (порядок входа не влияет)."""
-    groups: dict[str, dict[ObservedEndpoint, ObservedFinding]] = {}
+    groups: dict[str, set[ObservedFinding]] = {}
     for f in findings:
-        per_endpoint = groups.setdefault(finding_fingerprint(f), {})
-        current = per_endpoint.get(f.endpoint)
-        if current is None or priority(f) < priority(current):
-            per_endpoint[f.endpoint] = f
+        groups.setdefault(finding_fingerprint(f), set()).add(f)  # точные дубликаты схлопываются
     out: list[NormalizedFinding] = []
     for fp in sorted(groups):
-        occurrences = tuple(sorted(groups[fp].values(), key=priority))
+        occurrences = tuple(sorted(groups[fp], key=priority))
         primary = occurrences[0]
         out.append(
             NormalizedFinding(

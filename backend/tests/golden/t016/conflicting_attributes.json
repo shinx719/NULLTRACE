@@ -112,6 +112,14 @@
             "MEDIUM",
             "HIGH",
             693
+          ],
+          [
+            "GET",
+            "/account",
+            401,
+            "MEDIUM",
+            "HIGH",
+            693
           ]
         ],
         "remediation": "Заголовок Content-Security-Policy не задан, браузер не ограничивает источники скриптов, стилей и фреймов. Задайте ограничительную политику, например: default-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'. Новую политику проверяйте сначала в режиме Content-Security-Policy-Report-Only. Проверка: заголовок присутствует в HTML-ответах, приложение работает без нарушений политики. Пассивная находка: признак в ответе приложения, а не доказанная эксплуатируемая уязвимость. Описание правила: https://www.zaproxy.org/docs/alerts/10038-1/"

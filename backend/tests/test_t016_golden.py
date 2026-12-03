@@ -153,6 +153,10 @@ def test_golden_cases_cover_required_scenarios() -> None:
         "empty",
         "marker_in_path",
         "invalid_rule_marker",
+        "same_status_different_severity",
+        "same_status_different_confidence",
+        "same_status_different_cwe",
+        "same_status_exact_duplicates_and_variant",
     }
     assert required <= names
     assert len([n for n in names if n.startswith("invalid_")]) >= 10

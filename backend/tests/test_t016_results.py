@@ -28,6 +28,7 @@ from nulltrace.analysis.normalization import (
 from nulltrace.analysis.schemas import NORMALIZATION_VERSION
 from nulltrace.audits.executor import Observations, ObservedEndpoint, ObservedFinding
 from nulltrace.audits.runner import AuditRunner
+from nulltrace.config import sqlite_url_for
 from nulltrace.core.errors import ErrorCode
 from nulltrace.db.engine import make_engine, make_session_factory
 from nulltrace.db.migrate import downgrade, upgrade
@@ -394,9 +395,108 @@ def test_occurrence_must_reference_same_audit(db_url: str) -> None:
                 severity=Severity.LOW,
                 confidence=Confidence.LOW,
                 cwe_id=None,
+                cwe_key=0,
             )
         )
         with pytest.raises(IntegrityError):
             s.commit()
     with factory() as s:
         assert s.execute(text("PRAGMA foreign_keys")).scalar() == 1
+
+
+# --- F1 (ревью PR #9): варианты атрибутов одного наблюдения endpoint ------------------------------
+
+VARIANTS: list[dict[str, Any]] = [
+    item("10021", "LOW", "MEDIUM", 693, "GET", "/", 200),
+    item("10021", "MEDIUM", "MEDIUM", 693, "GET", "/", 200),  # другая severity
+    item("10021", "LOW", "HIGH", 693, "GET", "/", 200),  # другая confidence
+    item("10021", "LOW", "MEDIUM", None, "GET", "/", 200),  # CWE NULL
+    item("10038-1", "MEDIUM", "HIGH", 693, "GET", "/about", 200),  # согласованная находка
+]
+
+
+def _variant_results(db_url: str, findings: list[dict[str, Any]]) -> tuple[Any, Any]:
+    runner = AnalysisRunner([*GRAY_ENDPOINTS, *findings])
+    with TestClient(build_app(db_url, executor_for(runner)), base_url=BASE_URL) as client:
+        audit_id = _run(client)
+        assert _get(client, f"/v1/audits/{audit_id}")["status"] == "COMPLETED"
+        page = _get(client, f"/v1/audits/{audit_id}/findings")
+        summary = _get(client, f"/v1/audits/{audit_id}/summary")
+    return page, summary
+
+
+@pytest.mark.parametrize("order", ["forward", "reversed"])
+def test_attribute_variants_survive_storage_and_api(db_url: str, order: str) -> None:
+    findings = VARIANTS if order == "forward" else VARIANTS[::-1]
+    page, summary = _variant_results(db_url, findings)
+    assert (page["total"], summary["findings"]) == (2, 2)  # варианты не создают новых находок
+    by_rule = {f["rule_id"]: f for f in page["items"]}
+    varied, stable = by_rule["10021"], by_rule["10038-1"]
+    # Основной вариант по D-020: наивысшая severity → confidence → наличие CWE.
+    assert (varied["severity"], varied["confidence"], varied["cwe_id"]) == ("MEDIUM", "MEDIUM", 693)
+    assert varied["endpoint"] == {"method": "GET", "path": "/", "status_code": 200}
+    assert varied["observed_statuses"] == [200]
+    assert (varied["occurrences"], varied["attributes_consistent"]) == (4, False)
+    assert (stable["occurrences"], stable["attributes_consistent"]) == (1, True)
+    with _factory(db_url)() as s:
+        rows = s.scalars(select(FindingOccurrence)).all()
+        variants = {(r.severity.value, r.confidence.value, r.cwe_id, r.cwe_key) for r in rows}
+    assert variants == {
+        ("LOW", "MEDIUM", 693, 693),
+        ("MEDIUM", "MEDIUM", 693, 693),
+        ("LOW", "HIGH", 693, 693),
+        ("LOW", "MEDIUM", None, 0),
+        ("MEDIUM", "HIGH", 693, 693),
+    }
+
+
+def test_attribute_variants_do_not_depend_on_input_order(tmp_path: Path) -> None:
+    results = []
+    for n, findings in enumerate((VARIANTS, VARIANTS[::-1], VARIANTS[2:] + VARIANTS[:2])):
+        page, summary = _variant_results(sqlite_url_for(tmp_path / f"order{n}.db"), findings)
+        items = [{k: v for k, v in f.items() if k != "id"} for f in page["items"]]
+        results.append((items, {k: v for k, v in summary.items() if k != "audit_id"}))
+    assert results[0] == results[1] == results[2]
+
+
+def _occurrence_row(s: Session, **over: Any) -> FindingOccurrence:
+    finding = s.scalars(select(Finding)).first()
+    assert finding is not None and finding.endpoint_id is not None
+    values: dict[str, Any] = {
+        "id": uuid.uuid4(),
+        "audit_id": finding.audit_id,
+        "finding_id": finding.id,
+        "endpoint_id": finding.endpoint_id,
+        "severity": Severity.INFO,
+        "confidence": Confidence.UNKNOWN,
+        "cwe_id": None,
+        "cwe_key": 0,
+    }
+    values.update(over)
+    return FindingOccurrence(**values)
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [
+        [{}, {}],  # точный дубликат варианта с CWE NULL
+        [{"cwe_id": 79, "cwe_key": 79}, {"cwe_id": 79, "cwe_key": 79}],  # точный дубликат с CWE
+        [{"cwe_id": 79, "cwe_key": 0}],  # cwe_key не равен coalesce(cwe_id, 0)
+        [{"cwe_id": None, "cwe_key": 79}],
+    ],
+    ids=["dup-null-cwe", "dup-cwe", "key-mismatch", "key-for-null"],
+)
+def test_occurrence_variant_integrity_in_sqlite(db_url: str, rows: list[dict[str, Any]]) -> None:
+    _variant_results(db_url, VARIANTS)
+    with _factory(db_url)() as s, pytest.raises(IntegrityError):
+        for over in rows:
+            s.add(_occurrence_row(s, **over))
+            s.flush()
+
+
+def test_distinct_variant_rows_are_allowed(db_url: str) -> None:
+    _variant_results(db_url, VARIANTS)
+    with _factory(db_url)() as s:
+        s.add(_occurrence_row(s))
+        s.add(_occurrence_row(s, cwe_id=79, cwe_key=79))
+        s.commit()
