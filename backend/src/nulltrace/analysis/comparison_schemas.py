@@ -11,6 +11,7 @@ import uuid
 from dataclasses import dataclass
 from fractions import Fraction
 
+from nulltrace.analysis.deduplication import CONFIDENCE_RANK, SEVERITY_RANK
 from nulltrace.analysis.metrics import SetMetrics, relative_change
 from nulltrace.analysis.schemas import ResponseClass, classify_status
 from nulltrace.audits.executor import ObservedEndpoint
@@ -53,18 +54,31 @@ class AuditMeta:
     normalization_version: str | None
 
 
-@dataclass(frozen=True, slots=True, order=True)
+@dataclass(frozen=True, slots=True)
 class Variant:
     """Уникальный вариант наблюдения находки (строка `finding_occurrence` без идентификаторов).
 
     Метод и путь у всех вариантов одной находки одинаковы (входят в fingerprint), поэтому в
-    варианте — только код ответа и атрибуты.
+    варианте — только код ответа и атрибуты. Автоматического порядка нет (`cwe_id` может быть
+    `None`): сортировка — только по `variant_order` (ревью PR #10, G1).
     """
 
     status: int
     severity: Severity
     confidence: Confidence
     cwe_id: int | None
+
+
+def variant_order(v: Variant) -> tuple[int, int, int, bool, int]:
+    """Порядок вывода вариантов: код ответа ↑ → severity ↓ → confidence ↓ → сначала с CWE (по
+    возрастанию), затем CWE NULL. Влияет только на порядок вывода, не на идентичность вариантов."""
+    return (
+        v.status,
+        -SEVERITY_RANK[v.severity],
+        -CONFIDENCE_RANK[v.confidence],
+        v.cwe_id is None,
+        v.cwe_id or 0,
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -195,13 +209,13 @@ class FindingDiff:
     def appeared_variants(self) -> tuple[Variant, ...]:
         if self.baseline is None or self.candidate is None:
             return ()
-        return tuple(sorted(self.candidate.variants - self.baseline.variants))
+        return tuple(sorted(self.candidate.variants - self.baseline.variants, key=variant_order))
 
     @property
     def disappeared_variants(self) -> tuple[Variant, ...]:
         if self.baseline is None or self.candidate is None:
             return ()
-        return tuple(sorted(self.baseline.variants - self.candidate.variants))
+        return tuple(sorted(self.baseline.variants - self.candidate.variants, key=variant_order))
 
     def severities(self) -> frozenset[Severity]:
         """Severity находки во всех аудитах, где она наблюдается (семантика фильтра API)."""

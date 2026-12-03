@@ -25,6 +25,7 @@ from nulltrace.analysis.comparison_schemas import (
     FindingSnapshot,
     IncompatibilityReason,
     Variant,
+    variant_order,
 )
 from nulltrace.analysis.differential import SnapshotError, compare, incompatibility
 from nulltrace.analysis.metrics import PRECISION, SetMetrics, jaccard, relative_change, to_float
@@ -397,3 +398,62 @@ def test_snapshot_invariants_are_enforced() -> None:
     )
     with pytest.raises(SnapshotError):
         compare(AuditSnapshot((e,), (empty,)), AuditSnapshot((), ()))
+
+
+# --- G1 (ревью PR #10): варианты с CWE NULL и числовым CWE ----------------------------------------
+
+V_NULL = Variant(200, Severity.LOW, Confidence.MEDIUM, None)
+V_693 = Variant(200, Severity.LOW, Confidence.MEDIUM, 693)
+V_401 = Variant(401, Severity.LOW, Confidence.MEDIUM, 693)
+
+
+def _snap(variants: list[Variant]) -> AuditSnapshot:
+    e200 = ObservedEndpoint(HttpMethod.GET, "/account", 200)
+    e401 = ObservedEndpoint(HttpMethod.GET, "/account", 401)
+    f = FindingSnapshot(
+        "fp-g1", "zap", "10021", "t", Severity.LOW, Confidence.MEDIUM, 693, e200,
+        frozenset(variants),
+    )  # fmt: skip
+    return AuditSnapshot((e200, e401), (f,))
+
+
+def test_variant_has_no_implicit_order() -> None:
+    """Автоматический порядок dataclass не используется: сравнение None и int недопустимо."""
+    with pytest.raises(TypeError):
+        _ = V_NULL < V_693  # type: ignore[operator]
+
+
+def test_variant_order_puts_numeric_cwe_before_null() -> None:
+    assert sorted([V_NULL, V_693, V_401], key=variant_order) == [V_693, V_NULL, V_401]
+    assert sorted([V_401, V_693, V_NULL], key=variant_order) == [V_693, V_NULL, V_401]
+
+
+@pytest.mark.parametrize("order", [[V_NULL, V_693], [V_693, V_NULL]])
+def test_null_and_numeric_cwe_variants_appear_and_disappear(order: list[Variant]) -> None:
+    baseline, candidate = _snap([V_401]), _snap([V_401, *order])
+    (diff,) = compare(baseline, candidate).findings
+    assert diff.group is DiffGroup.COMMON
+    assert diff.appeared_variants == (V_693, V_NULL)
+    assert diff.disappeared_variants == ()
+    assert diff.changed_fields == (
+        "observed_statuses",
+        "occurrences",
+        "attributes_consistent",
+        "variants",
+    )
+    (rev,) = compare(candidate, baseline).findings  # перестановка ролей
+    assert rev.appeared_variants == ()
+    assert rev.disappeared_variants == (V_693, V_NULL)
+    # Оба варианта исчезают, ни одного не остаётся у candidate.
+    (gone,) = compare(_snap([V_NULL, V_693]), _snap([V_401])).findings
+    assert gone.disappeared_variants == (V_693, V_NULL)
+    assert gone.appeared_variants == (V_401,)
+
+
+def test_unchanged_common_finding_with_null_and_numeric_cwe() -> None:
+    a, b = _snap([V_NULL, V_693]), _snap([V_693, V_NULL])
+    (diff,) = compare(a, b).findings
+    assert diff.group is DiffGroup.COMMON
+    assert (diff.changed_fields, diff.appeared_variants, diff.disappeared_variants) == ((), (), ())
+    assert diff.candidate is not None
+    assert sorted(diff.candidate.variants, key=variant_order) == [V_693, V_NULL]

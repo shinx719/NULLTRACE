@@ -471,3 +471,52 @@ def test_migration_0003_keeps_data(lab: Lab, pair: tuple[str, str]) -> None:
     lab.client.__enter__()
     lab.runner.down = True
     assert lab.get(f"/v1/comparisons/{cid}")["id"] == cid
+
+
+# --- G1 (ревью PR #10): CWE NULL и числовой CWE через T-016, SQLite и REST API -------------------
+
+G1_BLACK = [item("10038-1", "MEDIUM", "HIGH", 693, "GET", "/account", 401)]
+G1_GRAY = [
+    item("10038-1", "MEDIUM", "HIGH", None, "GET", "/account", 200),
+    item("10038-1", "MEDIUM", "HIGH", 693, "GET", "/account", 200),
+]
+V693 = {"status_code": 200, "severity": "MEDIUM", "confidence": "HIGH", "cwe_id": 693}
+VNULL = {"status_code": 200, "severity": "MEDIUM", "confidence": "HIGH", "cwe_id": None}
+V401 = {"status_code": 401, "severity": "MEDIUM", "confidence": "HIGH", "cwe_id": 693}
+
+
+def _single_finding(lab: Lab, cid: str) -> Any:
+    page = lab.get(f"/v1/comparisons/{cid}/findings")
+    assert page["total"] == 1
+    return page["items"][0]
+
+
+@pytest.mark.parametrize("gray_order", ["null-first", "numeric-first"])
+def test_null_and_numeric_cwe_variants_end_to_end(lab: Lab, gray_order: str) -> None:
+    gray_findings = G1_GRAY if gray_order == "null-first" else G1_GRAY[::-1]
+    black = lab.run("BLACK_BOX", G1_BLACK)
+    gray = lab.run("GRAY_BOX", gray_findings)
+    gray2 = lab.run("GRAY_BOX", gray_findings[::-1])
+    lab.runner.down = True
+
+    # Нормализация T-016 сохранила оба варианта (одинаковые код, severity и confidence).
+    stored = lab.get(f"/v1/audits/{gray}/findings")["items"][0]
+    assert (stored["occurrences"], stored["attributes_consistent"]) == (2, False)
+
+    # BLACK → GRAY: оба варианта появляются в candidate; вариант 401 исчезает.
+    f = _single_finding(lab, lab.compare(black, gray)["id"])
+    assert f["group"] == "COMMON"
+    assert f["candidate"]["variants"] == [V693, VNULL]
+    assert f["baseline"]["variants"] == [V401]
+    assert f["appeared_variants"] == [V693, VNULL]
+    assert f["disappeared_variants"] == [V401]
+
+    # Перестановка ролей: оба варианта исчезают из candidate.
+    r = _single_finding(lab, lab.compare(gray, black)["id"])
+    assert (r["appeared_variants"], r["disappeared_variants"]) == ([V401], [V693, VNULL])
+    assert r["baseline"]["variants"] == [V693, VNULL]
+
+    # Неизменившаяся общая находка (повторный GRAY_BOX, другой порядок входа).
+    u = _single_finding(lab, lab.compare(gray, gray2)["id"])
+    assert (u["changed_fields"], u["appeared_variants"], u["disappeared_variants"]) == ([], [], [])
+    assert u["baseline"]["variants"] == u["candidate"]["variants"] == [V693, VNULL]

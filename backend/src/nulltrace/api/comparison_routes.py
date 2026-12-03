@@ -21,6 +21,7 @@ from nulltrace.analysis.comparison_schemas import (
     FindingDiff,
     FindingSnapshot,
     Variant,
+    variant_order,
 )
 from nulltrace.analysis.metrics import SetMetrics, to_float
 from nulltrace.api.schemas import (
@@ -198,7 +199,7 @@ def _finding_side(f: FindingSnapshot | None) -> FindingSideOut | None:
         observed_statuses=list(f.observed_statuses),
         occurrences=f.occurrences,
         attributes_consistent=f.attributes_consistent,
-        variants=[_variant(v) for v in sorted(f.variants)],
+        variants=[_variant(v) for v in sorted(f.variants, key=variant_order)],
     )
 
 

@@ -194,6 +194,8 @@ baseline, только в candidate, общие без смены уровня, 
 набор кодов общего endpoint, для находок — изменились атрибуты общей находки (`changed_fields`: `severity`,
 `confidence`, `cwe_id`, `observed_statuses`, `occurrences`, `attributes_consistent`, `variants`). `severity`
 (повторяемый): находка подходит, если её severity хотя бы в одном аудите, где она наблюдается, входит в набор.
+Варианты (`variants`, `appeared_variants`, `disappeared_variants`) упорядочены: код ответа ↑ → severity ↓ →
+confidence ↓ → сначала с CWE (по возрастанию), затем `cwe_id: null`.
 Сортировка: endpoints — путь, метод; находки — группа → severity ↓ (в candidate, иначе в baseline) → правило → путь →
 метод → fingerprint.
 
