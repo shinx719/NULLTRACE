@@ -28,6 +28,8 @@ class ErrorCode(enum.StrEnum):
     CONTROLLER_NOT_READY = "CONTROLLER_NOT_READY"
     CONTROLLER_BLOCKED = "CONTROLLER_BLOCKED"
     RESULTS_NOT_AVAILABLE = "RESULTS_NOT_AVAILABLE"  # результаты только у COMPLETED (T-016)
+    AUDITS_INCOMPATIBLE = "AUDITS_INCOMPATIBLE"  # аудиты нельзя сравнивать (T-017, D-021)
+    COMPARISON_VERSION_UNSUPPORTED = "COMPARISON_VERSION_UNSUPPORTED"  # неизвестный алгоритм
     INTERNAL_ERROR = "INTERNAL_ERROR"
     # Коды завершения аудита (Audit.error_code)
     AUDIT_TIMEOUT = "AUDIT_TIMEOUT"
@@ -57,6 +59,8 @@ ERROR_STATUS: dict[ErrorCode, HTTPStatus] = {
     ErrorCode.CONTROLLER_NOT_READY: HTTPStatus.SERVICE_UNAVAILABLE,
     ErrorCode.CONTROLLER_BLOCKED: HTTPStatus.SERVICE_UNAVAILABLE,
     ErrorCode.RESULTS_NOT_AVAILABLE: HTTPStatus.CONFLICT,
+    ErrorCode.AUDITS_INCOMPATIBLE: HTTPStatus.CONFLICT,
+    ErrorCode.COMPARISON_VERSION_UNSUPPORTED: HTTPStatus.CONFLICT,
     ErrorCode.INTERNAL_ERROR: HTTPStatus.INTERNAL_SERVER_ERROR,
 }
 
@@ -79,6 +83,13 @@ ERROR_MESSAGE: dict[ErrorCode, str] = {
         "Управляющий процесс заблокирован после сбоя финализации; требуется перезапуск backend."
     ),
     ErrorCode.RESULTS_NOT_AVAILABLE: "Результаты доступны только для завершённого аудита.",
+    ErrorCode.AUDITS_INCOMPATIBLE: (
+        "Аудиты несовместимы для сравнения: нужны два разных завершённых аудита одной цели "
+        "с одинаковыми версиями сценария, движка и нормализации."
+    ),
+    ErrorCode.COMPARISON_VERSION_UNSUPPORTED: (
+        "Сравнение создано другой версией алгоритма; текущая версия его не пересчитывает."
+    ),
     ErrorCode.INTERNAL_ERROR: "Внутренняя ошибка.",
 }
 
@@ -100,9 +111,10 @@ AUDIT_RESULT_CODES = frozenset(
 class AppError(Exception):
     """Прикладная ошибка с безопасным кодом. Текст исключения наружу не передаётся."""
 
-    def __init__(self, code: ErrorCode) -> None:
+    def __init__(self, code: ErrorCode, reasons: tuple[str, ...] = ()) -> None:
         super().__init__(code.value)
         self.code = code
+        self.reasons = reasons  # машиночитаемые причины из закрытого перечня, без значений
 
     @property
     def status(self) -> HTTPStatus:

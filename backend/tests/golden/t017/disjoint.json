@@ -1,0 +1,166 @@
+{
+ "schema": 1,
+ "case": "disjoint",
+ "description": "Непересекающиеся множества: J = 0/3 = 0 и 0/2 = 0; Δ endpoints = (1 − 2)/2 = −1/2, Δ находок = 0.",
+ "baseline": {
+  "endpoints": [
+   [
+    "GET",
+    "/",
+    200
+   ],
+   [
+    "GET",
+    "/about",
+    200
+   ]
+  ],
+  "findings": [
+   {
+    "fp": "A",
+    "rule": "10021",
+    "sev": "LOW",
+    "conf": "MEDIUM",
+    "cwe": 693,
+    "ep": [
+     "GET",
+     "/",
+     200
+    ],
+    "variants": [
+     [
+      200,
+      "LOW",
+      "MEDIUM",
+      693
+     ]
+    ]
+   }
+  ]
+ },
+ "candidate": {
+  "endpoints": [
+   [
+    "GET",
+    "/services",
+    200
+   ]
+  ],
+  "findings": [
+   {
+    "fp": "B",
+    "rule": "10038-1",
+    "sev": "MEDIUM",
+    "conf": "HIGH",
+    "cwe": 693,
+    "ep": [
+     "GET",
+     "/services",
+     200
+    ],
+    "variants": [
+     [
+      200,
+      "MEDIUM",
+      "HIGH",
+      693
+     ]
+    ]
+   }
+  ]
+ },
+ "expected": {
+  "endpoints": {
+   "BASELINE_ONLY": [
+    "GET /",
+    "GET /about"
+   ],
+   "CANDIDATE_ONLY": [
+    "GET /services"
+   ],
+   "COMMON": [],
+   "changed": {}
+  },
+  "endpoint_metrics": {
+   "unique": [
+    2,
+    1,
+    2,
+    1,
+    0,
+    3,
+    "0",
+    "-1/2"
+   ],
+   "success": [
+    2,
+    1,
+    2,
+    1,
+    0,
+    3,
+    "0",
+    "-1/2"
+   ],
+   "access_denied": [
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    "1",
+    "0"
+   ],
+   "observations": [
+    2,
+    1
+   ]
+  },
+  "findings": {
+   "BASELINE_ONLY": [
+    "A"
+   ],
+   "CANDIDATE_ONLY": [
+    "B"
+   ],
+   "COMMON": [],
+   "changed": {}
+  },
+  "finding_metrics": {
+   "findings": [
+    1,
+    1,
+    1,
+    1,
+    0,
+    2,
+    "0",
+    "0"
+   ],
+   "severity": {
+    "LOW": [
+     1,
+     0,
+     1,
+     0,
+     0,
+     0,
+     0,
+     "-1"
+    ],
+    "MEDIUM": [
+     0,
+     1,
+     0,
+     1,
+     0,
+     0,
+     0,
+     null
+    ]
+   },
+   "severity_changes": []
+  }
+ }
+}

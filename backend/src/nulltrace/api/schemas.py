@@ -11,6 +11,7 @@ from typing import Annotated
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
+from nulltrace.analysis.comparison_schemas import DiffGroup
 from nulltrace.analysis.schemas import ResponseClass
 from nulltrace.db.models import AuditMode, AuditStatus, Confidence, HttpMethod, Severity
 
@@ -181,6 +182,181 @@ class ResultSummaryOut(BaseModel):
     findings_by_severity: dict[Severity, int]
     findings_by_confidence: dict[Confidence, int]
     unique_rules: int
+
+
+# --- сравнение аудитов (T-017, D-021) -------------------------------------------------------------
+
+
+class ComparisonCreate(StrictInput):
+    """Направленное сравнение: baseline → candidate. Одинаковые идентификаторы недопустимы."""
+
+    baseline_audit_id: uuid.UUID
+    candidate_audit_id: uuid.UUID
+
+    @model_validator(mode="after")
+    def _distinct(self) -> ComparisonCreate:
+        if self.baseline_audit_id == self.candidate_audit_id:
+            raise ValueError("baseline и candidate должны различаться")
+        return self
+
+
+class SetMetricsOut(BaseModel):
+    """Метрики двух множеств. `jaccard_similarity` = common/union (1 — оба пусты);
+    `relative_change` = (candidate − baseline)/baseline дробью (не процентом); `null` — не
+    определено (baseline = 0, candidate > 0). Значения округлены до 6 знаков; точные — из
+    счётчиков."""
+
+    baseline_count: int
+    candidate_count: int
+    baseline_only_count: int
+    candidate_only_count: int
+    common_count: int
+    union_count: int
+    jaccard_similarity: float
+    relative_change: float | None
+
+
+class AuditRefOut(BaseModel):
+    id: uuid.UUID
+    mode: AuditMode
+    engine_version: str | None
+    scenario_version: str | None
+    normalization_version: str | None
+
+
+class EndpointMetricsOut(BaseModel):
+    unique: SetMetricsOut  # уникальные endpoints (метод + путь)
+    success: SetMetricsOut  # endpoints с ответом 2xx (не доказывает нарушение авторизации)
+    access_denied: SetMetricsOut  # endpoints с ответом 401/403
+    baseline_observations: int  # HTTP-наблюдения (метод + путь + код)
+    candidate_observations: int
+    common_statuses_changed: int  # общие endpoints с изменившимся набором кодов
+
+
+class SeverityBucketOut(BaseModel):
+    severity: Severity
+    baseline: int
+    candidate: int
+    baseline_only: int
+    candidate_only: int
+    common_unchanged: int
+    changed_from: int
+    changed_to: int
+    relative_change: float | None
+
+
+class SeverityChangeOut(BaseModel):
+    from_severity: Severity
+    to_severity: Severity
+    count: int
+
+
+class FindingMetricsOut(BaseModel):
+    findings: SetMetricsOut  # логические находки (fingerprint)
+    by_severity: list[SeverityBucketOut]
+    severity_changes: list[SeverityChangeOut]  # общие находки со сменой severity
+    common_changed: int  # общие находки с изменившимися атрибутами
+    unique_rules: SetMetricsOut
+
+
+class NoticeOut(BaseModel):
+    """REQ-027: отсутствие в candidate не означает устранения."""
+
+    code: str
+    message: str
+
+
+class ComparisonOut(BaseModel):
+    id: uuid.UUID
+    algorithm_version: str
+    created_at: datetime
+    target_id: uuid.UUID
+    baseline: AuditRefOut
+    candidate: AuditRefOut
+    endpoints: EndpointMetricsOut
+    findings: FindingMetricsOut
+    notice: NoticeOut
+
+
+class ComparisonListItem(BaseModel):
+    id: uuid.UUID
+    algorithm_version: str
+    created_at: datetime
+    target_id: uuid.UUID
+    baseline: AuditRefOut
+    candidate: AuditRefOut
+
+
+class ComparisonPage(BaseModel):
+    items: list[ComparisonListItem]
+    total: int
+    limit: int
+    offset: int
+
+
+class EndpointSideOut(BaseModel):
+    statuses: list[int]
+    classes: list[ResponseClass]
+    success: bool
+    access_denied: bool
+
+
+class EndpointDiffOut(BaseModel):
+    method: HttpMethod
+    path: str
+    group: DiffGroup
+    baseline: EndpointSideOut | None
+    candidate: EndpointSideOut | None
+    appeared_statuses: list[int]
+    disappeared_statuses: list[int]
+    statuses_changed: bool
+
+
+class EndpointDiffPage(BaseModel):
+    items: list[EndpointDiffOut]
+    total: int
+    limit: int
+    offset: int
+    notice: NoticeOut
+
+
+class VariantOut(BaseModel):
+    status_code: int
+    severity: Severity
+    confidence: Confidence
+    cwe_id: int | None
+
+
+class FindingSideOut(BaseModel):
+    severity: Severity
+    confidence: Confidence
+    cwe_id: int | None
+    endpoint: ObservationOut
+    observed_statuses: list[int]
+    occurrences: int
+    attributes_consistent: bool
+    variants: list[VariantOut]
+
+
+class FindingDiffOut(BaseModel):
+    fingerprint: str
+    engine: str
+    rule_id: str
+    title: str
+    group: DiffGroup
+    baseline: FindingSideOut | None
+    candidate: FindingSideOut | None
+    changed_fields: list[str]  # изменившиеся атрибуты общей находки
+    appeared_variants: list[VariantOut]
+    disappeared_variants: list[VariantOut]
+
+
+class FindingDiffPage(BaseModel):
+    items: list[FindingDiffOut]
+    total: int
+    limit: int
+    offset: int
+    notice: NoticeOut
 
 
 class ErrorDetail(BaseModel):

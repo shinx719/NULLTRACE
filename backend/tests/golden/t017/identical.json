@@ -1,0 +1,241 @@
+{
+ "schema": 1,
+ "case": "identical",
+ "description": "Одинаковые результаты: все элементы общие, J = 5/5 = 1 и 2/2 = 1, Δ = 0.",
+ "baseline": {
+  "endpoints": [
+   [
+    "GET",
+    "/",
+    200
+   ],
+   [
+    "GET",
+    "/about",
+    200
+   ],
+   [
+    "GET",
+    "/services",
+    200
+   ],
+   [
+    "GET",
+    "/login",
+    200
+   ],
+   [
+    "GET",
+    "/account",
+    401
+   ]
+  ],
+  "findings": [
+   {
+    "fp": "A",
+    "rule": "10021",
+    "sev": "LOW",
+    "conf": "MEDIUM",
+    "cwe": 693,
+    "ep": [
+     "GET",
+     "/",
+     200
+    ],
+    "variants": [
+     [
+      200,
+      "LOW",
+      "MEDIUM",
+      693
+     ]
+    ]
+   },
+   {
+    "fp": "B",
+    "rule": "10020-1",
+    "sev": "MEDIUM",
+    "conf": "MEDIUM",
+    "cwe": 1021,
+    "ep": [
+     "GET",
+     "/about",
+     200
+    ],
+    "variants": [
+     [
+      200,
+      "MEDIUM",
+      "MEDIUM",
+      1021
+     ]
+    ]
+   }
+  ]
+ },
+ "candidate": {
+  "endpoints": [
+   [
+    "GET",
+    "/",
+    200
+   ],
+   [
+    "GET",
+    "/about",
+    200
+   ],
+   [
+    "GET",
+    "/services",
+    200
+   ],
+   [
+    "GET",
+    "/login",
+    200
+   ],
+   [
+    "GET",
+    "/account",
+    401
+   ]
+  ],
+  "findings": [
+   {
+    "fp": "A",
+    "rule": "10021",
+    "sev": "LOW",
+    "conf": "MEDIUM",
+    "cwe": 693,
+    "ep": [
+     "GET",
+     "/",
+     200
+    ],
+    "variants": [
+     [
+      200,
+      "LOW",
+      "MEDIUM",
+      693
+     ]
+    ]
+   },
+   {
+    "fp": "B",
+    "rule": "10020-1",
+    "sev": "MEDIUM",
+    "conf": "MEDIUM",
+    "cwe": 1021,
+    "ep": [
+     "GET",
+     "/about",
+     200
+    ],
+    "variants": [
+     [
+      200,
+      "MEDIUM",
+      "MEDIUM",
+      1021
+     ]
+    ]
+   }
+  ]
+ },
+ "expected": {
+  "endpoints": {
+   "BASELINE_ONLY": [],
+   "CANDIDATE_ONLY": [],
+   "COMMON": [
+    "GET /",
+    "GET /about",
+    "GET /services",
+    "GET /login",
+    "GET /account"
+   ],
+   "changed": {}
+  },
+  "endpoint_metrics": {
+   "unique": [
+    5,
+    5,
+    0,
+    0,
+    5,
+    5,
+    "1",
+    "0"
+   ],
+   "success": [
+    4,
+    4,
+    0,
+    0,
+    4,
+    4,
+    "1",
+    "0"
+   ],
+   "access_denied": [
+    1,
+    1,
+    0,
+    0,
+    1,
+    1,
+    "1",
+    "0"
+   ],
+   "observations": [
+    5,
+    5
+   ]
+  },
+  "findings": {
+   "BASELINE_ONLY": [],
+   "CANDIDATE_ONLY": [],
+   "COMMON": [
+    "A",
+    "B"
+   ],
+   "changed": {}
+  },
+  "finding_metrics": {
+   "findings": [
+    2,
+    2,
+    0,
+    0,
+    2,
+    2,
+    "1",
+    "0"
+   ],
+   "severity": {
+    "LOW": [
+     1,
+     1,
+     0,
+     0,
+     1,
+     0,
+     0,
+     "0"
+    ],
+    "MEDIUM": [
+     1,
+     1,
+     0,
+     0,
+     1,
+     0,
+     0,
+     "0"
+    ]
+   },
+   "severity_changes": []
+  }
+ }
+}

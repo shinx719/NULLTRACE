@@ -350,8 +350,10 @@ def cmd_audits(client: RunnerClient, executor: LabRunnerExecutor) -> None:
     if code != 201:
         fail(f"create target: {code}")
     results: dict[str, list[Any]] = {}
+    audit_ids: dict[str, list[str]] = {}
     for mode in ("BLACK_BOX", "GRAY_BOX", "BLACK_BOX"):
         audit = run_api_audit(target["id"], mode)
+        audit_ids.setdefault(mode, []).append(audit["id"])
         if audit["status"] != "COMPLETED":
             fail(f"{mode}: {audit['status']} {audit['error_code']}")
         endpoints, findings = stored(audit["id"])
@@ -400,6 +402,134 @@ def cmd_audits(client: RunnerClient, executor: LabRunnerExecutor) -> None:
     if ("GET", "/account", 200) not in gray[0] or ("GET", "/account", 401) not in gray[0]:
         fail("GRAY_BOX: visited vs accessible not distinguished")
     emit(check="audits_isolated_and_reproducible", black_box_repeat_equal=True)
+    check_comparisons(audit_ids["BLACK_BOX"], audit_ids["GRAY_BOX"][0])
+
+
+def api_comparison(baseline: str, candidate: str, expected: int = 201) -> dict[str, Any]:
+    """Сравнение уже выполненных аудитов через API T-017 (новый аудит не запускается)."""
+    body = {"baseline_audit_id": baseline, "candidate_audit_id": candidate}
+    code, summary = api("POST", "/v1/comparisons", body)
+    if code != expected:
+        fail(f"comparison create: {code}")
+    out: dict[str, Any] = {"summary": summary}
+    for name in ("endpoints", "findings"):
+        code, page = api("GET", f"/v1/comparisons/{summary['id']}/{name}?limit=200")
+        if code != 200 or page["total"] > 200:
+            fail(f"comparison {name}: {code}")
+        out[name] = page["items"]
+    return out
+
+
+def _metrics(m: dict[str, Any]) -> dict[str, Any]:
+    keys = ("baseline_count", "candidate_count", "baseline_only_count", "candidate_only_count")
+    return {
+        **{k: m[k] for k in keys},
+        "common": m["common_count"],
+        "union": m["union_count"],
+        "jaccard": f"{m['common_count']}/{m['union_count']} = {m['jaccard_similarity']}",
+        "relative_change": m["relative_change"],
+    }
+
+
+def check_comparisons(black: list[str], gray: str) -> None:
+    """BLACK_BOX → GRAY_BOX и BLACK_BOX → повторный BLACK_BOX (T-017, REQ-025…REQ-027)."""
+    code, before = api("GET", "/v1/audits?limit=1")
+    if code != 200:
+        fail("audits list")
+    bg = api_comparison(black[0], gray)
+    s = bg["summary"]
+    e, f = s["endpoints"]["unique"], s["findings"]["findings"]
+    # Endpoints определяются реестром сценария: B 8 уникальных, C 11; общих 8.
+    expected_e = (8, 11, 0, 3, 8, 11)
+    actual_e = tuple(
+        e[k]
+        for k in (
+            "baseline_count",
+            "candidate_count",
+            "baseline_only_count",
+            "candidate_only_count",
+            "common_count",
+            "union_count",
+        )
+    )
+    if actual_e != expected_e or e["jaccard_similarity"] != round(8 / 11, 6):
+        fail(f"BLACK_BOX → GRAY_BOX endpoints: {actual_e}")
+    if e["relative_change"] != 0.375:  # 3/8
+        fail("BLACK_BOX → GRAY_BOX endpoints relative change")
+    if (s["endpoints"]["baseline_observations"], s["endpoints"]["candidate_observations"]) != (
+        8,
+        12,
+    ):
+        fail("BLACK_BOX → GRAY_BOX observations")
+    b_n, c_n = f["baseline_count"], f["candidate_count"]
+    if b_n == 0 or f["relative_change"] != round((c_n - b_n) / b_n, 6):
+        fail("BLACK_BOX → GRAY_BOX findings relative change")
+    if f["common_count"] + f["baseline_only_count"] != b_n:
+        fail("BLACK_BOX → GRAY_BOX findings partition")
+    if s["notice"]["code"] != "ABSENCE_IS_NOT_REMEDIATION":
+        fail("REQ-027 notice")
+    status_changes = sorted(
+        f"{i['method']} {i['path']}: {i['baseline']['statuses']} -> {i['candidate']['statuses']}"
+        for i in bg["endpoints"]
+        if i["statuses_changed"]
+    )
+    emit(
+        check="comparison",
+        pair="BLACK_BOX -> GRAY_BOX",
+        algorithm_version=s["algorithm_version"],
+        endpoints=_metrics(e),
+        success_endpoints=_metrics(s["endpoints"]["success"]),
+        candidate_only_endpoints=sorted(
+            f"{i['method']} {i['path']}" for i in bg["endpoints"] if i["group"] == "CANDIDATE_ONLY"
+        ),
+        status_changes=status_changes,
+        findings=_metrics(f),
+        findings_common_changed=s["findings"]["common_changed"],
+        changed_findings=sorted(
+            f"{i['rule_id']} {i['candidate']['endpoint']['method']} "
+            f"{i['candidate']['endpoint']['path']}: {','.join(i['changed_fields'])} "
+            f"{i['baseline']['observed_statuses']} -> {i['candidate']['observed_statuses']}"
+            for i in bg["findings"]
+            if i["changed_fields"]
+        ),
+        severity_changes=s["findings"]["severity_changes"],
+        by_severity={
+            b["severity"]: [b["baseline"], b["candidate"], b["baseline_only"], b["candidate_only"]]
+            for b in s["findings"]["by_severity"]
+            if b["baseline"] or b["candidate"]
+        },
+    )
+    if not any(c.startswith("GET /account:") for c in status_changes):
+        fail("closed route status change not detected")
+
+    bb = api_comparison(black[0], black[1])
+    s = bb["summary"]
+    for name, m in (
+        ("endpoints", s["endpoints"]["unique"]),
+        ("findings", s["findings"]["findings"]),
+    ):
+        if (m["jaccard_similarity"], m["relative_change"]) != (1.0, 0.0):
+            fail(f"BLACK_BOX repeat: {name} metrics")
+        if m["baseline_only_count"] or m["candidate_only_count"]:
+            fail(f"BLACK_BOX repeat: {name} differences")
+    if any(i["statuses_changed"] for i in bb["endpoints"]) or any(
+        i["changed_fields"] for i in bb["findings"]
+    ):
+        fail("BLACK_BOX repeat: attribute differences")
+    again = api_comparison(black[0], black[1], expected=200)
+    if again["summary"]["id"] != s["id"] or again["findings"] != bb["findings"]:
+        fail("comparison not reproducible")
+    code, after = api("GET", "/v1/audits?limit=1")
+    if code != 200 or after["total"] != before["total"]:
+        fail("comparison started an audit")
+    emit(
+        check="comparison",
+        pair="BLACK_BOX -> BLACK_BOX",
+        endpoints=_metrics(s["endpoints"]["unique"]),
+        findings=_metrics(s["findings"]["findings"]),
+        repeat_returns_existing=True,
+        audits_started=0,
+    )
 
 
 def cmd_analysis_loss(client: RunnerClient, executor: LabRunnerExecutor) -> None:

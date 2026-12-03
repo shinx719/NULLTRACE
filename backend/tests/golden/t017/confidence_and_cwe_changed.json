@@ -1,0 +1,173 @@
+{
+ "schema": 1,
+ "case": "confidence_and_cwe_changed",
+ "description": "Fingerprint A общий: confidence MEDIUM → HIGH, CWE 693 → NULL; severity не изменилась.",
+ "baseline": {
+  "endpoints": [
+   [
+    "GET",
+    "/",
+    200
+   ],
+   [
+    "GET",
+    "/account",
+    200
+   ],
+   [
+    "GET",
+    "/account",
+    401
+   ]
+  ],
+  "findings": [
+   {
+    "fp": "A",
+    "rule": "10021",
+    "sev": "LOW",
+    "conf": "MEDIUM",
+    "cwe": 693,
+    "ep": [
+     "GET",
+     "/",
+     200
+    ],
+    "variants": [
+     [
+      200,
+      "LOW",
+      "MEDIUM",
+      693
+     ]
+    ]
+   }
+  ]
+ },
+ "candidate": {
+  "endpoints": [
+   [
+    "GET",
+    "/",
+    200
+   ],
+   [
+    "GET",
+    "/account",
+    200
+   ],
+   [
+    "GET",
+    "/account",
+    401
+   ]
+  ],
+  "findings": [
+   {
+    "fp": "A",
+    "rule": "10021",
+    "sev": "LOW",
+    "conf": "HIGH",
+    "cwe": null,
+    "ep": [
+     "GET",
+     "/",
+     200
+    ],
+    "variants": [
+     [
+      200,
+      "LOW",
+      "HIGH",
+      null
+     ]
+    ]
+   }
+  ]
+ },
+ "expected": {
+  "endpoints": {
+   "BASELINE_ONLY": [],
+   "CANDIDATE_ONLY": [],
+   "COMMON": [
+    "GET /",
+    "GET /account"
+   ],
+   "changed": {}
+  },
+  "endpoint_metrics": {
+   "unique": [
+    2,
+    2,
+    0,
+    0,
+    2,
+    2,
+    "1",
+    "0"
+   ],
+   "success": [
+    2,
+    2,
+    0,
+    0,
+    2,
+    2,
+    "1",
+    "0"
+   ],
+   "access_denied": [
+    1,
+    1,
+    0,
+    0,
+    1,
+    1,
+    "1",
+    "0"
+   ],
+   "observations": [
+    3,
+    3
+   ]
+  },
+  "findings": {
+   "BASELINE_ONLY": [],
+   "CANDIDATE_ONLY": [],
+   "COMMON": [
+    "A"
+   ],
+   "changed": {
+    "A": [
+     "confidence",
+     "cwe_id",
+     "variants"
+    ]
+   }
+  },
+  "finding_metrics": {
+   "findings": [
+    1,
+    1,
+    0,
+    0,
+    1,
+    1,
+    "1",
+    "0"
+   ],
+   "severity": {
+    "LOW": [
+     1,
+     1,
+     0,
+     0,
+     1,
+     0,
+     0,
+     "0"
+    ]
+   },
+   "severity_changes": []
+  }
+ }
+}

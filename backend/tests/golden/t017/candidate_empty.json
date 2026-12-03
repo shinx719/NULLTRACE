@@ -1,0 +1,125 @@
+{
+ "schema": 1,
+ "case": "candidate_empty",
+ "description": "Baseline непуст, candidate пуст: J = 0, Δ = −1.",
+ "baseline": {
+  "endpoints": [
+   [
+    "GET",
+    "/",
+    200
+   ],
+   [
+    "GET",
+    "/account",
+    401
+   ]
+  ],
+  "findings": [
+   {
+    "fp": "A",
+    "rule": "10021",
+    "sev": "LOW",
+    "conf": "MEDIUM",
+    "cwe": 693,
+    "ep": [
+     "GET",
+     "/",
+     200
+    ],
+    "variants": [
+     [
+      200,
+      "LOW",
+      "MEDIUM",
+      693
+     ]
+    ]
+   }
+  ]
+ },
+ "candidate": {
+  "endpoints": [],
+  "findings": []
+ },
+ "expected": {
+  "endpoints": {
+   "BASELINE_ONLY": [
+    "GET /",
+    "GET /account"
+   ],
+   "CANDIDATE_ONLY": [],
+   "COMMON": [],
+   "changed": {}
+  },
+  "endpoint_metrics": {
+   "unique": [
+    2,
+    0,
+    2,
+    0,
+    0,
+    2,
+    "0",
+    "-1"
+   ],
+   "success": [
+    1,
+    0,
+    1,
+    0,
+    0,
+    1,
+    "0",
+    "-1"
+   ],
+   "access_denied": [
+    1,
+    0,
+    1,
+    0,
+    0,
+    1,
+    "0",
+    "-1"
+   ],
+   "observations": [
+    2,
+    0
+   ]
+  },
+  "findings": {
+   "BASELINE_ONLY": [
+    "A"
+   ],
+   "CANDIDATE_ONLY": [],
+   "COMMON": [],
+   "changed": {}
+  },
+  "finding_metrics": {
+   "findings": [
+    1,
+    0,
+    1,
+    0,
+    0,
+    1,
+    "0",
+    "-1"
+   ],
+   "severity": {
+    "LOW": [
+     1,
+     0,
+     1,
+     0,
+     0,
+     0,
+     0,
+     "-1"
+    ]
+   },
+   "severity_changes": []
+  }
+ }
+}

@@ -44,7 +44,7 @@
 | `nulltrace.audits` | Жизненный цикл аудита, ограничение «один RUNNING», API управления | T-013 |
 | `nulltrace.engines.zap` | Адаптер пассивного анализа ZAP (на стороне лабораторного исполнителя) | T-015 |
 | `nulltrace.analysis` | Нормализация находок и endpoints, fingerprint, дедупликация, каталог правил, агрегаты результатов (без HTTP и SQLite, D-020) | T-015, T-016 |
-| `nulltrace.diff` | Дифференциальное сравнение аудитов, `algorithm_version` | T-017 |
+| `nulltrace.analysis` (`differential`, `metrics`, `comparison_schemas`), `nulltrace.comparisons` | Дифференциальное сравнение аудитов: ядро без HTTP/SQLite, сервис загрузки и хранения `Comparison`, `algorithm_version` (D-021) | T-017 |
 | `nulltrace.reports` | Отчёты по аудиту и сравнению | T-019 |
 | `nulltrace.api` | HTTP API (Pydantic-схемы) | T-013 и далее |
 
@@ -74,7 +74,7 @@
 | Endpoint | `id` UUID, `audit_id` FK, `method`, `path`, `status_code` | `path` начинается с `/`, без `?` и `#`; `status_code` 100–599 |
 | Finding | `id` UUID, `audit_id` FK, `endpoint_id` FK nullable, `engine`, `rule_id`, `fingerprint`, `title`, `severity`, `confidence`, `cwe_id`, `remediation`, `created_at` | UNIQUE (`audit_id`, `fingerprint`); CHECK `severity`; endpoint принадлежит тому же аудиту |
 | FindingOccurrence (T-016) | `id` UUID, `audit_id`, `finding_id`, `endpoint_id`, `severity`, `confidence`, `cwe_id`, `cwe_key` | один уникальный вариант наблюдения: UNIQUE (`finding_id`, `endpoint_id`, `severity`, `confidence`, `cwe_key`), CHECK `cwe_key = coalesce(cwe_id, 0)`; находка и endpoint — того же аудита (составные FK); миграция `0002` |
-| Comparison | `id` UUID, `baseline_audit_id` FK, `candidate_audit_id` FK, `algorithm_version`, `created_at` | baseline ≠ candidate |
+| Comparison | `id` UUID, `baseline_audit_id` FK, `candidate_audit_id` FK, `algorithm_version`, `created_at` | baseline ≠ candidate; UNIQUE (`baseline_audit_id`, `candidate_audit_id`, `algorithm_version`) — миграция `0003` (T-017) |
 
 Все даты — UTC. Сырые URL, учётные данные и HTTP-сообщения в моделях отсутствуют. Реализация и решения,
 вынесенные на ревью, описаны в HANDOFF (T-012).
@@ -317,6 +317,28 @@ worker (`--workers` не задаётся). Сервис `migrate` выполн�
 - API: `GET /v1/audits/{id}/endpoints|findings|summary` (`docs/API.md`), только для `COMPLETED`.
 - Golden-тесты: `backend/tests/golden/t016/*.json` — синтетические наблюдения (без сырых отчётов ZAP) и ожидаемый
   нормализованный результат; каждый случай проверяется и на перестановках входа.
+
+## 11. Дифференциальный анализ (T-017, D-021, REVIEW)
+
+```
+POST /v1/comparisons ─▶ ComparisonService.create: аудиты существуют → COMPLETED → совместимость → Comparison
+GET  /v1/comparisons/{id}[/endpoints|/findings] ─▶ ComparisonService.get:
+     версия алгоритма = текущая → load_snapshot(B), load_snapshot(C) (SQLite, только чтение)
+     → analysis.differential.compare(B, C) → метрики и элементы (кэш 8 сравнений)
+```
+
+- Ядро (`analysis.comparison_schemas`, `analysis.metrics`, `analysis.differential`) не зависит от HTTP, SQLite, ZAP
+  и лаборатории; вход — снимки (`AuditSnapshot`: наблюдения endpoints и логические находки с вариантами
+  `finding_occurrence`), выход — `ComparisonResult` (элементы по группам и метрики). Результат детерминирован и не
+  зависит от порядка входа.
+- Совместимость: два разных `COMPLETED`-аудита одной цели с одинаковыми `scenario_version`, `engine_version` и
+  поддерживаемой `normalization_version` (`nulltrace-norm/1`); режимы могут различаться. Аудиты до T-016 не
+  сравниваются.
+- Хранится только `Comparison`; результат вычисляется при чтении (аудиты неизменяемы). Запись другой
+  `algorithm_version` не пересчитывается (409). Повторное создание пары возвращает существующую запись; дубликаты
+  исключает уникальный индекс.
+- Сравнение не запускает аудит и не обращается к lab-runner (проверяется тестами при недоступном исполнителе и
+  `lab-check.sh` — число аудитов не меняется).
 
 ## 6. Источники инженерного обзора
 

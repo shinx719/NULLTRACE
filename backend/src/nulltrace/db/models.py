@@ -353,6 +353,14 @@ class Comparison(Base):
             "length(algorithm_version) BETWEEN 1 AND 32", name="algorithm_version_length"
         ),
         Index("ix_comparison_pair", "baseline_audit_id", "candidate_audit_id"),
+        # Одна запись на направленную пару и версию алгоритма (T-017, миграция 0003).
+        Index(
+            "uq_comparison_pair_version",
+            "baseline_audit_id",
+            "candidate_audit_id",
+            "algorithm_version",
+            unique=True,
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=_new_uuid)

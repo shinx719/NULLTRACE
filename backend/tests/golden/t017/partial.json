@@ -1,0 +1,294 @@
+{
+ "schema": 1,
+ "case": "partial",
+ "description": "Частичное пересечение: endpoints общих 2, объединение 5, J = 2/5, Δ = (4 − 3)/3 = 1/3; находки общих 1 (A), объединение 6, J = 1/6, Δ = 1/3.",
+ "baseline": {
+  "endpoints": [
+   [
+    "GET",
+    "/",
+    200
+   ],
+   [
+    "GET",
+    "/about",
+    200
+   ],
+   [
+    "GET",
+    "/login",
+    200
+   ]
+  ],
+  "findings": [
+   {
+    "fp": "A",
+    "rule": "10021",
+    "sev": "LOW",
+    "conf": "MEDIUM",
+    "cwe": 693,
+    "ep": [
+     "GET",
+     "/",
+     200
+    ],
+    "variants": [
+     [
+      200,
+      "LOW",
+      "MEDIUM",
+      693
+     ]
+    ]
+   },
+   {
+    "fp": "B",
+    "rule": "10021",
+    "sev": "LOW",
+    "conf": "MEDIUM",
+    "cwe": 693,
+    "ep": [
+     "GET",
+     "/login",
+     200
+    ],
+    "variants": [
+     [
+      200,
+      "LOW",
+      "MEDIUM",
+      693
+     ]
+    ]
+   },
+   {
+    "fp": "C",
+    "rule": "10202",
+    "sev": "MEDIUM",
+    "conf": "LOW",
+    "cwe": 352,
+    "ep": [
+     "GET",
+     "/login",
+     200
+    ],
+    "variants": [
+     [
+      200,
+      "MEDIUM",
+      "LOW",
+      352
+     ]
+    ]
+   }
+  ]
+ },
+ "candidate": {
+  "endpoints": [
+   [
+    "GET",
+    "/",
+    200
+   ],
+   [
+    "GET",
+    "/about",
+    200
+   ],
+   [
+    "GET",
+    "/services",
+    200
+   ],
+   [
+    "GET",
+    "/account",
+    200
+   ]
+  ],
+  "findings": [
+   {
+    "fp": "A",
+    "rule": "10021",
+    "sev": "LOW",
+    "conf": "MEDIUM",
+    "cwe": 693,
+    "ep": [
+     "GET",
+     "/",
+     200
+    ],
+    "variants": [
+     [
+      200,
+      "LOW",
+      "MEDIUM",
+      693
+     ]
+    ]
+   },
+   {
+    "fp": "D",
+    "rule": "10021",
+    "sev": "LOW",
+    "conf": "MEDIUM",
+    "cwe": 693,
+    "ep": [
+     "GET",
+     "/services",
+     200
+    ],
+    "variants": [
+     [
+      200,
+      "LOW",
+      "MEDIUM",
+      693
+     ]
+    ]
+   },
+   {
+    "fp": "E",
+    "rule": "10021",
+    "sev": "LOW",
+    "conf": "MEDIUM",
+    "cwe": 693,
+    "ep": [
+     "GET",
+     "/account",
+     200
+    ],
+    "variants": [
+     [
+      200,
+      "LOW",
+      "MEDIUM",
+      693
+     ]
+    ]
+   },
+   {
+    "fp": "F",
+    "rule": "10038-1",
+    "sev": "MEDIUM",
+    "conf": "HIGH",
+    "cwe": 693,
+    "ep": [
+     "GET",
+     "/account",
+     200
+    ],
+    "variants": [
+     [
+      200,
+      "MEDIUM",
+      "HIGH",
+      693
+     ]
+    ]
+   }
+  ]
+ },
+ "expected": {
+  "endpoints": {
+   "BASELINE_ONLY": [
+    "GET /login"
+   ],
+   "CANDIDATE_ONLY": [
+    "GET /services",
+    "GET /account"
+   ],
+   "COMMON": [
+    "GET /",
+    "GET /about"
+   ],
+   "changed": {}
+  },
+  "endpoint_metrics": {
+   "unique": [
+    3,
+    4,
+    1,
+    2,
+    2,
+    5,
+    "2/5",
+    "1/3"
+   ],
+   "success": [
+    3,
+    4,
+    1,
+    2,
+    2,
+    5,
+    "2/5",
+    "1/3"
+   ],
+   "access_denied": [
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    "1",
+    "0"
+   ],
+   "observations": [
+    3,
+    4
+   ]
+  },
+  "findings": {
+   "BASELINE_ONLY": [
+    "B",
+    "C"
+   ],
+   "CANDIDATE_ONLY": [
+    "D",
+    "E",
+    "F"
+   ],
+   "COMMON": [
+    "A"
+   ],
+   "changed": {}
+  },
+  "finding_metrics": {
+   "findings": [
+    3,
+    4,
+    2,
+    3,
+    1,
+    6,
+    "1/6",
+    "1/3"
+   ],
+   "severity": {
+    "LOW": [
+     2,
+     3,
+     1,
+     2,
+     1,
+     0,
+     0,
+     "1/2"
+    ],
+    "MEDIUM": [
+     1,
+     1,
+     1,
+     1,
+     0,
+     0,
+     0,
+     "0"
+    ]
+   },
+   "severity_changes": []
+  }
+ }
+}

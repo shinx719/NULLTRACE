@@ -1,0 +1,114 @@
+{
+ "schema": 1,
+ "case": "transition_401_to_200_401",
+ "description": "GET /account: 401 в baseline, 200 и 401 в candidate — общий, появился 200; HTTP-наблюдений 2 → 3, уникальных 2 → 2; 2xx: {/} → {/, /account}, J = 1/2, Δ = 1.",
+ "baseline": {
+  "endpoints": [
+   [
+    "GET",
+    "/",
+    200
+   ],
+   [
+    "GET",
+    "/account",
+    401
+   ]
+  ],
+  "findings": []
+ },
+ "candidate": {
+  "endpoints": [
+   [
+    "GET",
+    "/",
+    200
+   ],
+   [
+    "GET",
+    "/account",
+    200
+   ],
+   [
+    "GET",
+    "/account",
+    401
+   ]
+  ],
+  "findings": []
+ },
+ "expected": {
+  "endpoints": {
+   "BASELINE_ONLY": [],
+   "CANDIDATE_ONLY": [],
+   "COMMON": [
+    "GET /",
+    "GET /account"
+   ],
+   "changed": {
+    "GET /account": [
+     [
+      200
+     ],
+     []
+    ]
+   }
+  },
+  "endpoint_metrics": {
+   "unique": [
+    2,
+    2,
+    0,
+    0,
+    2,
+    2,
+    "1",
+    "0"
+   ],
+   "success": [
+    1,
+    2,
+    0,
+    1,
+    1,
+    2,
+    "1/2",
+    "1"
+   ],
+   "access_denied": [
+    1,
+    1,
+    0,
+    0,
+    1,
+    1,
+    "1",
+    "0"
+   ],
+   "observations": [
+    2,
+    3
+   ]
+  },
+  "findings": {
+   "BASELINE_ONLY": [],
+   "CANDIDATE_ONLY": [],
+   "COMMON": [],
+   "changed": {}
+  },
+  "finding_metrics": {
+   "findings": [
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    "1",
+    "0"
+   ],
+   "severity": {},
+   "severity_changes": []
+  }
+ }
+}
