@@ -1,1 +1,98 @@
 @import "tailwindcss";
+
+/* Тема NULLTRACE: тёмный графитово-синий фон, cyan-акцент. Шрифты — системные (без внешних ресурсов). */
+@theme {
+  --font-sans:
+    "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, "Noto Sans", sans-serif;
+  --font-mono: "Cascadia Mono", "Consolas", ui-monospace, "SFMono-Regular", Menlo, monospace;
+  --color-ink-950: #070b14;
+  --color-ink-900: #0c1322;
+  --color-ink-850: #111a2c;
+  --color-ink-800: #172238;
+  --color-ink-700: #22304b;
+  --color-ink-600: #31415f;
+}
+
+@layer base {
+  html {
+    color-scheme: dark;
+  }
+  body {
+    @apply bg-ink-950 font-sans text-slate-100 antialiased;
+    font-size: 16px;
+  }
+  :focus-visible {
+    @apply outline-2 outline-offset-2 outline-cyan-400;
+  }
+}
+
+@layer components {
+  .panel {
+    @apply rounded-lg border border-ink-700 bg-ink-900;
+  }
+  .panel-title {
+    @apply text-base font-semibold text-slate-100;
+  }
+  .btn {
+    @apply inline-flex items-center justify-center gap-2 rounded-md px-3.5 py-2 text-sm font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50;
+  }
+  .btn-primary {
+    @apply bg-cyan-500 text-ink-950 hover:bg-cyan-400;
+  }
+  .btn-secondary {
+    @apply border border-ink-600 bg-ink-800 text-slate-100 hover:border-cyan-600 hover:bg-ink-700;
+  }
+  .btn-danger {
+    @apply border border-rose-700 bg-rose-950/40 text-rose-200 hover:bg-rose-900/50;
+  }
+  .btn-ghost {
+    @apply text-slate-300 hover:bg-ink-800 hover:text-white;
+  }
+  .input {
+    @apply w-full rounded-md border border-ink-600 bg-ink-950 px-3 py-2 text-sm text-slate-100 placeholder:text-slate-500 focus:border-cyan-500 focus:outline-none;
+  }
+  .label {
+    @apply mb-1 block text-sm font-medium text-slate-300;
+  }
+  .table {
+    @apply w-full border-collapse text-left text-sm;
+  }
+  .table th {
+    @apply border-b border-ink-700 px-3 py-2 text-xs font-semibold tracking-wide text-slate-400 uppercase;
+  }
+  .table td {
+    @apply border-b border-ink-800 px-3 py-2.5 align-top;
+  }
+  .table tbody tr:hover {
+    @apply bg-ink-850;
+  }
+  .link {
+    @apply text-cyan-300 underline-offset-2 hover:text-cyan-200 hover:underline;
+  }
+  .mono {
+    @apply font-mono text-[0.85em];
+  }
+  .chip {
+    @apply inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-xs font-medium whitespace-nowrap;
+  }
+}
+
+@keyframes nt-indeterminate {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(250%);
+  }
+}
+
+/* Неопределённый индикатор выполнения (без процента). Отключается при prefers-reduced-motion. */
+.nt-indeterminate {
+  animation: nt-indeterminate 1.6s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nt-indeterminate {
+    animation: none;
+  }
+}
