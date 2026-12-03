@@ -125,6 +125,17 @@ jobs:
           npx playwright test --grep @smoke
       - name: Log hygiene — backend and nginx logs contain no request data (T-013, B2)
         run: bash .github/scripts/log-hygiene-check.sh
+      # T-020 §10: фактическая конфигурация контейнеров по docker inspect + положительный контроль.
+      - name: Container hardening (docker inspect, self-test)
+        run: |
+          set -euo pipefail
+          docker inspect $(docker compose ps -aq) > "${RUNNER_TEMP}/containers.json"
+          docker network inspect $(docker network ls -q --filter label=com.docker.compose.project=nulltrace) > "${RUNNER_TEMP}/networks.json"
+          python3 -I .github/scripts/hardening_check.py check app "${RUNNER_TEMP}/containers.json" "${RUNNER_TEMP}/networks.json"
+          python3 -I .github/scripts/hardening_check.py selftest app "${RUNNER_TEMP}/containers.json" "${RUNNER_TEMP}/networks.json"
+      # T-020 §8: Host/Origin, тело, некорректный ввод, UUID, переходы, заголовки, внешние соединения, SQLite.
+      - name: Platform security probe (T-020)
+        run: bash .github/scripts/security-probe.sh compose.yaml
       # Отдельный тестовый проект Compose (nulltrace-test) с собственным volume и портами; удаляется по завершении.
       - name: Persistence, migrations and hardening (T-012, isolated test project)
         run: bash .github/scripts/compose-persistence-check.sh
@@ -162,7 +173,7 @@ jobs:
   lab-compose:
     name: lab-compose (isolation, transport, scenarios, ZAP passive analysis — T-014, T-015)
     runs-on: ubuntu-24.04
-    timeout-minutes: 35
+    timeout-minutes: 50
     needs: [backend, frontend, lab]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -178,6 +189,22 @@ jobs:
       - run: docker compose -f compose.yaml -f compose.lab.yaml up --build --detach --wait --wait-timeout 240
       - name: Lab isolation, hardening, transport, scenarios, stop, connection loss, secrets
         run: bash lab/scripts/lab-check.sh
+      - name: Container hardening, all services (docker inspect, self-test — T-020)
+        run: |
+          set -euo pipefail
+          docker inspect $(docker compose -f compose.yaml -f compose.lab.yaml ps -aq) > "${RUNNER_TEMP}/containers.json"
+          docker network inspect $(docker network ls -q --filter label=com.docker.compose.project=nulltrace) > "${RUNNER_TEMP}/networks.json"
+          python3 -I .github/scripts/hardening_check.py check lab "${RUNNER_TEMP}/containers.json" "${RUNNER_TEMP}/networks.json"
+          python3 -I .github/scripts/hardening_check.py selftest lab "${RUNNER_TEMP}/containers.json" "${RUNNER_TEMP}/networks.json"
+      # pypdf (dev-зависимость backend) — для извлечения текста PDF в проверке REQ-040.
+      - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
+        with:
+          python-version: "3.12"
+      - run: uv sync --project backend --locked
+      - name: Release E2E (§16 reference metrics, backend restart, persistence) and REQ-040 scan (T-020)
+        run: bash .github/scripts/release-e2e-check.sh
+      - name: Platform security probe with lab (T-020)
+        run: bash .github/scripts/security-probe.sh compose.yaml compose.lab.yaml
       # T-018: полный демонстрационный сценарий через UI (цель → BLACK_BOX → GRAY_BOX → сравнение).
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -188,6 +215,9 @@ jobs:
           npm ci --no-audit --no-fund
           npx playwright install --with-deps chromium
           npx playwright test --grep @lab
+      # T-020 §17: отдельный проект, все сети internal, только локальные образы (--pull never --no-build).
+      - name: Offline run (T-020)
+        run: bash .github/scripts/offline-check.sh
       # C4: при провале журналы выводятся только с маскированием учебных учётных данных.
       - name: Logs on failure (redacted)
         if: failure()

@@ -55,3 +55,4 @@ lab/.secrets/
 # Playwright (T-018): результаты прогонов не коммитятся
 frontend/test-results/
 frontend/playwright-report/
+backups/

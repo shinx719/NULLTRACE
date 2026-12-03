@@ -161,6 +161,21 @@
 - Шрифты DejaVu вложены в пакет (лицензия в `reports/fonts/LICENSE`); `fpdf2` — LGPL-3.0, используется как
   библиотека без изменений.
 
+## 1i. Релиз v0.1.0: усиление и проверки (T-020, D-024)
+
+- Лимиты CPU, памяти, PID и tmpfs `/tmp` с `size=` для всех сервисов (backend 2 CPU / 1 ГиБ / 128, frontend и
+  migrate 1 CPU / 256 МиБ / 64); политика всех 6 контейнеров проверяется по `docker inspect`
+  (`.github/scripts/hardening_check.py`) с положительным контролем из 24 искусственных ослаблений.
+- nginx: в ответах отчётов ровно один `X-Content-Type-Options` (F-1, `proxy_hide_header`).
+- Журналы: HTTP-метод нормализуется и в ветке неожиданных исключений; при `http.disconnect` до полного тела
+  бизнес-операция не выполняется; lab-runner не снимает блокировку, пока поток обслуживания ZAP жив.
+- Обновления безопасности ОС при сборке образов; аудит зависимостей и образов, SBOM — `docs/release/SUPPLY_CHAIN.md`.
+- Релизные проверки в CI: `security-probe.sh` (Host/Origin, тело, ввод, переходы, заголовки, обход путей, внешние
+  соединения, целостность SQLite), `release-e2e-check.sh` (REQ-040 по 9 поверхностям с положительным контролем),
+  `offline-check.sh` (все сети internal). Итоги и находки — `docs/release/SECURITY_REVIEW.md`.
+- Резервные копии SQLite (`scripts/db-backup.sh`) содержат данные аудитов (без секретов и сырого HTTP — REQ-040),
+  каталог `backups/` в `.gitignore`; публиковать резервные копии нельзя.
+
 ## 2. Поиск секретов: Gitleaks (внедрено в CI в T-009, ветка `feat/T-009-skeleton`)
 
 Реализация: job `secrets-scan` в `.github/workflows/ci.yml` и `.gitleaks.toml` в корне. Бинарник Gitleaks 8.30.1

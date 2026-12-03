@@ -183,4 +183,44 @@ PY
 [ "${found}" = "1" ] || fail "после перезапуска цель не найдена (count=${found})"
 ok "данные сохранились после перезапуска контейнеров"
 
+# --- 6. резервная копия и восстановление SQLite (T-020 §15) ------------------------------------------
+count_target() {
+  dc exec -T backend python - "$1" <<'PY'
+import sys
+from nulltrace.db import Target, engine_from_settings, make_session_factory, session_scope
+
+engine = engine_from_settings()
+with session_scope(make_session_factory(engine)) as s:
+    print(s.query(Target).filter_by(name=sys.argv[1]).count())
+engine.dispose()
+PY
+}
+add_target() {
+  dc exec -T backend python - "$1" <<'PY'
+import sys
+from nulltrace.db import Target, engine_from_settings, make_session_factory, session_scope
+
+engine = engine_from_settings()
+with session_scope(make_session_factory(engine)) as s:
+    s.add(Target(name=sys.argv[1], lab_profile_id="persistence-check"))
+engine.dispose()
+PY
+}
+BACKUP_DIR="$(mktemp -d)"
+export PROJECT COMPOSE_FILES="compose.yaml compose.test.yaml"
+bash scripts/db-backup.sh "${BACKUP_DIR}" >/dev/null || fail "резервное копирование не удалось"
+backup="$(ls "${BACKUP_DIR}"/nulltrace-*.db)"
+[ -s "${backup}" ] || fail "файл резервной копии не создан"
+after="after-backup-$(date +%s)-${RANDOM}"
+add_target "${after}"
+[ "$(count_target "${after}")" = "1" ] || fail "запись после резервной копии не создана"
+bash scripts/db-restore.sh "${backup}" >/dev/null || fail "восстановление не удалось"
+[ "$(count_target "${marker}")" = "1" ] || fail "после восстановления нет записи из копии"
+[ "$(count_target "${after}")" = "0" ] || fail "после восстановления осталась запись, сделанная после копии"
+leftover="$(dc exec -T backend sh -c 'ls /data | grep -c -e backup -e restore || true')"
+[ "${leftover}" = "0" ] || fail "временные файлы копирования остались в volume"
+curl -fsS http://127.0.0.1:18000/health >/dev/null || fail "backend не отвечает после восстановления"
+rm -rf "${BACKUP_DIR}"
+ok "резервная копия (Online Backup API, integrity_check) и восстановление: данные копии на месте, более поздняя запись отсутствует, временных файлов в volume нет, backend healthy"
+
 echo "Проверка хранения и hardening (проект ${PROJECT}): ПРОЙДЕНА"
