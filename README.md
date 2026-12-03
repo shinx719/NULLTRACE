@@ -63,6 +63,15 @@ npx playwright test --grep @lab      # лаборатория: полный сц
 `E2E_BASE_URL` (по умолчанию `http://127.0.0.1:8080`, только локальный адрес), `E2E_SCREENSHOT_DIR` — сохранить
 скриншоты. Скриншоты реального сценария: [`docs/ui/t018/`](docs/ui/t018/).
 
+## Отчёты (T-019)
+
+Раздел «Отчёты» в UI (или кнопки на страницах аудита и сравнения): «Открыть HTML» и скачивание HTML, PDF, JSON
+полного отчёта по завершённому аудиту или сравнению. API: `GET /v1/audits/{id}/report?format=html|pdf|json` и
+`GET /v1/comparisons/{id}/report?format=…` (см. [`docs/API.md`](docs/API.md)). Отчёты формируются без сети и не
+сохраняются. Примеры на синтетических данных: [`docs/reports/examples/`](docs/reports/examples/), JSON Schema:
+[`docs/schemas/nulltrace-report-1.schema.json`](docs/schemas/nulltrace-report-1.schema.json), скриншоты:
+[`docs/ui/t019/`](docs/ui/t019/).
+
 ## Запуск через Docker Compose
 
 Из корня репозитория (на Windows — в WSL от root, см. D-009):

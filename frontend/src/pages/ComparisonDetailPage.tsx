@@ -14,6 +14,7 @@ import { CompareBars, SetOverlap, SeverityCompare } from "../components/charts/C
 import { Callout, Empty, ErrorBox, Loading } from "../components/Feedback";
 import { InterpretationNotice } from "../components/InterpretationNotice";
 import { PageHeader, Panel, StatTile } from "../components/Layout";
+import { ReportActions } from "../components/ReportActions";
 import { Pagination, Tabs, ToggleGroup } from "../components/Pagination";
 import { useApiQuery } from "../hooks/useApiQuery";
 import { useSearchState } from "../hooks/useSearchState";
@@ -98,6 +99,9 @@ export function ComparisonDetailPage() {
             value={<Versions a={c.baseline.scenario_version} b={c.candidate.scenario_version} />}
           />
         </dl>
+      </Panel>
+      <Panel title={t.reports.actions} testId="comparison-report">
+        <ReportActions kind="comparison" id={c.id} />
       </Panel>
       <Metrics c={c} />
       <Details comparisonId={c.id} />

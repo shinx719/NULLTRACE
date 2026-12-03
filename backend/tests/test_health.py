@@ -53,6 +53,9 @@ EXPECTED_API_ROUTES = {
     ("GET", "/v1/comparisons/{comparison_id}"),
     ("GET", "/v1/comparisons/{comparison_id}/endpoints"),
     ("GET", "/v1/comparisons/{comparison_id}/findings"),
+    # T-019: отчёты (D-023)
+    ("GET", "/v1/audits/{audit_id}/report"),
+    ("GET", "/v1/comparisons/{comparison_id}/report"),
 }
 EXPECTED_SERVICE_PATHS = {"/openapi.json", "/docs", "/docs/oauth2-redirect", "/redoc"}
 

@@ -1,5 +1,12 @@
 // Вызовы REST API. Метрики не пересчитываются на клиенте — только передаются из ответов backend.
-import { request, type ApiResponse, type RequestOptions } from "./client";
+import {
+  API_PREFIX,
+  buildQuery,
+  request,
+  requestFile,
+  type ApiResponse,
+  type RequestOptions,
+} from "./client";
 import type {
   Audit,
   AuditMode,
@@ -121,4 +128,27 @@ export async function collectAll<T extends { id: string }>(
     }
   }
   return { items, total, truncated: items.length < total };
+}
+
+// --- отчёты (T-019, D-023) ---------------------------------------------------------------------
+
+export type ReportKind = "audit" | "comparison";
+export type ReportFormat = "html" | "pdf" | "json";
+export const REPORT_FORMATS: readonly ReportFormat[] = ["html", "pdf", "json"];
+
+const reportPath = (kind: ReportKind, id: string) =>
+  `/v1/${kind === "audit" ? "audits" : "comparisons"}/${encodeURIComponent(id)}/report`;
+
+/** Адрес отчёта для открытия в новой вкладке (документ отдаёт backend со своей CSP). */
+export function reportUrl(kind: ReportKind, id: string, format: ReportFormat): string {
+  return `${API_PREFIX}${reportPath(kind, id)}${buildQuery({ format })}`;
+}
+
+/** Имя файла — как у backend: фиксированный префикс, тип и идентификатор (без названия цели). */
+export function reportFilename(kind: ReportKind, id: string, format: ReportFormat): string {
+  return `nulltrace-${kind}-report-${id}.${format}`;
+}
+
+export function downloadReport(kind: ReportKind, id: string, format: ReportFormat): Promise<Blob> {
+  return requestFile(reportPath(kind, id), { query: { format, download: true } });
 }

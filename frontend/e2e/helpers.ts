@@ -4,9 +4,9 @@ export const AUDIT_URL = /\/audits\/([0-9a-f-]{36})$/;
 export const COMPARISON_URL = /\/comparisons\/([0-9a-f-]{36})$/;
 const BANNED = /устранено|исправлено|\bFIXED\b|\bRESOLVED\b|\bREMEDIATED\b|NaN|Infinity/;
 
-export async function snap(page: Page, name: string) {
+export async function snap(page: Page, name: string, fullPage = true) {
   const dir = process.env.E2E_SCREENSHOT_DIR;
-  if (dir) await page.screenshot({ path: `${dir}/${name}.png`, fullPage: true });
+  if (dir) await page.screenshot({ path: `${dir}/${name}.png`, fullPage });
 }
 
 /** REQ-027 и отсутствие нечисловых значений в отображаемом тексте. */

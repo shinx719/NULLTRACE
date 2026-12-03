@@ -1,4 +1,5 @@
-import { expect, test, type Page } from "@playwright/test";
+import { readFile } from "node:fs/promises";
+import { expect, test, type Page, type TestInfo } from "@playwright/test";
 import { COMPARISON_URL, createAudit, createTarget, expectCleanText, snap } from "./helpers";
 
 // Полный демонстрационный сценарий через UI в учебной лаборатории (NULLTRACE_EXECUTOR=lab).
@@ -147,4 +148,149 @@ test("@lab full demo scenario: Black Box, Gray Box, comparison", async ({ page }
     .click();
   await expect(page.getByTestId("overview-latest-comparison")).toContainText("0,607143");
   await snap(page, "07-overview");
+
+  // 12. Отчёты (T-019): открыть HTML, скачать отчёты по каждому аудиту и по сравнению.
+  await checkReports(page, test.info(), { black, gray, comparisonId });
 });
+
+type Ids = { black: string; gray: string; comparisonId: string };
+
+/** Скачать отчёт кнопкой раздела «Отчёты»; возвращает содержимое файла. */
+async function download(page: Page, info: TestInfo, panel: string, format: string, name: string) {
+  const [file] = await Promise.all([
+    page.waitForEvent("download"),
+    page.getByTestId(panel).getByTestId(`report-download-${format}`).click(),
+  ]);
+  expect(file.suggestedFilename()).toBe(name);
+  const path = info.outputPath(name);
+  await file.saveAs(path);
+  return readFile(path);
+}
+
+async function checkReports(page: Page, info: TestInfo, { black, gray, comparisonId }: Ids) {
+  await page
+    .getByRole("navigation", { name: "Основная навигация" })
+    .getByRole("link", { name: "Отчёты" })
+    .click();
+  await expect(page.getByRole("heading", { name: "Отчёты" })).toBeVisible();
+
+  // Отчёты по аудитам: метрики JSON — фактические данные сценария (не константы отчётности).
+  const expected = {
+    [black]: { obs: 8, endpoints: 8, success: 4, findings: 17, mode: "BLACK_BOX" },
+    [gray]: { obs: 12, endpoints: 11, success: 9, findings: 28, mode: "GRAY_BOX" },
+  };
+  for (const [id, e] of Object.entries(expected)) {
+    await page.getByLabel("Выберите завершённый аудит").selectOption(id);
+    const json = JSON.parse(
+      (
+        await download(page, info, "reports-audit", "json", `nulltrace-audit-report-${id}.json`)
+      ).toString("utf-8"),
+    );
+    expect(json.schema_version).toBe("nulltrace-report/1");
+    expect(json.report_type).toBe("audit");
+    expect(json.audit.mode).toBe(e.mode);
+    expect(json.summary.http_observations).toBe(e.obs);
+    expect(json.summary.unique_endpoints).toBe(e.endpoints);
+    expect(json.summary.endpoints_success).toBe(e.success);
+    expect(json.summary.findings).toBe(e.findings);
+    expect(json.findings).toHaveLength(e.findings); // полный результат, не страница UI
+    expect(json.recommendations.length).toBeGreaterThan(0);
+    const pdf = await download(
+      page,
+      info,
+      "reports-audit",
+      "pdf",
+      `nulltrace-audit-report-${id}.pdf`,
+    );
+    expect(pdf.subarray(0, 5).toString("latin1")).toBe("%PDF-");
+    const html = (
+      await download(page, info, "reports-audit", "html", `nulltrace-audit-report-${id}.html`)
+    ).toString("utf-8");
+    expect(html).toContain(id);
+    expect(html).toContain("PASSIVE_ANALYSIS_SCOPE");
+    expect(html).not.toMatch(/<script|\ssrc=|\shref=/i);
+  }
+  await snap(page, "08-reports");
+
+  // Открыть HTML-отчёт по GRAY_BOX в новой вкладке: CSP backend (одна политика), стиль применён.
+  const [popup] = await Promise.all([
+    page.waitForEvent("popup"),
+    page.getByTestId("reports-audit").getByTestId("report-open-html").click(),
+  ]);
+  const errors: string[] = [];
+  popup.on("console", (m) => {
+    if (m.type() === "error") errors.push(m.text());
+  });
+  await popup.waitForLoadState();
+  await expect(popup.getByRole("heading", { name: "Отчёт по аудиту" })).toBeVisible();
+  await expect(popup.locator(".brand-name")).toHaveCSS("color", "rgb(14, 116, 144)");
+  await snap(popup, "09-report-html", false); // документ длинный: только первый экран
+  await popup.close();
+  expect(errors).toEqual([]);
+  const head = await page.request.get(`/api/v1/audits/${gray}/report?format=html`);
+  const csp = head.headersArray().filter((h) => h.name.toLowerCase() === "content-security-policy");
+  expect(csp).toHaveLength(1); // общая CSP приложения не добавляется к документу отчёта
+  expect(csp[0]?.value).toMatch(/^default-src 'none'; style-src 'sha256-/);
+  expect(head.headers()["cache-control"]).toBe("no-store");
+  expect(head.headers()["content-disposition"]).toBe(
+    `inline; filename="nulltrace-audit-report-${gray}.html"`,
+  );
+
+  // Отчёт по сравнению: метрики T-017 и обязательное предупреждение.
+  await page.getByLabel("Выберите сравнение").selectOption(comparisonId);
+  const cmp = JSON.parse(
+    (
+      await download(
+        page,
+        info,
+        "reports-comparison",
+        "json",
+        `nulltrace-comparison-report-${comparisonId}.json`,
+      )
+    ).toString("utf-8"),
+  );
+  expect(cmp.report_type).toBe("comparison");
+  expect(cmp.notices[0].code).toBe("ABSENCE_IS_NOT_REMEDIATION");
+  expect(cmp.endpoint_metrics.unique.jaccard_similarity).toBe(0.727273);
+  expect(cmp.finding_metrics.findings.jaccard_similarity).toBe(0.607143);
+  expect(cmp.finding_metrics.findings.common_count).toBe(17);
+  expect(cmp.finding_metrics.findings.candidate_only_count).toBe(11);
+  expect(cmp.finding_metrics.common_changed).toBe(4);
+  expect(cmp.findings).toHaveLength(28);
+  const cmpHtml = (
+    await download(
+      page,
+      info,
+      "reports-comparison",
+      "html",
+      `nulltrace-comparison-report-${comparisonId}.html`,
+    )
+  ).toString("utf-8");
+  expect(cmpHtml).toContain("ABSENCE_IS_NOT_REMEDIATION");
+  expect(cmpHtml).toContain("0.607143");
+  const cmpPdf = await download(
+    page,
+    info,
+    "reports-comparison",
+    "pdf",
+    `nulltrace-comparison-report-${comparisonId}.pdf`,
+  );
+  expect(cmpPdf.subarray(0, 5).toString("latin1")).toBe("%PDF-");
+  await expectCleanText(page);
+
+  // Скачанный HTML открывается автономно: без backend и интернета, без сетевых запросов.
+  const browser = page.context().browser();
+  if (browser === null) throw new Error("browser context expected");
+  const offline = await browser.newContext({ offline: true });
+  const requests: string[] = [];
+  offline.on("request", (r) => requests.push(r.url()));
+  const view = await offline.newPage();
+  const path = info.outputPath(`nulltrace-comparison-report-${comparisonId}.html`);
+  await view.goto(`file://${path.replace(/\\/g, "/").replace(/^([A-Za-z]):/, "/$1:")}`);
+  await expect(
+    view.getByRole("heading", { name: "Отчёт по дифференциальному сравнению" }),
+  ).toBeVisible();
+  await expect(view.locator(".brand-name")).toHaveCSS("color", "rgb(14, 116, 144)");
+  expect(requests.filter((u) => !u.startsWith("file:"))).toEqual([]);
+  await offline.close();
+}

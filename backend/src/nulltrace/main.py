@@ -29,6 +29,7 @@ from pydantic import BaseModel
 from nulltrace import __version__
 from nulltrace.api.comparison_routes import router as comparison_router
 from nulltrace.api.errors import install_error_handlers
+from nulltrace.api.report_routes import router as report_router
 from nulltrace.api.routes import router as v1_router
 from nulltrace.api.security import ApiGuardMiddleware
 from nulltrace.audits.executor import AuditExecutor, UnavailableExecutor
@@ -42,6 +43,7 @@ from nulltrace.core.process_lock import ControllerLock, lock_path_for_database
 from nulltrace.db.engine import make_engine, make_session_factory
 from nulltrace.db.location import canonical_sqlite_url, resolve_sqlite_database
 from nulltrace.lab.runner_client import LabRunnerExecutor, RunnerClient, UnixSocketTransport
+from nulltrace.reports.service import ReportService
 
 log = logging.getLogger("nulltrace")
 
@@ -96,8 +98,11 @@ def create_app(settings: Settings | None = None, executor: AuditExecutor | None 
     app = FastAPI(title="NULLTRACE", version=__version__, lifespan=lifespan)
     app.state.settings = settings
     app.state.audit_service = service
-    app.state.results_service = ResultsService(factory)
-    app.state.comparison_service = ComparisonService(factory)
+    results_service = ResultsService(factory)
+    comparison_service = ComparisonService(factory)
+    app.state.results_service = results_service
+    app.state.comparison_service = comparison_service
+    app.state.report_service = ReportService(factory, results_service, comparison_service)
     app.state.controller_lock = controller_lock
 
     install_error_handlers(app)
@@ -113,6 +118,7 @@ def create_app(settings: Settings | None = None, executor: AuditExecutor | None 
 
     app.include_router(v1_router)
     app.include_router(comparison_router)
+    app.include_router(report_router)
     return app
 
 

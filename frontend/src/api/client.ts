@@ -152,3 +152,49 @@ export async function request<T>(
   }
   return { status: response.status, data: parsed as T };
 }
+
+/** Тайм-аут формирования отчёта (PDF до ≈ 15 с по лимитам backend, D-023). */
+export const REPORT_TIMEOUT_MS = 60_000;
+
+/**
+ * Загрузка файла (отчёта) без автоматических повторов. Успешный ответ — Blob (содержимое не
+ * разбирается и не журналируется); ошибка — тот же безопасный разбор JSON-тела, что у `request`.
+ */
+export async function requestFile(
+  path: string,
+  options: Pick<RequestOptions, "query" | "signal" | "timeoutMs"> = {},
+): Promise<Blob> {
+  const { query, signal, timeoutMs = REPORT_TIMEOUT_MS } = options;
+  const timeout = AbortSignal.timeout(timeoutMs);
+  const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
+  let response: Response;
+  try {
+    response = await fetch(`${API_PREFIX}${path}${buildQuery(query)}`, {
+      method: "GET",
+      signal: combined,
+      credentials: "same-origin",
+      cache: "no-store",
+      redirect: "error",
+    });
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    if (timeout.aborted) throw new ApiError("timeout", null, null, []);
+    throw new ApiError("network", null, null, []);
+  }
+  if (!response.ok) {
+    let parsed: unknown = null;
+    try {
+      parsed = await response.json();
+    } catch {
+      // тело ошибки не JSON — остаётся только HTTP-статус
+    }
+    throw parseErrorBody(response.status, parsed);
+  }
+  try {
+    return await response.blob();
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    if (timeout.aborted) throw new ApiError("timeout", response.status, null, []);
+    throw new ApiError("network", response.status, null, []);
+  }
+}

@@ -18,6 +18,7 @@ const NAV = [
   { to: "/targets", label: t.nav.targets, icon: TargetIcon, end: false },
   { to: "/audits", label: t.nav.audits, icon: Activity, end: false },
   { to: "/comparisons", label: t.nav.comparisons, icon: GitCompareArrows, end: false },
+  { to: "/reports", label: t.nav.reports, icon: FileText, end: false },
 ];
 
 export function BackendStatus() {
@@ -89,15 +90,6 @@ export function Layout() {
               {label}
             </NavLink>
           ))}
-          <span
-            className="flex cursor-not-allowed items-center gap-3 rounded-md px-3 py-2.5 text-sm whitespace-nowrap text-slate-500"
-            aria-disabled="true"
-            title={t.nav.reportsUnavailable}
-          >
-            <FileText className="size-4.5" aria-hidden />
-            {t.nav.reports}
-            <span className="chip border-ink-600 text-[0.65rem] text-slate-500">T-019</span>
-          </span>
         </nav>
       </aside>
       <div className="min-w-0">

@@ -6,6 +6,7 @@ import { ModeBadge, StatusBadge } from "../components/Badges";
 import { Callout, ErrorBox, Loading } from "../components/Feedback";
 import type { QueryState } from "../hooks/useApiQuery";
 import { PageHeader, Panel } from "../components/Layout";
+import { ReportActions } from "../components/ReportActions";
 import { useApiQuery } from "../hooks/useApiQuery";
 import { useMutation } from "../hooks/useMutation";
 import { useSyncGuard } from "../hooks/useSyncGuard";
@@ -56,6 +57,11 @@ function AuditDetail({ auditId }: { auditId: string }) {
       />
       {audit.error && <ErrorBox error={audit.error} onRetry={audit.reload} />}
       <AuditHeader audit={a} query={audit} />
+      {a.status === "COMPLETED" && (
+        <Panel title={t.reports.actions} testId="audit-report">
+          <ReportActions kind="audit" id={a.id} />
+        </Panel>
+      )}
       {a.status === "COMPLETED" ? (
         <AuditResults auditId={a.id} />
       ) : (

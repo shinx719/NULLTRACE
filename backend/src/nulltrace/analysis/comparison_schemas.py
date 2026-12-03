@@ -22,6 +22,16 @@ ALGORITHM_VERSION = "nulltrace-diff/1"
 # Версии нормализации, результаты которых алгоритм умеет сравнивать (D-021).
 SUPPORTED_NORMALIZATION_VERSIONS = frozenset({"nulltrace-norm/1"})
 
+# Обязательное предупреждение интерпретации сравнения (REQ-027): API (T-017), UI (T-018),
+# отчёты (T-019).
+ABSENCE_NOTICE_CODE = "ABSENCE_IS_NOT_REMEDIATION"
+ABSENCE_NOTICE_MESSAGE = (
+    "Отсутствие находки или endpoint в candidate не означает устранения уязвимости: возможны "
+    "другой уровень доступа (режим аудита), иное покрытие сценария или недетерминизм анализа. "
+    "Сравнение характеризует наблюдаемую поверхность и результаты конкретных сценариев, а не "
+    "полную безопасность приложения."
+)
+
 
 class DiffGroup(enum.StrEnum):
     BASELINE_ONLY = "BASELINE_ONLY"  # наблюдается только в baseline

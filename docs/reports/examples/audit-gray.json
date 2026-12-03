@@ -1,0 +1,315 @@
+{
+  "schema_version": "nulltrace-report/1",
+  "report_type": "audit",
+  "generated_at": "2026-12-03T10:04:23Z",
+  "versions": {
+    "platform": "0.1.0",
+    "engine": "zap/2.17.1 pscan/0.6.0 pscanrules/79.0.0",
+    "scenario": "training-lab-v1/scenario-1",
+    "normalization": "nulltrace-norm/1",
+    "comparison_algorithm": null
+  },
+  "target": {
+    "id": "f5dd3e16-a976-4c1b-b0eb-6f7228c59d3d",
+    "name": "Учебный стенд NULLTRACE",
+    "lab_profile_id": "training-lab-v1"
+  },
+  "audit": {
+    "id": "02a02cdd-7433-4687-b4bb-fd5748e6e846",
+    "mode": "GRAY_BOX",
+    "status": "COMPLETED",
+    "created_at": "2026-12-03T10:04:21.881517Z",
+    "started_at": "2026-12-03T10:04:21.897583Z",
+    "finished_at": "2026-12-03T10:04:21.897583Z",
+    "engine_version": "zap/2.17.1 pscan/0.6.0 pscanrules/79.0.0",
+    "scenario_version": "training-lab-v1/scenario-1",
+    "normalization_version": "nulltrace-norm/1"
+  },
+  "limited_data": false,
+  "summary": {
+    "http_observations": 12,
+    "unique_endpoints": 11,
+    "endpoints_success": 9,
+    "endpoints_redirect": 2,
+    "endpoints_access_denied": 1,
+    "endpoints_other": 0,
+    "findings": 3,
+    "unique_rules": 3,
+    "by_severity": [
+      {
+        "severity": "HIGH",
+        "count": 0
+      },
+      {
+        "severity": "MEDIUM",
+        "count": 2
+      },
+      {
+        "severity": "LOW",
+        "count": 0
+      },
+      {
+        "severity": "INFO",
+        "count": 1
+      },
+      {
+        "severity": "UNKNOWN",
+        "count": 0
+      }
+    ],
+    "by_confidence": [
+      {
+        "confidence": "CONFIRMED",
+        "count": 0
+      },
+      {
+        "confidence": "HIGH",
+        "count": 1
+      },
+      {
+        "confidence": "MEDIUM",
+        "count": 1
+      },
+      {
+        "confidence": "LOW",
+        "count": 1
+      },
+      {
+        "confidence": "UNKNOWN",
+        "count": 0
+      }
+    ]
+  },
+  "findings": [
+    {
+      "fingerprint": "zap:v1:91462883cd88cbb3e6aa3fc917b5e58c496923975df38a767fe248f798b22508",
+      "engine": "zap",
+      "rule_id": "10038-1",
+      "title": "Content Security Policy (CSP) Header Not Set",
+      "severity": "MEDIUM",
+      "confidence": "HIGH",
+      "cwe_id": 693,
+      "method": "GET",
+      "path": "/account",
+      "status_code": 401,
+      "observed_statuses": [
+        200,
+        401
+      ],
+      "occurrences": 2,
+      "attributes_consistent": false,
+      "variants": [
+        {
+          "status_code": 200,
+          "severity": "LOW",
+          "confidence": "HIGH",
+          "cwe_id": 693
+        },
+        {
+          "status_code": 401,
+          "severity": "MEDIUM",
+          "confidence": "HIGH",
+          "cwe_id": 693
+        }
+      ],
+      "remediation": "Заголовок Content-Security-Policy не задан, браузер не ограничивает источники скриптов, стилей и фреймов. Задайте ограничительную политику, например: default-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'. Новую политику проверяйте сначала в режиме Content-Security-Policy-Report-Only. Проверка: заголовок присутствует в HTML-ответах, приложение работает без нарушений политики. Пассивная находка: признак в ответе приложения, а не доказанная эксплуатируемая уязвимость. Описание правила: https://www.zaproxy.org/docs/alerts/10038-1/"
+    },
+    {
+      "fingerprint": "zap:v1:cca8c451671d93cfe3b2f9674d3de8f41331c121125546fbc2178bacd7de573b",
+      "engine": "zap",
+      "rule_id": "10020-1",
+      "title": "Anti-clickjacking Header",
+      "severity": "MEDIUM",
+      "confidence": "MEDIUM",
+      "cwe_id": 1021,
+      "method": "GET",
+      "path": "/",
+      "status_code": 200,
+      "observed_statuses": [
+        200
+      ],
+      "occurrences": 1,
+      "attributes_consistent": true,
+      "variants": [
+        {
+          "status_code": 200,
+          "severity": "MEDIUM",
+          "confidence": "MEDIUM",
+          "cwe_id": 1021
+        }
+      ],
+      "remediation": "Ответ не запрещает встраивание страницы во фрейм другого сайта (clickjacking). Задайте для всех HTML-ответов заголовок Content-Security-Policy с директивой frame-ancestors 'none' (или 'self', если встраивание в пределах сайта необходимо); для старых браузеров дополнительно X-Frame-Options: DENY (или SAMEORIGIN). Проверка: заголовок присутствует в ответах всех страниц, повторный пассивный анализ не сообщает правило. Пассивная находка: признак в ответе приложения, а не доказанная эксплуатируемая уязвимость. Описание правила: https://www.zaproxy.org/docs/alerts/10020-1/"
+    },
+    {
+      "fingerprint": "zap:v1:0dbbe7883c451cbffe8fb3bfb009b710cfd72c1b4960ac34455c52949347c837",
+      "engine": "zap",
+      "rule_id": "10202",
+      "title": "Absence of Anti-CSRF Tokens",
+      "severity": "INFO",
+      "confidence": "LOW",
+      "cwe_id": 352,
+      "method": "GET",
+      "path": "/login",
+      "status_code": 200,
+      "observed_statuses": [
+        200
+      ],
+      "occurrences": 1,
+      "attributes_consistent": true,
+      "variants": [
+        {
+          "status_code": 200,
+          "severity": "INFO",
+          "confidence": "LOW",
+          "cwe_id": 352
+        }
+      ],
+      "remediation": "HTML-форма не содержит анти-CSRF токена, распознаваемого правилом. Для форм, изменяющих состояние, используйте непредсказуемый токен, привязанный к сессии и проверяемый сервером, и cookie сессии с атрибутом SameSite. Правило не проверяет, эксплуатируема ли форма: форма входа и защита SameSite=Strict требуют оценки вручную. Проверка: запрос без корректного токена отклоняется сервером. Пассивная находка: признак в ответе приложения, а не доказанная эксплуатируемая уязвимость. Описание правила: https://www.zaproxy.org/docs/alerts/10202/"
+    }
+  ],
+  "endpoints": [
+    {
+      "method": "GET",
+      "path": "/",
+      "statuses": [
+        200
+      ],
+      "success": true,
+      "redirect": false,
+      "access_denied": false
+    },
+    {
+      "method": "GET",
+      "path": "/about",
+      "statuses": [
+        200
+      ],
+      "success": true,
+      "redirect": false,
+      "access_denied": false
+    },
+    {
+      "method": "GET",
+      "path": "/account",
+      "statuses": [
+        200,
+        401
+      ],
+      "success": true,
+      "redirect": false,
+      "access_denied": true
+    },
+    {
+      "method": "GET",
+      "path": "/account/documents",
+      "statuses": [
+        200
+      ],
+      "success": true,
+      "redirect": false,
+      "access_denied": false
+    },
+    {
+      "method": "GET",
+      "path": "/account/documents/doc-001",
+      "statuses": [
+        200
+      ],
+      "success": true,
+      "redirect": false,
+      "access_denied": false
+    },
+    {
+      "method": "GET",
+      "path": "/account/profile",
+      "statuses": [
+        200
+      ],
+      "success": true,
+      "redirect": false,
+      "access_denied": false
+    },
+    {
+      "method": "GET",
+      "path": "/account/stats",
+      "statuses": [
+        200
+      ],
+      "success": true,
+      "redirect": false,
+      "access_denied": false
+    },
+    {
+      "method": "GET",
+      "path": "/login",
+      "statuses": [
+        200
+      ],
+      "success": true,
+      "redirect": false,
+      "access_denied": false
+    },
+    {
+      "method": "POST",
+      "path": "/login",
+      "statuses": [
+        303
+      ],
+      "success": false,
+      "redirect": true,
+      "access_denied": false
+    },
+    {
+      "method": "POST",
+      "path": "/logout",
+      "statuses": [
+        303
+      ],
+      "success": false,
+      "redirect": true,
+      "access_denied": false
+    },
+    {
+      "method": "GET",
+      "path": "/services",
+      "statuses": [
+        200
+      ],
+      "success": true,
+      "redirect": false,
+      "access_denied": false
+    }
+  ],
+  "recommendations": [
+    {
+      "engine": "zap",
+      "rule_id": "10020-1",
+      "title": "Anti-clickjacking Header",
+      "max_severity": "MEDIUM",
+      "findings": 1,
+      "remediation": "Ответ не запрещает встраивание страницы во фрейм другого сайта (clickjacking). Задайте для всех HTML-ответов заголовок Content-Security-Policy с директивой frame-ancestors 'none' (или 'self', если встраивание в пределах сайта необходимо); для старых браузеров дополнительно X-Frame-Options: DENY (или SAMEORIGIN). Проверка: заголовок присутствует в ответах всех страниц, повторный пассивный анализ не сообщает правило. Пассивная находка: признак в ответе приложения, а не доказанная эксплуатируемая уязвимость. Описание правила: https://www.zaproxy.org/docs/alerts/10020-1/"
+    },
+    {
+      "engine": "zap",
+      "rule_id": "10038-1",
+      "title": "Content Security Policy (CSP) Header Not Set",
+      "max_severity": "MEDIUM",
+      "findings": 1,
+      "remediation": "Заголовок Content-Security-Policy не задан, браузер не ограничивает источники скриптов, стилей и фреймов. Задайте ограничительную политику, например: default-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'. Новую политику проверяйте сначала в режиме Content-Security-Policy-Report-Only. Проверка: заголовок присутствует в HTML-ответах, приложение работает без нарушений политики. Пассивная находка: признак в ответе приложения, а не доказанная эксплуатируемая уязвимость. Описание правила: https://www.zaproxy.org/docs/alerts/10038-1/"
+    },
+    {
+      "engine": "zap",
+      "rule_id": "10202",
+      "title": "Absence of Anti-CSRF Tokens",
+      "max_severity": "INFO",
+      "findings": 1,
+      "remediation": "HTML-форма не содержит анти-CSRF токена, распознаваемого правилом. Для форм, изменяющих состояние, используйте непредсказуемый токен, привязанный к сессии и проверяемый сервером, и cookie сессии с атрибутом SameSite. Правило не проверяет, эксплуатируема ли форма: форма входа и защита SameSite=Strict требуют оценки вручную. Проверка: запрос без корректного токена отклоняется сервером. Пассивная находка: признак в ответе приложения, а не доказанная эксплуатируемая уязвимость. Описание правила: https://www.zaproxy.org/docs/alerts/10202/"
+    }
+  ],
+  "notices": [
+    {
+      "code": "PASSIVE_ANALYSIS_SCOPE",
+      "message": "Отчёт основан на пассивном анализе HTTP-трафика зарегистрированного сценария в изолированной учебной лаборатории. Пассивная находка — признак в ответе приложения, а не доказанная эксплуатируемая уязвимость. Активные проверки не выполнялись; покрытие ограничено маршрутами и действиями сценария."
+    }
+  ]
+}
