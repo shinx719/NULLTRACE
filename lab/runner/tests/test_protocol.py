@@ -109,7 +109,7 @@ def test_size_limit() -> None:
 
 
 def test_encode_is_single_line_and_bounded() -> None:
-    data = encode({"ok": True, "x": "строка\nс переводом"})
+    data = encode({"ok": True, "x": "строка\nс переводом"})  # noqa: RUF001 - русский текст (кириллица намеренно)
     assert data.endswith(b"\n") and data.count(b"\n") == 1
     huge = encode({"ok": True, "x": "a" * (MAX_MESSAGE_BYTES * 2)})
     assert len(huge) <= MAX_MESSAGE_BYTES and b"TOO_LARGE" in huge

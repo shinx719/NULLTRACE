@@ -233,3 +233,34 @@ Docker и containerd физически хранятся в `D:\WSL\Ubuntu-24.04
   - Источник: `https://nodejs.org/dist/v26.14.0/node-v26.14.0-x64.msi`; winget сообщил «Successfully verified installer hash».
   - `node --version` → v26.14.0, `npm --version` → 11.21.3, путь `C:\Program Files\nodejs\node.exe`.
   - На C: занято ≈188 МБ.
+
+## 10. T-010: закреплённые базовые образы (проверено 2026-12-03)
+
+Все `FROM` во всех Dockerfile (включая многоэтапные сборки) закреплены по digest: `образ:тег@sha256:…`. Тег оставлен
+для читаемости; Docker использует только digest. Digest получены из официальных реестров командой
+`docker buildx imagetools inspect <образ:тег>` (Docker Engine 29.10.1, WSL2, `x86_64`); версии внутри образов
+проверены запуском. Релизное окружение — `linux/amd64` (машина владельца, WSL2); для многоархитектурных образов
+закреплён digest индекса (OCI image index), в который входит `linux/amd64`. Проверку закрепления выполняет
+тест `backend/tests/test_t010_image_pins.py` (каждый `FROM` закреплён и его digest записан в этой таблице).
+
+| Образ (исходный тег) | Источник | Digest (закреплён) | `linux/amd64` manifest | Содержимое (проверено) | Где |
+|---|---|---|---|---|---|
+| `python:3.12-slim` | Docker Hub, официальный образ | `sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016` (index) | `sha256:4a68d3169325c47e1bafbb86425220f03fbdff6f079a419e8d39407183288217` | Python 3.12.16, Debian 13 | backend, lab-runner, training-app (build, runtime) |
+| `ghcr.io/astral-sh/uv:0.13.6` | GHCR, astral-sh (официальный) | `sha256:af22a52f5eafef3d78e551599d405c02df61919d18028f0cea8eda93bc9986d0` (index) | `sha256:8b7774a14bb3abde914fda03efcb83f1f7e9163124e5c13e7fb4cc825293f5fa` | uv 0.13.6 | backend, lab-runner, training-app (стадия `uv`) |
+| `node:26-alpine` | Docker Hub, официальный образ | `sha256:0b8e30cad39525bc7475b098af04fae90f37a981945a51bc129288087ec9129f` (index) | `sha256:54087a09bf3fb5524a8fae824de850b332bf914cdeb4a7335896ad3eff534923` | Node v26.14.0, Alpine 3.24 | frontend (build) |
+| `nginxinc/nginx-unprivileged:1.29-alpine` | Docker Hub, NGINX Inc. | `sha256:0c79d56aee561a1d81c63f00eee5fb5fe29279560cdc55e91425133104c7fbe6` (index) | `sha256:8059701048a6cc7d64e8ab2812a44be70161bfa9ecfc01d69e95b8ff2a648705` | nginx 1.29.8, Alpine 3.23 | frontend (runtime) |
+| `ghcr.io/zaproxy/zaproxy` (ZAP 2.17.1; закреплён в T-015, D-019) | GHCR, zaproxy (официальный) | `sha256:e9421ba95e28b0a901738be36ef3bc5697844185b839e1ae12ff1089a85821bc` (manifest одной платформы) | тот же | ZAP 2.17.1, Temurin 17.0.21.1 | lab/zap |
+
+Образы проекта (`nulltrace-*:dev`) собираются локально из этих баз; внешних образов приложения в Compose нет.
+GitHub Actions в CI закреплены по SHA коммита (с комментарием версии).
+
+**Порядок контролируемого обновления базового образа:**
+
+1. Отдельная ветка и PR (D-005); одно обновление образа — одно изменение.
+2. `docker buildx imagetools inspect <образ:тег>` — получить digest индекса из официального реестра; убедиться, что
+   индекс содержит `linux/amd64`.
+3. Запустить образ и записать фактические версии (Python, Node, nginx, uv, ZAP, ОС).
+4. Обновить `FROM` и эту таблицу (дата проверки, digest, версии); `uv.lock` и `package-lock.json` не менять без
+   отдельной необходимости.
+5. Полный CI (7 jobs), включая лабораторию; аудит образа (`docs/release/`), проверка лицензий.
+6. Для ZAP — дополнительно сверка `lab/zap/addons.txt` и версии движка в D-019 (`APPROVED_ANALYSIS_ENGINE`).

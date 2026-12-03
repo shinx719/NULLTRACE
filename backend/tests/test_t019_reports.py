@@ -415,11 +415,11 @@ def test_untrusted_strings_are_escaped_and_long_cyrillic_text_fits(lab: Lab) -> 
     text, _ = pdf_text(get(lab, f"/v1/audits/{audit_id}/report?format=pdf").content)
     assert "<script>alert" in text  # в PDF — только текст
 
-    long_name = "Учебная цель с очень длинным названием " * 5
+    long_name = "Учебная цель с очень длинным названием " * 5  # noqa: RUF001 - русский текст (кириллица намеренно)
     long_target = new_target(lab.client, long_name.strip()[:200])["id"]
     audit2 = lab.run("BLACK_BOX", BLACK_FINDINGS, target_id=long_target)
     text, _ = pdf_text(get(lab, f"/v1/audits/{audit2}/report?format=pdf").content)
-    assert "Учебная цель с очень длинным" in text
+    assert "Учебная цель с очень длинным" in text  # noqa: RUF001 - русский текст (кириллица намеренно)
     assert audit2 in text  # длинный UUID не обрезан
 
 
