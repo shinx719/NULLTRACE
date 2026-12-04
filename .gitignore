@@ -51,6 +51,11 @@ backend/data/
 
 # Локальные секреты учебной лаборатории (D-012)
 lab/.secrets/
+# Разработка v0.2.0 (T-024): секреты, подтверждения областей, резервные копии
+lab/.secrets-v02dev/
+web/.secrets-v02dev/
+web/.attest-v02dev/
+backups-v02dev/
 
 # Playwright (T-018): результаты прогонов не коммитятся
 frontend/test-results/

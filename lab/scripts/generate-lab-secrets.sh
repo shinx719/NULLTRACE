@@ -9,9 +9,12 @@
 # Использование (из корня репозитория):
 #   bash lab/scripts/generate-lab-secrets.sh [--force]
 #   bash lab/scripts/generate-lab-secrets.sh --remove   # удалить (например, после CI)
+# Каталог — LAB_SECRETS_DIR (по умолчанию lab/.secrets — v0.1.0). Разработка v0.2.0 (T-024):
+#   LAB_SECRETS_DIR=lab/.secrets-v02dev bash lab/scripts/generate-lab-secrets.sh
 set -euo pipefail
 
-DIR="lab/.secrets"
+DIR="${LAB_SECRETS_DIR:-lab/.secrets}"
+case "${DIR}" in lab/.secrets|lab/.secrets-v02dev) ;; *) echo "FAIL: недопустимый LAB_SECRETS_DIR" >&2; exit 1;; esac
 FILE="${DIR}/lab_credentials.json"
 KEY_FILE="${DIR}/zap_api_key"
 

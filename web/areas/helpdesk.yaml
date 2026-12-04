@@ -1,0 +1,72 @@
+# Область оценки «helpdesk» (T-024; D-025, архитектура v0.2.0 §6.2): ровно три участника в одной сети —
+# стенд и временные синтетические зонды на местах web-executor и web-zap (до T-027/T-028).
+# Сеть: bridge, internal, режим шлюза isolated (IPv4 и IPv6), IPv6 выключен, портов на хосте нет.
+# Управление и проверка — web/scripts/area-check.sh (up|check|verify|down helpdesk).
+name: nulltrace-v02dev-area-helpdesk
+
+x-hardening: &hardening
+  read_only: true
+  cap_drop: ["ALL"]
+  security_opt: ["no-new-privileges:true"]
+  restart: "no"
+  tmpfs:
+    - /tmp:size=8m,mode=1777
+
+x-probe: &probe
+  <<: *hardening
+  build:
+    context: ../probe
+  image: nulltrace-area-probe:v02dev
+  networks: [area]
+  cpus: 0.25
+  mem_limit: 64m
+  pids_limit: 32
+
+services:
+  stand:
+    <<: *hardening
+    build:
+      context: ../stands/helpdesk
+    image: nulltrace-stand-helpdesk:v02dev
+    labels:
+      org.nulltrace.area: helpdesk
+      org.nulltrace.area.role: stand
+    networks:
+      area:
+        aliases: [stand-helpdesk]
+    volumes:
+      - ../probe/probe.py:/opt/nt-probe/probe.py:ro
+    environment:
+      STAND_CREDENTIALS_FILE: /run/secrets/stand_credentials
+    secrets: [stand_credentials]
+    cpus: 0.5
+    mem_limit: 128m
+    pids_limit: 64
+
+  executor-probe:
+    <<: *probe
+    labels:
+      org.nulltrace.area: helpdesk
+      org.nulltrace.area.role: executor
+
+  zap-probe:
+    <<: *probe
+    labels:
+      org.nulltrace.area: helpdesk
+      org.nulltrace.area.role: zap
+
+networks:
+  area:
+    driver: bridge
+    internal: true
+    enable_ipv6: false
+    driver_opts:
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
+      com.docker.network.bridge.gateway_mode_ipv6: isolated
+    labels:
+      org.nulltrace.area: helpdesk
+
+secrets:
+  stand_credentials:
+    # Локальный файл вне Git: bash web/scripts/generate-stand-secrets.sh (каталог web/.secrets-v02dev).
+    file: ../.secrets-v02dev/helpdesk/stand_credentials.json

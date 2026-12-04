@@ -1,0 +1,18 @@
+# Разработка v0.2.0 (T-024, REQ-117, D-025 п. 10): изоляция от стабильной v0.1.0.
+# Используется только вместе с compose.yaml (и compose.lab.yaml + compose.lab.v02dev.yaml для лаборатории):
+#   bash scripts/v02dev/dc.sh up --build --detach --wait          # предпочтительно (проверка конфигурации)
+# Отличия от v0.1.0: имя проекта nulltrace-v02dev (свои volume и сети), теги образов :v02dev (образы :dev
+# стабильной версии не перезаписываются), порты 127.0.0.1:28000/28080. Остальная конфигурация — без изменений.
+name: nulltrace-v02dev
+
+services:
+  migrate:
+    image: nulltrace-backend:v02dev
+  backend:
+    image: nulltrace-backend:v02dev
+    ports: !override
+      - "127.0.0.1:28000:8000"
+  frontend:
+    image: nulltrace-frontend:v02dev
+    ports: !override
+      - "127.0.0.1:28080:8080"

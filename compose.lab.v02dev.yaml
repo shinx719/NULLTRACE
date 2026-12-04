@@ -1,0 +1,16 @@
+# Лаборатория в разработке v0.2.0 (T-024): только вместе с compose.yaml, compose.lab.yaml и compose.v02dev.yaml.
+# Теги образов :v02dev и отдельный каталог секретов lab/.secrets-v02dev
+# (создаётся: LAB_SECRETS_DIR=lab/.secrets-v02dev bash lab/scripts/generate-lab-secrets.sh).
+services:
+  training-app:
+    image: nulltrace-training-app:v02dev
+  lab-runner:
+    image: nulltrace-lab-runner:v02dev
+  zap:
+    image: nulltrace-zap:v02dev
+
+secrets:
+  lab_credentials:
+    file: ./lab/.secrets-v02dev/lab_credentials.json
+  zap_api_key:
+    file: ./lab/.secrets-v02dev/zap_api_key

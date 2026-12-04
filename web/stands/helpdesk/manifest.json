@@ -1,0 +1,23 @@
+{
+  "schema": "web-stand/1",
+  "stand_id": "helpdesk",
+  "display_name": "Синтетический стенд «Служба поддержки»",
+  "origin": {"scheme": "http", "host": "stand-helpdesk", "port": 8080},
+  "routes": [
+    {"route_id": "home", "method": "GET", "path_template": "/", "params": {}},
+    {"route_id": "login-form", "method": "GET", "path_template": "/login", "params": {}},
+    {"route_id": "account", "method": "GET", "path_template": "/account", "params": {}},
+    {"route_id": "tickets", "method": "GET", "path_template": "/tickets", "params": {}},
+    {"route_id": "ticket", "method": "GET", "path_template": "/tickets/{id:uuid}", "params": {"id": "5a9e2d7c-1b3f-4c6d-8e0a-7f6b5c4d3e02"}}
+  ],
+  "auth": {
+    "kind": "FORM_TEST_SESSION",
+    "secret_slot": "test-session",
+    "form_fields": {"username": "username", "password": "password"},
+    "login": {"method": "POST", "path": "/login", "expected_status": 303},
+    "verify": {"method": "GET", "path": "/account", "expected_status": 200},
+    "logout": {"method": "POST", "path": "/logout", "expected_status": 303},
+    "post_logout_verify": {"method": "GET", "path": "/account", "expected_status": 401}
+  },
+  "limits": {"max_response_bytes": 65536}
+}

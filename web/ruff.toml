@@ -1,0 +1,19 @@
+# Ruff для инфраструктуры v0.2.0 (T-024): web/ и scripts/v02dev/. Правила — как у backend (pyproject.toml).
+# Запуск из корня репозитория (ruff из окружения backend; пути per-file-ignores — от текущего каталога):
+#   uv run --project backend ruff check --config web/ruff.toml web scripts/v02dev
+#   uv run --project backend ruff format --config web/ruff.toml --check web scripts/v02dev
+line-length = 100
+target-version = "py312"
+
+[lint]
+select = ["E", "W", "F", "I", "B", "UP", "S", "N", "SIM", "RUF"]
+ignore = ["RUF002", "RUF003"]
+
+[lint.per-file-ignores]
+# Сообщения оператору и тексты синтетических стендов на русском (RUF001); вызов docker/ip из PATH на хосте
+# Docker с фиксированными аргументами, без оболочки (S603/S607).
+"web/scripts/area_inspect.py" = ["RUF001", "S603", "S607"]
+"scripts/v02dev/compose_guard.py" = ["RUF001"]
+"web/tools/stand_manifest.py" = ["RUF001"]
+"web/stands/*/app.py" = ["RUF001"]
+"**/test_*.py" = ["S101", "RUF001"]
