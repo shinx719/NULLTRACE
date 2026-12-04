@@ -104,3 +104,8 @@
 | REQ-031 (отчёты по аудиту и сравнению с рекомендациями, без сети и секретов), REQ-032 (JSON со схемой `nulltrace-report/1`), REQ-027 (`ABSENCE_IS_NOT_REMEDIATION` в отчётах), REQ-040 (нет секретов и сырых данных, отчёты не хранятся), REQ-046 (лимиты генерации) | T-019 (`ARCHITECTURE.md` §13, D-023, `docs/API.md` «Отчёты», `backend/tests/test_t019_reports.py`, E2E `frontend/e2e`) | ACCEPTED |
 | REQ-040 (проверка 9 поверхностей с положительным контролем), REQ-050 (CI 7/7 на `main`, post-merge run 47275530581), REQ-051 (сквозной BLACK_BOX → GRAY_BOX → сравнение на реальном ZAP) | T-020 (`docs/release/`, D-024; `release-e2e-check.sh`, `hardening_check.py`, `security-probe.sh`, `offline-check.sh`, `compose-persistence-check.sh`) | ACCEPTED; выпуск v0.1.0 |
 | REQ-028 (SHOULD, импорт HAR) | отложено: не входит в T-015 (нужны собственный разбор и обезличивание файла; основной путь — трафик сценария) | — |
+
+## 9. Предложения v0.2.0 (PROPOSED, не утверждены)
+
+T-023 предлагает требования REQ-101…REQ-118 для динамических целей — `docs/architecture/V0.2.0.md` §13
+(D-025 PROPOSED). Они не действуют до утверждения и не изменяют требования v0.1.0 выше.
