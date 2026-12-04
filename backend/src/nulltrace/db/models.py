@@ -245,7 +245,7 @@ class Endpoint(Base):
     @validates("path")
     def _validate_path(self, _key: str, value: str) -> str:
         if not value.startswith("/") or "?" in value or "#" in value or len(value) > PATH_MAX:
-            raise ValueError("path: только путь, начинающийся с '/', без query и фрагмента")
+            raise ValueError("path: только путь, начинающийся с '/', без query и фрагмента")  # noqa: RUF001 - русский текст (кириллица намеренно)
         return value
 
 

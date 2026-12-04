@@ -125,7 +125,10 @@ def main() -> int:
         if maintenance.is_alive():
             log.warning("zap maintenance thread did not finish in time")
         # D2: блокировка снимается только при подтверждённой остановке; иначе — ОС при выходе.
-        stopped = finish_shutdown(engine, server, socket_path, lock, STOP_GRACE_S)
+        # Незавершившийся поток обслуживания ZAP — тоже неподтверждённая остановка (T-020, PR #7).
+        stopped = finish_shutdown(
+            engine, server, socket_path, lock, STOP_GRACE_S, background=(maintenance,)
+        )
     return 0 if stopped else 2
 
 

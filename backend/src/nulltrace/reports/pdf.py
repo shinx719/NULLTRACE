@@ -455,8 +455,8 @@ def render_audit_pdf(r: AuditReport) -> bytes:
         [
             ("HTTP-наблюдений", s.http_observations),
             ("Уникальных endpoints", s.unique_endpoints),
-            ("Endpoints с 2xx", s.endpoints_success),
-            ("Endpoints с 401/403", s.endpoints_access_denied),
+            ("Endpoints с 2xx", s.endpoints_success),  # noqa: RUF001 - русский текст (кириллица намеренно)
+            ("Endpoints с 401/403", s.endpoints_access_denied),  # noqa: RUF001 - русский текст (кириллица намеренно)
             ("Логических находок", s.findings),
             ("Уникальных правил", s.unique_rules),
         ]
@@ -626,9 +626,9 @@ def render_comparison_pdf(r: ComparisonReport) -> bytes:
                 str(em.unique.baseline_count),
                 str(em.unique.candidate_count),
             ],
-            ["Endpoints с 2xx", str(em.success.baseline_count), str(em.success.candidate_count)],
+            ["Endpoints с 2xx", str(em.success.baseline_count), str(em.success.candidate_count)],  # noqa: RUF001 - русский текст (кириллица намеренно)
             [
-                "Endpoints с 401/403",
+                "Endpoints с 401/403",  # noqa: RUF001 - русский текст (кириллица намеренно)
                 str(em.access_denied.baseline_count),
                 str(em.access_denied.candidate_count),
             ],
@@ -647,7 +647,7 @@ def render_comparison_pdf(r: ComparisonReport) -> bytes:
             ("Только в baseline", fm.findings.baseline_only_count),
             ("Только в candidate", fm.findings.candidate_only_count),
             ("Изменившиеся общие находки", fm.common_changed),
-            ("Общие endpoints с изменением кодов", em.common_statuses_changed),
+            ("Общие endpoints с изменением кодов", em.common_statuses_changed),  # noqa: RUF001 - русский текст (кириллица намеренно)
         ]
     )
     pdf.h2("2. Методология сравнения")
@@ -672,8 +672,8 @@ def render_comparison_pdf(r: ComparisonReport) -> bytes:
         ],
         [
             _set_row("Уникальные endpoints", em.unique),
-            _set_row("Endpoints с 2xx", em.success),
-            _set_row("Endpoints с 401/403", em.access_denied),
+            _set_row("Endpoints с 2xx", em.success),  # noqa: RUF001 - русский текст (кириллица намеренно)
+            _set_row("Endpoints с 401/403", em.access_denied),  # noqa: RUF001 - русский текст (кириллица намеренно)
             _set_row("Логические находки", fm.findings),
             _set_row("Уникальные правила", fm.unique_rules),
         ],
@@ -694,7 +694,7 @@ def render_comparison_pdf(r: ComparisonReport) -> bytes:
             "Только B",
             "Только C",
             "Общие без смены",
-            "Сменили с",
+            "Сменили с",  # noqa: RUF001 - русский текст (кириллица намеренно)
             "Сменили на",
             "Относительное изменение",
         ],
@@ -768,7 +768,7 @@ def render_comparison_pdf(r: ComparisonReport) -> bytes:
     _findings_block(pdf, groups[DiffGroup.COMMON], "4.3", "Общих находок нет.")
     pdf.h3("4.4. Изменившиеся общие находки")
     pdf.para(
-        f"Общих находок с изменившимися атрибутами: {len(changed)}. Подробности — в разделах 3.5 "
+        f"Общих находок с изменившимися атрибутами: {len(changed)}. Подробности — в разделах 3.5 "  # noqa: RUF001 - русский текст (кириллица намеренно)
         "и 4.3 (поле «Изменившиеся атрибуты»)."
     )
     pdf.h3("4.5. Различия endpoints")

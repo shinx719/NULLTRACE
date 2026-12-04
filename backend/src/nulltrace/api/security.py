@@ -12,8 +12,12 @@
 4. **Неожиданные исключения** перехватываются здесь и не доходят до Starlette/Uvicorn: ответ 500
    `INTERNAL_ERROR`, в журнал — только имя типа исключения, без текста и traceback.
 5. **Журнал доступа** (`nulltrace.access`): метод, **шаблон маршрута** (например,
-   `/v1/audits/{audit_id}/start`) либо `<unmatched>`/`<rejected>`, код ответа, длительность.
-   Фактический путь и query не пишутся. Журнал доступа Uvicorn отключён (`--no-access-log`).
+   `/v1/audits/{audit_id}/start`) либо `<unmatched>`/`<rejected>`/`<disconnected>`, код ответа,
+   длительность. Фактический путь и query не пишутся. Журнал доступа Uvicorn отключён
+   (`--no-access-log`). Метод задаёт клиент, поэтому во всех журналах — только известный метод
+   или `OTHER` (ревью PR #5, отложенное замечание; T-020).
+6. **Неполное тело** (T-020): если `http.disconnect` получен до полного тела запроса, приложение
+   не вызывается — бизнес-операция не выполняется (ответ не отправляется: клиента уже нет).
 """
 
 from __future__ import annotations
@@ -35,6 +39,20 @@ MAX_BODY_BYTES = 64 * 1024
 # Обозначения для журнала доступа вместо фактического пути (B2).
 REJECTED_LABEL = "<rejected>"  # отклонено до маршрутизации (Host, Origin, размер)
 UNMATCHED_LABEL = "<unmatched>"  # маршрут не найден
+DISCONNECTED_LABEL = "<disconnected>"  # клиент отключился до полного тела запроса
+
+
+class _Disconnected:
+    """Признак: `http.disconnect` до получения полного тела."""
+
+
+DISCONNECTED = _Disconnected()
+
+
+def method_label(method: str) -> str:
+    """Метод для журналов: только известные значения, иначе `OTHER` (без строки клиента)."""
+    return method if method in KNOWN_METHODS else "OTHER"
+
 
 Scope = MutableMapping[str, Any]
 Message = MutableMapping[str, Any]
@@ -114,6 +132,10 @@ class ApiGuardMiddleware:
             if body is None:
                 await _send_error(send_tracked, ErrorCode.PAYLOAD_TOO_LARGE)
                 return
+            if isinstance(body, _Disconnected):
+                # Неполное тело: приложение не вызывается, ответ некому отправлять.
+                state["label"] = DISCONNECTED_LABEL
+                return
 
             replayed = False
 
@@ -131,26 +153,32 @@ class ApiGuardMiddleware:
             if isinstance(route_path, str):
                 state["label"] = route_path
         except Exception as exc:
-            log.error("unhandled error in %s %s: %s", method, state["label"], type(exc).__name__)
+            log.error(
+                "unhandled error in %s %s: %s",
+                method_label(method),
+                state["label"],
+                type(exc).__name__,
+            )
             if not state["started"]:
                 await _send_error(send_tracked, ErrorCode.INTERNAL_ERROR)
         finally:
             access_log.info(
                 "%s %s %s %.1fms",
-                method if method in KNOWN_METHODS else "OTHER",
+                method_label(method),
                 state["label"],
                 state["status"] or "-",
                 (time.monotonic() - started) * 1000,
             )
 
-    async def _read_body(self, receive: Receive) -> bytes | None:
-        """Прочитать тело полностью; None, если оно больше лимита (дальше не читается)."""
+    async def _read_body(self, receive: Receive) -> bytes | _Disconnected | None:
+        """Прочитать тело полностью; None, если оно больше лимита (дальше не читается);
+        `DISCONNECTED`, если клиент отключился до последней части тела."""
         chunks: list[bytes] = []
         size = 0
         while True:
             message = await receive()
-            if message["type"] != "http.request":  # http.disconnect
-                break
+            if message["type"] != "http.request":  # http.disconnect до конца тела
+                return DISCONNECTED
             chunk = message.get("body", b"")
             size += len(chunk)
             if size > self._max_body:

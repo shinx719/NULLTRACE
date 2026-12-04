@@ -71,7 +71,7 @@ class Lab:
         audit_id: str = new_audit(self.client, target_id or self.target_id, mode)["id"]
         assert self.client.post(f"/v1/audits/{audit_id}/start").status_code == 202
         runner: AuditRunner = self.client.app.state.audit_service.runner  # type: ignore[attr-defined]
-        assert runner.wait_idle(5)
+        assert runner.wait_idle(30)  # T-020: запас под нагрузкой (возврат сразу по завершении)
         assert self.client.get(f"/v1/audits/{audit_id}").json()["status"] == "COMPLETED"
         return audit_id
 

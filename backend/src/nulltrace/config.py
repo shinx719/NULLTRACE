@@ -66,7 +66,7 @@ def _parse_timeout(raw: str | None) -> float:
     if not (MIN_AUDIT_TIMEOUT_S <= value <= MAX_AUDIT_TIMEOUT_S):
         raise ValueError(
             f"{AUDIT_TIMEOUT_ENV}: допустимо от {MIN_AUDIT_TIMEOUT_S:g}"
-            f" до {MAX_AUDIT_TIMEOUT_S:g} с"
+            f" до {MAX_AUDIT_TIMEOUT_S:g} с"  # noqa: RUF001 - русский текст (кириллица намеренно)
         )
     return value
 

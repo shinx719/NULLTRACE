@@ -108,7 +108,7 @@ def _page(title: str, body: str, status: int = 200) -> HTMLResponse:
         '<!doctype html><html lang="ru"><head><meta charset="utf-8">'
         f"<title>{html.escape(title)} — {html.escape(COMPANY['name'])}</title></head>"
         f"<body><h1>{html.escape(title)}</h1>{body}"
-        "<p><small>Учебная лаборатория NULLTRACE. Все данные вымышлены.</small></p></body></html>"
+        "<p><small>Учебная лаборатория NULLTRACE. Все данные вымышлены.</small></p></body></html>"  # noqa: RUF001 - русский текст (кириллица намеренно)
     )
     return HTMLResponse(doc, status_code=status)
 
@@ -144,13 +144,13 @@ def create_app(credentials: LabCredentials | None = None) -> FastAPI:
     def index() -> HTMLResponse:
         links = "".join(
             f'<li><a href="{p}">{html.escape(t)}</a></li>'
-            for p, t in (("/about", "О компании"), ("/services", "Услуги"), ("/login", "Вход"))
+            for p, t in (("/about", "О компании"), ("/services", "Услуги"), ("/login", "Вход"))  # noqa: RUF001 - русский текст (кириллица намеренно)
         )
         return _page(COMPANY["name"], f"<ul>{links}</ul>")
 
     @app.get("/about")
     def about() -> HTMLResponse:
-        return _page("О компании", f"<p>{html.escape(COMPANY['about'])}</p>")
+        return _page("О компании", f"<p>{html.escape(COMPANY['about'])}</p>")  # noqa: RUF001 - русский текст (кириллица намеренно)
 
     @app.get("/services")
     def services() -> HTMLResponse:
@@ -247,7 +247,7 @@ def create_app(credentials: LabCredentials | None = None) -> FastAPI:
             return _unauthorized()
         doc = DOCUMENTS.get(doc_id)
         if doc is None:
-            return _page("Не найдено", "<p>Документ не найден.</p>", 404)
+            return _page("Не найдено", "<p>Документ не найден.</p>", 404)  # noqa: RUF001 - русский текст (кириллица намеренно)
         return _page(doc["title"], f"<p>Гриф: {html.escape(doc['classification'])}</p>")
 
     @app.get("/account/stats")

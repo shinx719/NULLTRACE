@@ -7,6 +7,8 @@
 FROM ghcr.io/zaproxy/zaproxy@sha256:e9421ba95e28b0a901738be36ef3bc5697844185b839e1ae12ff1089a85821bc
 
 USER root
+# T-020 (D-024): обновления безопасности ОС поверх закреплённой базы (docs/release/SUPPLY_CHAIN.md).
+RUN apk upgrade --no-cache
 COPY addons.txt /zap/nulltrace/addons.txt
 COPY log4j2.properties /zap/nulltrace/log4j2.properties
 COPY start-zap.sh /zap/nulltrace/start-zap.sh

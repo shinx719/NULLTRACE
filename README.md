@@ -2,20 +2,55 @@
 
 Платформа автоматизированного аудита информационной безопасности веб-приложений.
 
-**Статус:** каркас приложения (T-009). Функционала аудита и сканирования **пока нет**.
-Требования и архитектура утверждаются в T-002. Начни с [`START_HERE.md`](START_HERE.md).
+**Версия:** 0.1.0 (MVP, выпуск ожидает ревью T-020). Начни с [`START_HERE.md`](START_HERE.md).
+
+NULLTRACE — учебная платформа: запускает аудит **собственной изолированной учебной лаборатории** в режимах
+Black Box (без учётных данных) и Gray Box (с учебной учётной записью), нормализует и дедуплицирует находки,
+сравнивает аудиты (что видно только с учётными данными) и формирует отчёты HTML, PDF, JSON.
 
 > Платформа предназначена для аудита только собственных систем и систем,
-> на проверку которых есть явное разрешение.
+> на проверку которых есть явное разрешение. В v0.1.0 цели — только учебный профиль `training-lab-v1`.
+
+**Это не промышленный сканер уязвимостей.** Выполняется только пассивный анализ трафика фиксированного сценария;
+отсутствие находок не означает защищённость. Ограничения — [`docs/release/KNOWN_LIMITATIONS.md`](docs/release/KNOWN_LIMITATIONS.md).
+
+## Архитектура
+
+Модульный монолит ([`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)):
+
+- **Собственное ядро NULLTRACE** (backend, Python/FastAPI): цели, аудиты и их жизненный цикл, нормализация и
+  дедупликация находок, дифференциальный анализ, отчёты, хранение в SQLite; веб-интерфейс (React, nginx).
+- **Внешний движок анализа — OWASP ZAP** 2.17.1, только пассивные правила, внутри лаборатории. ZAP наблюдает трафик
+  фиксированного сценария, который выполняет lab-runner; backend управляет lab-runner через Unix-сокет и получает
+  только нормализованные наблюдения — сырые HTTP-сообщения и учётные данные не сохраняются.
+- **Учебная лаборатория** (`compose.lab.yaml`): учебное приложение, lab-runner, ZAP — во внутренней сети без
+  выхода наружу.
+
+Форматы: отчёты HTML / PDF / JSON (`nulltrace-report/1`, [JSON Schema](docs/schemas/nulltrace-report-1.schema.json)),
+API — [`docs/API.md`](docs/API.md).
+
+## Документация выпуска v0.1.0
+
+| Документ | Содержание |
+|---|---|
+| [`docs/release/OPERATIONS.md`](docs/release/OPERATIONS.md) | требования, запуск, остановка, офлайн, резервное копирование, неполадки |
+| [`docs/release/RELEASE_NOTES_v0.1.0.md`](docs/release/RELEASE_NOTES_v0.1.0.md), [`CHANGELOG.md`](CHANGELOG.md) | что входит в выпуск |
+| [`docs/release/KNOWN_LIMITATIONS.md`](docs/release/KNOWN_LIMITATIONS.md) | известные ограничения |
+| [`docs/release/INTEGRATION_REPORT.md`](docs/release/INTEGRATION_REPORT.md), [`SECURITY_REVIEW.md`](docs/release/SECURITY_REVIEW.md), [`SUPPLY_CHAIN.md`](docs/release/SUPPLY_CHAIN.md), [`PERFORMANCE.md`](docs/release/PERFORMANCE.md) | результаты релизных проверок |
+| [`docs/release/INVENTORY.md`](docs/release/INVENTORY.md), [`RELEASE_CHECKLIST.md`](docs/release/RELEASE_CHECKLIST.md) | требования, доказательства, порядок выпуска |
+| [`LICENSE`](LICENSE) (Apache-2.0), [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) | лицензии |
 
 ## Состав
 
 | Каталог | Что внутри |
 |---|---|
-| `backend/` | Python 3.12, FastAPI; собственный endpoint один — `GET /health`, плюс служебные маршруты, которые FastAPI создаёт автоматически: `/openapi.json`, `/docs`, `/docs/oauth2-redirect`, `/redoc` (см. [`backend/README.md`](backend/README.md)); зависимости зафиксированы в `uv.lock` |
+| `backend/` | Python 3.12, FastAPI: API целей, аудитов, результатов, сравнений и отчётов (см. [`backend/README.md`](backend/README.md)); зависимости зафиксированы в `uv.lock` |
 | `frontend/` | React + TypeScript + Vite + Tailwind CSS; зависимости зафиксированы в `package-lock.json` |
-| `compose.yaml` | backend и frontend (nginx), порты только на `127.0.0.1` |
-| `.github/workflows/ci.yml` | Gitleaks, ruff/mypy/pytest, eslint/prettier/tsc/build, сборка Compose и smoke-тест |
+| `compose.yaml` | migrate, backend и frontend (nginx), порты только на `127.0.0.1` |
+| `compose.lab.yaml` | учебная лаборатория: training-app, lab-runner, ZAP |
+| `lab/` | учебное приложение, lab-runner, образ ZAP, скрипты лаборатории |
+| `scripts/` | резервное копирование и восстановление SQLite |
+| `.github/workflows/ci.yml`, `.github/scripts/` | CI (7 jobs) и релизные проверки |
 | `infra/wsl/` | установка и проверка WSL2 + Docker Engine для локальной лаборатории |
 
 ## Требования
@@ -103,12 +138,16 @@ docker compose -f compose.yaml -f compose.lab.yaml down --volumes
 ```
 
 Описание профиля и сценариев — [`docs/lab/training-lab-v1.md`](docs/lab/training-lab-v1.md). Лаборатория работает
-только во внутренней сети без выхода наружу; запуск аудита из API до T-015 отвечает 503.
+только во внутренней сети без выхода наружу. Лимиты лаборатории — до 6,5 CPU и ≈ 4 ГиБ памяти.
+
+Релизные проверки (на стенде лаборатории; то же выполняет CI): `python3 .github/scripts/hardening_check.py`,
+`bash .github/scripts/release-e2e-check.sh`, `bash .github/scripts/security-probe.sh compose.yaml compose.lab.yaml`,
+`bash .github/scripts/offline-check.sh` — см. [`docs/release/INTEGRATION_REPORT.md`](docs/release/INTEGRATION_REPORT.md).
 
 ## API
 
-Описание маршрутов, ошибок и защиты — [`docs/API.md`](docs/API.md). Пока исполнитель аудита не
-подключён (T-014/T-015), запуск аудита отвечает `503 EXECUTOR_UNAVAILABLE`.
+Описание маршрутов, ошибок и защиты — [`docs/API.md`](docs/API.md). В основной конфигурации (без лаборатории)
+исполнитель не подключён, запуск аудита отвечает `503 EXECUTOR_UNAVAILABLE`.
 
 ## Проверки (то же самое выполняет CI)
 
@@ -119,7 +158,7 @@ uv run ruff check . && uv run ruff format --check . && uv run mypy && uv run pyt
 npm run lint && npm run format:check && npm run typecheck && npm run build
 ```
 
-## Безопасность каркаса
+## Безопасность
 
 - Сервисы публикуются только на `127.0.0.1`.
 - Docker socket в контейнеры не передаётся, privileged не используется.
@@ -127,6 +166,7 @@ npm run lint && npm run format:check && npm run typecheck && npm run build
 - В CI Gitleaks проверяет всю историю с `--redact`. Версия бинарника закреплена, SHA256 проверяется (D-008).
   Перед сканированием выполняется отрицательный self-test: во временном репозитории со случайным фиктивным секретом
   проверяется, что Gitleaks его находит и маскирует.
-- Bridge-сеть Compose подходит для каркаса, но для будущих учебных стендов её недостаточно (см. `docs/SECURITY.md` §2a).
-- Базовые Docker-образы пока закреплены по тегу, до v0.1.0 будут закреплены по digest (T-010).
+- Лаборатория — во внутренней сети без выхода наружу (`docs/SECURITY.md` §1c).
+- Базовые Docker-образы закреплены по digest (T-010), обновления безопасности ОС ставятся при сборке (D-024).
+- Лимиты CPU, памяти, PID и размера tmpfs для всех сервисов; проверка — `hardening_check.py`.
 - Секреты в репозиторий не коммитятся, локальные значения хранятся в `.env` (файл в `.gitignore`).

@@ -29,7 +29,7 @@ class UTCDateTime(TypeDecorator[datetime]):
         if value is None:
             return None
         if value.tzinfo is None or value.utcoffset() is None:
-            raise ValueError("Ожидается datetime с часовым поясом (UTC)")
+            raise ValueError("Ожидается datetime с часовым поясом (UTC)")  # noqa: RUF001 - русский текст (кириллица намеренно)
         return value.astimezone(UTC).replace(tzinfo=None)
 
     def process_result_value(self, value: datetime | None, dialect: Dialect) -> datetime | None:

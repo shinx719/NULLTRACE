@@ -1,0 +1,15 @@
+# Офлайн-проверка (T-020 §17): все сети без выхода наружу, порты на хосте не публикуются.
+# Используется только с отдельным именем проекта вместе с compose.yaml и compose.lab.yaml:
+#   docker compose -p nulltrace-offline -f compose.yaml -f compose.lab.yaml -f compose.offline.yaml \
+#     up --detach --wait --pull never --no-build
+# Сеть машины не отключается: изоляцию даёт internal: true (нет шлюза и маршрута по умолчанию).
+# Сценарий выполняется изнутри сети приложения (.github/scripts/offline-check.sh).
+services:
+  backend:
+    ports: !reset []
+  frontend:
+    ports: !reset []
+
+networks:
+  app:
+    internal: true

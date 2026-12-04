@@ -4,7 +4,10 @@
 #   - Docker socket в контейнеры не передаётся, privileged не используется;
 #   - все capabilities сброшены, no-new-privileges, корневая ФС только для чтения;
 #   - процессы работают от непривилегированных пользователей;
-#   - запись разрешена только в /data (именованный volume с SQLite) и tmpfs /tmp.
+#   - запись разрешена только в /data (именованный volume с SQLite) и tmpfs /tmp ограниченного размера;
+#   - лимиты CPU, памяти и числа процессов (T-020, замер — docs/release/PERFORMANCE.md): backend 2 CPU / 1 ГиБ /
+#     128 PID (пик при двух одновременных тяжёлых отчётах ≈ 0,13 ГиБ, максимальный HTML ≈ 0,21 ГиБ);
+#     frontend 1 CPU / 256 МиБ / 64 PID; migrate 1 CPU / 256 МиБ / 64 PID. Память tmpfs входит в лимит контейнера.
 name: nulltrace
 
 x-hardening: &hardening
@@ -25,8 +28,11 @@ services:
     volumes:
       - data:/data
     tmpfs:
-      - /tmp
+      - /tmp:size=64m,mode=1777
     network_mode: none
+    cpus: 1.0
+    mem_limit: 256m
+    pids_limit: 64
 
   backend:
     <<: *hardening
@@ -41,8 +47,11 @@ services:
     volumes:
       - data:/data
     tmpfs:
-      - /tmp
+      - /tmp:size=64m,mode=1777
     networks: [app]
+    cpus: 2.0
+    mem_limit: 1g
+    pids_limit: 128
 
   frontend:
     <<: *hardening
@@ -55,8 +64,12 @@ services:
     ports:
       - "127.0.0.1:8080:8080"
     tmpfs:
-      - /tmp
+      # nginx буферизует крупные ответы (отчёты HTML/JSON до десятков МиБ) во временные файлы в /tmp.
+      - /tmp:size=128m,mode=1777
     networks: [app]
+    cpus: 1.0
+    mem_limit: 256m
+    pids_limit: 64
 
 networks:
   app:
