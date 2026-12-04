@@ -1,45 +1,78 @@
 #!/usr/bin/env bash
-# Восстановление SQLite NULLTRACE из резервной копии (T-020 §15). Запуск из корня репозитория:
-#   bash scripts/db-restore.sh ПУТЬ_К_КОПИИ.db
+# Восстановление SQLite NULLTRACE из резервной копии (T-020 §15, ревью PR #13 J1). Из корня репозитория:
+#   bash scripts/db-restore.sh ПУТЬ_К_КОПИИ.db [КАТАЛОГ_ОТКАТА]   # по умолчанию ./backups
+#   CHECK_ONLY=1 bash scripts/db-restore.sh ПУТЬ_К_КОПИИ.db        # только проверить копию
 # Переменные: PROJECT (по умолчанию nulltrace), COMPOSE_FILES (по умолчанию compose.yaml).
 #
-# ТЕКУЩИЕ ДАННЫЕ ЗАМЕНЯЮТСЯ данными копии. Перед восстановлением сделайте копию текущего состояния
-# (scripts/db-backup.sh). Порядок: backend и frontend останавливаются → копия помещается в volume → в одноразовом
-# контейнере migrate проверяются integrity_check и наличие ревизии схемы, содержимое переносится SQLite Online
-# Backup API в /data/nulltrace.db (файлы -wal/-shm прежней БД удаляются), временный файл удаляется → `up`:
-# сервис migrate применяет недостающие миграции (копия более старой схемы обновляется до head), затем
-# запускаются backend и frontend. Копия новее, чем схема образа, не восстанавливается (migrate завершится
-# с ошибкой — тогда восстановите копию текущего состояния).
+# Вся проверка и замена выполняются модулем backend `nulltrace.db.restore` в одноразовом контейнере migrate
+# (без сети, корневая ФС только для чтения, без capabilities) — описание шагов в его docstring:
+# блокировка управляющего процесса → проверка копии (integrity_check, foreign_key_check, ревизия Alembic известна
+# образу) → временная БД в volume, миграции на ней, повторная проверка схемы → проверенная копия текущей БД для
+# отката → замена одной транзакцией SQLite → проверка. Рабочая БД изменяется только после всех проверок; при
+# отказе она остаётся прежней (или возвращается из копии для отката), успех не сообщается, код выхода ≠ 0.
+#
+# Копия текущей БД для отката (`nulltrace-rollback-<время>.db`) переносится в КАТАЛОГ_ОТКАТА и сверяется по
+# SHA-256; откат — тем же скриптом с этим файлом. Копии содержат все данные NULLTRACE — не публиковать и не
+# коммитить. Запуск backend во время восстановления невозможен (его блокирует та же блокировка).
 set -euo pipefail
 PROJECT="${PROJECT:-nulltrace}"
 read -r -a CF <<<"${COMPOSE_FILES:-compose.yaml}"
 FILES=(); for f in "${CF[@]}"; do FILES+=(-f "$f"); done
 dc() { docker compose --progress quiet -p "${PROJECT}" "${FILES[@]}" "$@"; }
 SRC="${1:?укажите файл резервной копии}"
+DEST="${2:-backups}"
 [ -f "${SRC}" ] || { echo "нет файла ${SRC}" >&2; exit 1; }
-TMP="nulltrace-restore-$$.db"
+UPLOAD=".restore-upload-$(date -u +%Y%m%dT%H%M%SZ)-$$-${RANDOM}.db"
+ENV_ARGS=()
+# Внедрение отказов — только для изолированных тестов (compose-persistence-check.sh).
+if [ -n "${NULLTRACE_RESTORE_FAULT:-}" ]; then ENV_ARGS=(-e "NULLTRACE_RESTORE_FAULT=${NULLTRACE_RESTORE_FAULT}"); fi
+py() { dc run --rm --no-deps -T "${ENV_ARGS[@]}" --entrypoint python migrate "$@"; }
+
+remove_in_volume() {
+  py - "$1" <<'PY'
+import os, sys
+name = sys.argv[1]
+if "/" in name or not name.startswith((".restore-upload-", "nulltrace-rollback-")):
+    sys.exit("недопустимое имя")
+for suffix in ("", "-journal"):
+    path = f"/data/{name}{suffix}"
+    if os.path.exists(path):
+        os.remove(path)
+PY
+}
+
+STOPPED=0
+finish() {
+  local rc=$?
+  set +e
+  remove_in_volume "${UPLOAD}" >/dev/null 2>&1
+  if [ "${STOPPED}" -eq 1 ]; then
+    dc up --detach --wait --wait-timeout 120 >/dev/null 2>&1 || { echo "ВНИМАНИЕ: стек не запустился" >&2; rc=1; }
+  fi
+  if [ "${rc}" -ne 0 ]; then echo "ВОССТАНОВЛЕНИЕ НЕ ВЫПОЛНЕНО (код ${rc})" >&2; fi
+  exit "${rc}"
+}
+trap finish EXIT
+
+dc cp "${SRC}" "backend:/data/${UPLOAD}" >/dev/null
+if [ "${CHECK_ONLY:-0}" = "1" ]; then
+  py -m nulltrace.db.restore check "/data/${UPLOAD}"
+  exit 0
+fi
 
 dc stop backend frontend >/dev/null
-dc cp "${SRC}" "backend:/data/${TMP}" >/dev/null
-dc run --rm --no-deps -T --entrypoint python migrate - "${TMP}" <<'PY'
-import os, sqlite3, sys
-tmp = f"/data/{sys.argv[1]}"
-try:
-    src = sqlite3.connect(f"file:{tmp}?mode=ro", uri=True)
-    if src.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
-        sys.exit("integrity_check копии не пройден — восстановление отменено")
-    rev = src.execute("SELECT version_num FROM alembic_version").fetchone()[0]
-    for suffix in ("-wal", "-shm"):
-        if os.path.exists("/data/nulltrace.db" + suffix):
-            os.remove("/data/nulltrace.db" + suffix)
-    dst = sqlite3.connect("/data/nulltrace.db")
-    src.backup(dst)
-    dst.close()
-    src.close()
-    print(f"данные восстановлены, ревизия схемы копии {rev}")
-finally:
-    if os.path.exists(tmp):
-        os.remove(tmp)
-PY
-dc up --detach --wait --wait-timeout 120 >/dev/null
-echo "стек запущен; миграции применены сервисом migrate"
+STOPPED=1
+out="$(py -m nulltrace.db.restore restore "/data/${UPLOAD}" --remove-source)"
+printf '%s\n' "${out}"
+if [[ "${out}" =~ ROLLBACK=(nulltrace-rollback-[0-9TZ]+\.db)\ SHA256=([0-9a-f]{64}) ]]; then
+  rb="${BASH_REMATCH[1]}"
+  sha="${BASH_REMATCH[2]}"
+  mkdir -p "${DEST}"
+  dc cp "backend:/data/${rb}" "${DEST}/${rb}" >/dev/null
+  [ "$(sha256sum "${DEST}/${rb}" | cut -d' ' -f1)" = "${sha}" ] || {
+    echo "копия для отката в ${DEST} не совпадает по SHA-256 — оставлена в volume: ${rb}" >&2
+    exit 2
+  }
+  remove_in_volume "${rb}"
+  echo "копия прежнего состояния для отката: ${DEST}/${rb} (SHA-256 сверена)"
+fi

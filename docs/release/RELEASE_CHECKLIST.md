@@ -11,13 +11,18 @@
 - [x] Перезапуск backend во время аудита: `AUDIT_INTERRUPTED`, данные целы, новый запуск работает — §2.
 - [x] REQ-040: 9 поверхностей, положительный контроль — `INTEGRATION_REPORT.md` §3.
 - [x] Hardening всех 6 контейнеров по `docker inspect` + 24 искусственных ослабления — `hardening_check.py`.
-- [x] Проверка безопасности платформы (45 проверок), находки F-1…F-5 разобраны — `SECURITY_REVIEW.md`.
-- [x] Зависимости: pip-audit (3 набора) и npm audit — 0 уязвимостей; образы: применимых HIGH/CRITICAL нет,
-      исправимых нет — `SUPPLY_CHAIN.md`.
+- [x] Проверка безопасности платформы (45 проверок лаборатории, 41 — основной конфигурации), находки F-1…F-8
+      разобраны — `SECURITY_REVIEW.md`.
+- [x] Зависимости: pip-audit (3 набора) и npm audit — 0 уязвимостей; образы: исправимых HIGH/CRITICAL нет,
+      13 CVE Debian без исправлений оценены по каждой записи (§4) — `SUPPLY_CHAIN.md`.
+- [x] nginx frontend 1.30.8 (официальные advisories nginx.org, J2): непривилегированный режим, Trivy 0,
+      Playwright `@smoke`/`@lab` — `SUPPLY_CHAIN.md` §5, `INTEGRATION_REPORT.md` §9.
 - [x] Лицензия Apache-2.0, `THIRD_PARTY_NOTICES.md`, SBOM — `SUPPLY_CHAIN.md` §6.
-- [x] Лимиты ресурсов всех сервисов по замерам — `PERFORMANCE.md`.
+- [x] Лимиты ресурсов всех сервисов по замерам; длительность BLACK_BOX/GRAY_BOX; пары отчётов (профиль и уровень
+      рендерера), OOM 0 — `PERFORMANCE.md` (скрипты `.github/scripts/perf/`).
 - [x] Офлайн-запуск из собранных образов — `INTEGRATION_REPORT.md` §7.
-- [x] Резервное копирование и восстановление SQLite — `OPERATIONS.md` §5, `INTEGRATION_REPORT.md` §8.
+- [x] Резервное копирование и восстановление SQLite: проверки до замены, миграция на временной БД, откат,
+      9 видов отказа без потери данных (J1) — `OPERATIONS.md` §5, `INTEGRATION_REPORT.md` §8.
 - [x] Документация релиза: README, `CHANGELOG.md`, `RELEASE_NOTES_v0.1.0.md`, `OPERATIONS.md`,
       `KNOWN_LIMITATIONS.md`, D-024.
 - [x] Секреты: `git diff --cached` проверен перед коммитом; Gitleaks в CI; `lab/.secrets` вне Git.
@@ -39,5 +44,7 @@
 1. Пересобрать образы (`--pull`, обновления ОС при сборке) и повторить сканирование Trivy, pip-audit, npm audit;
    обновить SBOM.
 2. На свежем стенде: `lab/scripts/lab-check.sh` (первым, F-5), затем `hardening_check.py check lab`,
-   `release-e2e-check.sh`, `security-probe.sh`, `offline-check.sh`, `compose-persistence-check.sh`.
-3. Сверить `KNOWN_LIMITATIONS.md` и `INVENTORY.md`.
+   `release-e2e-check.sh`, `security-probe.sh`, `offline-check.sh`, `compose-persistence-check.sh`,
+   `.github/scripts/perf/measure-reports.sh profile`; Playwright `@smoke`/`@lab`.
+4. Сверить версии nginx с https://nginx.org/en/security_advisories.html (не по результатам Trivy).
+5. Сверить `KNOWN_LIMITATIONS.md` и `INVENTORY.md`.

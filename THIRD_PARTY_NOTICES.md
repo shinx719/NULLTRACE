@@ -74,7 +74,7 @@ Dev-зависимости (pytest, ruff, mypy, pypdf, httpx и др.) в обр
 | Образ | Что внутри | Лицензии основных компонентов |
 |---|---|---|
 | `python:3.12-slim` (Debian 13) | CPython 3.12.16, пакеты Debian | PSF-2.0 (Python); пакеты Debian — по своим лицензиям (GPL, LGPL, MIT, BSD и др.; `/usr/share/doc/*/copyright` в образе) |
-| `nginxinc/nginx-unprivileged:1.29-alpine` (Alpine 3.23) | nginx 1.29.8, пакеты Alpine | BSD-2-Clause (nginx); пакеты Alpine — по своим лицензиям (musl — MIT, busybox — GPL-2.0 и др.) |
+| `nginx:1.30.8-alpine` (Alpine 3.24) | nginx 1.30.8, пакеты Alpine | BSD-2-Clause (nginx); пакеты Alpine — по своим лицензиям (musl — MIT, busybox — GPL-2.0 и др.) |
 | `ghcr.io/zaproxy/zaproxy` (ZAP 2.17.1) | ZAP, Eclipse Temurin 17, пакеты Alpine | Apache-2.0 (ZAP и оставленные дополнения: `pscan`, `pscanrules` и др. — см. `lab/zap/addons.txt`); GPL-2.0 with Classpath Exception (OpenJDK/Temurin) |
 | `node:26-alpine` | Node.js 26 (только стадия сборки frontend) | MIT (Node.js); в итоговый образ не попадает |
 | `ghcr.io/astral-sh/uv:0.13.6` | uv (только стадии сборки) | MIT или Apache-2.0; в итоговые образы не попадает |

@@ -13,9 +13,35 @@
 | CI | secrets-scan, backend, frontend (+ Vitest с T-018), compose (smoke, API smoke, UI E2E @smoke, log hygiene, хранение), lab (2 проекта), lab-compose (изоляция, транспорт, сценарии, ZAP, UI E2E @lab) |
 | Исполнитель | по умолчанию не подключён (503 `EXECUTOR_UNAVAILABLE`); в лаборатории (`NULLTRACE_EXECUTOR=lab`) — lab-runner + ZAP, запуск после проверки готовности движка |
 | Блокер | нет. PR #12 влит в `main` `df8bdf8` (tree совпадает с проверенным HEAD `aeb027e`); post-merge CI run 47095203463 — 7/7 success |
-| Ждут | ревью PR T-020 архитектором и решение по D-024; тег v0.1.0 и GitHub Release — только после ревью, разрешения владельца, merge, post-merge CI и сверки tree (`docs/release/RELEASE_CHECKLIST.md`); T-021 не начинать самостоятельно |
+| Ждут | повторное ревью PR #13 (T-020) после CHANGES_REQUIRED (J1 восстановление, J2 nginx, J3 CVE Debian, ресурсы) и решение по D-024; тег v0.1.0 и GitHub Release — только после ревью, разрешения владельца, merge, post-merge CI и сверки tree (`docs/release/RELEASE_CHECKLIST.md`); T-021 не начинать самостоятельно |
 
 Новые записи журнала добавляются сверху; история ниже не редактируется.
+
+---
+
+## 2026-12-04 — T-020: исправления по ревью PR #13 (CHANGES_REQUIRED), повторное REVIEW (Claude → ChatGPT)
+
+- Ревью HEAD `57cbfc4`: приняты T-010, T-011, F-1…F-4, F-5 (как ограничение), Apache-2.0, часть D-024. Исправлено
+  в том же PR #13; tag, Release, merge и T-021 не выполнялись.
+- **J1** — новый модуль `nulltrace.db.restore` (+ `scripts/db-restore.sh`, `CHECK_ONLY=1`): блокировка
+  управляющего процесса (исключает работающий backend и параллельное восстановление), проверка копии
+  (integrity, FK, только таблицы и индексы, `trusted_schema=OFF`, ревизия Alembic), миграция только временной БД,
+  проверенная копия для отката, замена одной транзакцией Online Backup API, проверка после замены с откатом.
+  Тесты: 18 модульных + `compose-persistence-check.sh` §6.1–6.6 (9 видов отказа, прерывание перед заменой,
+  параллельное восстановление, старая схема, откат) — сохранность данных проверяется по содержимому.
+- **J2** — frontend на `nginx:1.30.8-alpine` (digest; nginx-unprivileged 1.30.8 не выпущен), непривилегированный
+  режим через `frontend/nginx-main.conf` и `USER 101`; применимость advisories — по nginx.org (`SUPPLY_CHAIN.md` §5).
+- **J3** — 13 CVE Debian: пакет и версия, статус Debian Security Tracker, условие эксплуатации, остаточный риск,
+  дата повторной проверки (`SUPPLY_CHAIN.md` §4).
+- **Ресурсы** — `.github/scripts/perf/` (seed + `measure-reports.sh synthetic|profile`), `PERFORMANCE.md` переписан:
+  профиль (BLACK 2,8 с, GRAY 4,0–4,4 с; пары отчётов, пик 107 МиБ) отдельно от уровня рендерера (пик 263 МиБ,
+  два HTML 11 МиБ через nginx); 429 для третьего запроса, слот освобождается, OOM 0.
+- Локально (2026-12-04): lab-check, hardening lab/app, release E2E, security-probe (45/41), офлайн, API smoke, log
+  hygiene, хранение + восстановление, Playwright `@lab`/`@smoke` — ПРОЙДЕНЫ; Trivy: frontend 0, Debian 53 записи
+  (13 CVE) без исправлений; SBOM backend и frontend обновлены; backend 797 passed, frontend 57, lab-runner 109,
+  training-app 29.
+- Что проверить: модель отказов восстановления (`OPERATIONS.md` §5, `SECURITY_REVIEW.md` F-6…F-8), выбор
+  официального образа nginx вместо nginx-unprivileged, оценки J3, методику замеров и обоснование лимитов.
 
 ---
 

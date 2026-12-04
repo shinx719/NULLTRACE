@@ -1,0 +1,372 @@
+"""Проверенное восстановление SQLite из резервной копии (T-020, ревью PR #13 J1).
+
+Использование (в одноразовом контейнере `migrate`, см. `scripts/db-restore.sh`):
+
+    python -m nulltrace.db.restore check   <копия.db>   # только проверка
+    python -m nulltrace.db.restore restore <копия.db> [--remove-source]
+
+Порядок `restore` (рабочая БД изменяется только на шаге 6):
+
+1. Берётся межпроцессная блокировка управляющего процесса (`<БД>.controller.lock`, D-016).
+   Пока она удерживается, backend не может стартовать, а второе восстановление — начаться;
+   если её держит работающий backend или другое восстановление — отказ без изменений.
+2. Копия открывается только для чтения (`trusted_schema = OFF`): в схеме только таблицы и
+   индексы (виртуальные таблицы, представления, триггеры — отказ до чтения данных), затем
+   `integrity_check`, `foreign_key_check`, ровно одна ревизия Alembic. Ревизия должна быть
+   известна этой версии NULLTRACE (`ScriptDirectory`): неизвестная или более новая — отказ.
+3. Копия переносится SQLite Online Backup API во **временную** БД в том же каталоге; к временной
+   БД применяются недостающие миграции Alembic (рабочая БД не мигрируется).
+4. Временная БД проверяется повторно: целостность, внешние ключи, ревизия = head, схема
+   совпадает с моделями (`compare_metadata`).
+5. Текущая рабочая БД копируется (Online Backup API — с учётом журнала) в
+   `nulltrace-rollback-<время>.db`; копия для отката проверяется (`integrity_check`, ревизия).
+6. Содержимое временной БД переносится в рабочую одним шагом Online Backup API — одна
+   транзакция SQLite (файлы -journal/-wal/-shm вручную не удаляются, их обрабатывает SQLite).
+7. Рабочая БД проверяется как в п. 4. При отказе — содержимое возвращается из копии для отката.
+
+При ошибке до шага 6 рабочая БД не изменяется, после шага 6 — возвращается к прежнему
+состоянию; сообщение об успехе не выводится, код выхода не 0. Временные файлы удаляются,
+копия для отката сохраняется. Сообщения не содержат данных из БД (только имена проверок,
+ревизии и типы ошибок).
+
+`NULLTRACE_RESTORE_FAULT` — внедрение отказов **только для изолированных тестов**:
+`before-commit` (аварийное завершение процесса перед шагом 6, без обработчиков),
+`post-commit-verify` (отказ проверки после шага 6 — проверка отката).
+"""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import hashlib
+import os
+import re
+import sqlite3
+import sys
+import uuid
+from collections.abc import Iterator
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+
+from alembic.autogenerate import compare_metadata
+from alembic.runtime.migration import MigrationContext
+from alembic.script import ScriptDirectory
+
+from nulltrace.config import load_settings, sqlite_url_for
+from nulltrace.core.process_lock import ControllerLock, ControllerLockError, lock_path_for_database
+from nulltrace.db.engine import make_engine
+from nulltrace.db.location import resolve_sqlite_database
+from nulltrace.db.migrate import alembic_config, upgrade
+from nulltrace.db.models import Base
+
+STAGE_PREFIX = ".restore-stage-"
+ROLLBACK_PREFIX = "nulltrace-rollback-"
+FAULT_ENV = "NULLTRACE_RESTORE_FAULT"
+_SAFE_REVISION = re.compile(r"^[0-9A-Za-z_]{1,32}$")
+
+
+class RestoreError(RuntimeError):
+    """Восстановление отклонено или не выполнено; текст безопасен для вывода."""
+
+
+@dataclass(frozen=True)
+class CheckResult:
+    source_revision: str
+    head_revision: str
+
+    @property
+    def needs_migration(self) -> bool:
+        return self.source_revision != self.head_revision
+
+
+@dataclass(frozen=True)
+class RestoreResult:
+    check: CheckResult
+    rollback: Path | None
+    rollback_sha256: str | None
+
+
+def _connect_ro(path: Path) -> sqlite3.Connection:
+    conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
+    # Функции и виртуальные таблицы из схемы чужого файла не исполняются (SUPPLY_CHAIN.md §4).
+    conn.execute("PRAGMA trusted_schema = OFF")
+    return conn
+
+
+@contextlib.contextmanager
+def _closing(conn: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
+    try:
+        yield conn
+    finally:
+        conn.close()
+
+
+def _shown(revision: str) -> str:
+    return revision if _SAFE_REVISION.match(revision) else "<некорректный идентификатор>"
+
+
+def _check_schema_objects(conn: sqlite3.Connection, what: str) -> None:
+    """Только обычные таблицы и индексы — до любого чтения данных.
+
+    Схема NULLTRACE не содержит виртуальных таблиц, представлений и триггеров. Копия с ними
+    отклоняется до `integrity_check`: проверка целостности вызывает код модулей виртуальных
+    таблиц (например, FTS5 с известными уязвимостями без исправления в Debian 13 —
+    SUPPLY_CHAIN.md §4). Чтение `sqlite_master` модули виртуальных таблиц не подключает.
+    """
+    try:
+        rows = conn.execute("SELECT type, coalesce(sql, '') FROM sqlite_master").fetchall()
+    except sqlite3.DatabaseError as exc:
+        raise RestoreError(
+            f"{what}: файл повреждён или не является БД SQLite ({type(exc).__name__})"
+        ) from None
+    for kind, sql in rows:
+        if kind not in ("table", "index"):
+            raise RestoreError(f"{what}: недопустимый объект схемы ({kind}) — это не БД NULLTRACE")
+        if kind == "table" and " ".join(str(sql).split()).upper().startswith("CREATE VIRTUAL"):
+            raise RestoreError(f"{what}: виртуальная таблица в схеме — это не БД NULLTRACE")
+
+
+def _check_integrity(conn: sqlite3.Connection, what: str) -> None:
+    try:
+        result = conn.execute("PRAGMA integrity_check").fetchall()
+        violations = conn.execute("PRAGMA foreign_key_check").fetchall()
+    except sqlite3.DatabaseError as exc:
+        raise RestoreError(
+            f"{what}: файл повреждён или не является БД SQLite ({type(exc).__name__})"
+        ) from None
+    if result != [("ok",)]:
+        raise RestoreError(f"{what}: integrity_check не пройден (сообщений: {len(result)})")
+    if violations:
+        raise RestoreError(f"{what}: нарушений внешних ключей: {len(violations)}")
+
+
+def _revision_of(conn: sqlite3.Connection, what: str) -> str:
+    try:
+        rows = conn.execute("SELECT version_num FROM alembic_version").fetchall()
+    except sqlite3.DatabaseError:
+        raise RestoreError(f"{what}: нет таблицы alembic_version — это не БД NULLTRACE") from None
+    if len(rows) != 1 or not isinstance(rows[0][0], str):
+        raise RestoreError(f"{what}: ожидалась ровно одна ревизия схемы (найдено: {len(rows)})")
+    return str(rows[0][0])
+
+
+def _scripts() -> ScriptDirectory:
+    return ScriptDirectory.from_config(alembic_config("sqlite://"))
+
+
+def _check_revision_supported(revision: str) -> str:
+    scripts = _scripts()
+    head = scripts.get_current_head()
+    if head is None:
+        raise RestoreError("в образе нет миграций")
+    known = {script.revision for script in scripts.walk_revisions()}
+    if revision not in known:
+        raise RestoreError(
+            f"ревизия схемы копии {_shown(revision)} неизвестна этой версии NULLTRACE "
+            f"(head {head}): "
+            "копия создана более новой или другой версией — восстановление невозможно"
+        )
+    return head
+
+
+def check_source(source: Path) -> CheckResult:
+    """Шаг 2: проверка копии только для чтения."""
+    if not source.is_file():
+        raise RestoreError("файл резервной копии не найден")
+    try:
+        conn = _connect_ro(source)
+    except sqlite3.Error as exc:
+        raise RestoreError(f"копия: не открывается ({type(exc).__name__})") from None
+    with _closing(conn):
+        _check_schema_objects(conn, "копия")
+        _check_integrity(conn, "копия")
+        revision = _revision_of(conn, "копия")
+    head = _check_revision_supported(revision)
+    return CheckResult(source_revision=revision, head_revision=head)
+
+
+def _verify_migrated(path: Path, head: str, what: str) -> None:
+    with _closing(_connect_ro(path)) as conn:
+        _check_schema_objects(conn, what)
+        _check_integrity(conn, what)
+        revision = _revision_of(conn, what)
+    if revision != head:
+        raise RestoreError(f"{what}: ревизия {_shown(revision)} вместо head {head}")
+    engine = make_engine(sqlite_url_for(path))
+    try:
+        with engine.connect() as conn2:
+            ctx = MigrationContext.configure(conn2, opts={"compare_type": True})
+            diff = compare_metadata(ctx, Base.metadata)
+    finally:
+        engine.dispose()
+    if diff:
+        raise RestoreError(
+            f"{what}: схема не совпадает с моделями NULLTRACE (различий: {len(diff)})"
+        )
+
+
+def prepare_stage(source: Path, stage: Path) -> CheckResult:
+    """Шаги 2–4: временная БД из копии, миграции, повторная проверка (рабочая БД не трогается)."""
+    result = check_source(source)
+    with _closing(_connect_ro(source)) as src, _closing(sqlite3.connect(stage)) as dst:
+        src.backup(dst)
+    if result.needs_migration:
+        try:
+            upgrade(sqlite_url_for(stage))
+        except Exception as exc:
+            raise RestoreError(
+                f"миграция копии {result.source_revision} → {result.head_revision} не выполнена "
+                f"({type(exc).__name__}); рабочая БД не изменялась"
+            ) from None
+    _verify_migrated(stage, result.head_revision, "временная БД после миграции")
+    return result
+
+
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as fh:
+        for block in iter(lambda: fh.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def _make_rollback(working: Path) -> Path:
+    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
+    rollback = working.with_name(f"{ROLLBACK_PREFIX}{stamp}.db")
+    # Обычное соединение (не только чтение): при «горячем» журнале SQLite сначала откатит
+    # незавершённую транзакцию.
+    try:
+        with _closing(sqlite3.connect(working)) as src, _closing(sqlite3.connect(rollback)) as dst:
+            src.backup(dst)
+        with _closing(_connect_ro(rollback)) as conn:
+            if conn.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
+                raise RestoreError("копия для отката: integrity_check не пройден")
+            _revision_of(conn, "текущая рабочая БД")
+    except sqlite3.DatabaseError as exc:
+        rollback.unlink(missing_ok=True)
+        raise RestoreError(
+            f"текущая рабочая БД не читается ({type(exc).__name__}): "
+            "проверенную копию для отката сделать "
+            "нельзя — восстановление отменено (см. OPERATIONS.md, «Неполадки»)"
+        ) from None
+    except RestoreError:
+        rollback.unlink(missing_ok=True)
+        raise
+    return rollback
+
+
+def _copy_into(src_path: Path, working: Path) -> None:
+    # Один шаг Online Backup API (pages=-1) — одна транзакция записи в рабочей БД.
+    with _closing(_connect_ro(src_path)) as src, _closing(sqlite3.connect(working)) as dst:
+        src.backup(dst)
+
+
+def _fault(point: str) -> bool:
+    return os.environ.get(FAULT_ENV) == point
+
+
+def _remove_db_files(path: Path) -> None:
+    for suffix in ("", "-journal", "-wal", "-shm"):
+        Path(f"{path}{suffix}").unlink(missing_ok=True)
+
+
+def _remove_stale_stages(directory: Path) -> None:
+    # Вызывается только под блокировкой контроллера: чужих активных временных БД быть не может.
+    for stale in directory.glob(f"{STAGE_PREFIX}*"):
+        stale.unlink(missing_ok=True)
+
+
+def _ensure_distinct(source: Path, working: Path) -> None:
+    if source.resolve() == working.resolve():
+        raise RestoreError("файл копии совпадает с рабочей БД")
+
+
+def restore(source: Path, working: Path) -> RestoreResult:
+    """Шаги 1–7. Вызывать только при остановленных backend и frontend."""
+    _ensure_distinct(source, working)
+    lock = ControllerLock(lock_path_for_database(sqlite_url_for(working)))
+    try:
+        lock.acquire()
+    except ControllerLockError:
+        raise RestoreError(
+            "рабочую БД использует работающий backend или другое восстановление — "
+            "остановите backend"
+        ) from None
+    stage = working.with_name(f"{STAGE_PREFIX}{uuid.uuid4().hex}.db")
+    try:
+        _remove_stale_stages(working.parent)
+        result = prepare_stage(source, stage)
+        rollback = _make_rollback(working) if working.exists() else None
+        if _fault("before-commit"):
+            os._exit(137)  # имитация аварийного завершения (SIGKILL): без finally и очистки
+        _copy_into(stage, working)
+        try:
+            if _fault("post-commit-verify"):
+                raise RestoreError("внедрённый отказ проверки после замены (тест)")
+            _verify_migrated(working, result.head_revision, "рабочая БД после замены")
+        except RestoreError as exc:
+            if rollback is None:
+                _remove_db_files(working)
+                raise RestoreError(
+                    f"{exc}; рабочая БД удалена (до восстановления её не было)"
+                ) from None
+            _copy_into(rollback, working)
+            with _closing(_connect_ro(working)) as conn:
+                if conn.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
+                    raise RestoreError(
+                        f"{exc}; ОТКАТ НЕ ПОДТВЕРЖДЁН — используйте копию {rollback.name}"
+                    ) from None
+            raise RestoreError(f"{exc}; рабочая БД возвращена к прежнему состоянию") from None
+        return RestoreResult(
+            check=result,
+            rollback=rollback,
+            rollback_sha256=_sha256(rollback) if rollback else None,
+        )
+    finally:
+        _remove_db_files(stage)
+        lock.release()
+
+
+def check_only(source: Path, working: Path) -> CheckResult:
+    """Шаги 2–4 без блокировки и без изменения рабочей БД."""
+    _ensure_distinct(source, working)
+    stage = working.with_name(f"{STAGE_PREFIX}check-{uuid.uuid4().hex}.db")
+    try:
+        return prepare_stage(source, stage)
+    finally:
+        _remove_db_files(stage)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="python -m nulltrace.db.restore")
+    parser.add_argument("action", choices=["check", "restore"])
+    parser.add_argument("source", type=Path)
+    parser.add_argument(
+        "--remove-source", action="store_true", help="удалить файл копии по завершении"
+    )
+    args = parser.parse_args(argv)
+    working = resolve_sqlite_database(load_settings().database_url)
+    try:
+        if args.action == "check":
+            result = check_only(args.source, working)
+            print(
+                f"OK: копия пригодна: ревизия {result.source_revision}, head {result.head_revision}"
+            )
+            return 0
+        restored = restore(args.source, working)
+    except RestoreError as exc:
+        print(f"ОТКАЗ: {exc}", file=sys.stderr)
+        return 1
+    finally:
+        if args.remove_source:
+            _remove_db_files(args.source)
+    migrated = " (миграции применены)" if restored.check.needs_migration else ""
+    print(f"OK: данные восстановлены: ревизия копии {restored.check.source_revision}{migrated}")
+    if restored.rollback is not None:
+        print(f"ROLLBACK={restored.rollback.name} SHA256={restored.rollback_sha256}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -56,6 +56,9 @@ allowed-confusables = ["∪", "−"]
 "src/nulltrace/reports/texts.py" = ["RUF001"]
 "src/nulltrace/analysis/catalog.py" = ["RUF001"]
 "src/nulltrace/core/errors.py" = ["RUF001"]
+# Сообщения оператору при восстановлении БД (T-020) и проверки этих сообщений в тестах.
+"src/nulltrace/db/restore.py" = ["RUF001"]
+"tests/test_t020_restore.py" = ["S101", "RUF001"]
 # Миграции содержат длинные SQL-выражения CHECK в одну строку (как сгенерировал Alembic).
 "src/nulltrace/db/migrations/versions/**" = ["E501"]
 

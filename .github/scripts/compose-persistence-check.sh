@@ -8,7 +8,11 @@
 #      порты только на 127.0.0.1; в backend и migrate единственный mount — тестовый volume в /data;
 #   3) корневая ФС backend недоступна для записи, /data доступен;
 #   4) данные сохраняются после `down` (без --volumes) и повторного `up`;
-#   5) после завершения тестовые ресурсы (контейнеры, volume, сеть) действительно удалены.
+#   5) после завершения тестовые ресурсы (контейнеры, volume, сеть) действительно удалены;
+#   6) резервное копирование и восстановление (T-020, ревью PR #13 J1): корректная копия, старая схема,
+#      неизвестная и более новая ревизия, повреждённая копия, нарушение FK, ошибка миграции, виртуальная
+#      таблица и триггер, прерывание перед заменой, конкурентное восстановление, откат — с проверкой
+#      сохранности данных.
 #
 # Изоляция: уникальное имя проекта `nulltrace-test-<время>-<pid>-<случайное>` → собственные volume и сеть.
 # Порты переопределены в compose.test.yaml. Скрипт удаляет только ресурсы, созданные им самим:
@@ -183,7 +187,13 @@ PY
 [ "${found}" = "1" ] || fail "после перезапуска цель не найдена (count=${found})"
 ok "данные сохранились после перезапуска контейнеров"
 
-# --- 6. резервная копия и восстановление SQLite (T-020 §15) ------------------------------------------
+# --- 6. резервная копия и восстановление SQLite (T-020 §15, ревью PR #13 J1) ---------------------------
+# Все копии — вымышленные (`restore_fixtures.py`), рабочий проект `nulltrace` не затрагивается. Сохранность
+# исходных данных проверяется по содержимому БД (SHA-256 всех строк всех таблиц) и через API, а не по коду.
+export PROJECT COMPOSE_FILES="compose.yaml compose.test.yaml"
+WORK="$(mktemp -d)"
+API="http://127.0.0.1:18000"
+pyrun() { dc --progress quiet run --rm --no-deps -T --entrypoint python migrate "$@"; }
 count_target() {
   dc exec -T backend python - "$1" <<'PY'
 import sys
@@ -206,21 +216,131 @@ with session_scope(make_session_factory(engine)) as s:
 engine.dispose()
 PY
 }
-BACKUP_DIR="$(mktemp -d)"
-export PROJECT COMPOSE_FILES="compose.yaml compose.test.yaml"
-bash scripts/db-backup.sh "${BACKUP_DIR}" >/dev/null || fail "резервное копирование не удалось"
-backup="$(ls "${BACKUP_DIR}"/nulltrace-*.db)"
+# Отпечаток содержимого рабочей БД (только чтение).
+db_digest() {
+  pyrun - <<'PY'
+import hashlib, sqlite3
+c = sqlite3.connect("file:/data/nulltrace.db?mode=ro", uri=True)
+h = hashlib.sha256()
+for (t,) in c.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name"):
+    h.update(t.encode())
+    for row in sorted(map(repr, c.execute(f'SELECT * FROM "{t}"'))):
+        h.update(row.encode())
+print(h.hexdigest())
+PY
+}
+volume_files() { dc exec -T backend sh -c 'ls -A /data | grep -c -e backup -e restore -e rollback -e fixture || true'; }
+# Прежние аудиты открываются через API (backend снова запущен).
+audits_open() {
+  local ids id code
+  ids="$(curl -fsS "${API}/v1/audits?limit=100" | python3 -I -c 'import json,sys; print(" ".join(a["id"] for a in json.load(sys.stdin)["items"]))')"
+  [ -n "${ids}" ] || return 1
+  for id in ${ids}; do
+    code="$(curl -s -o /dev/null -w '%{http_code}' "${API}/v1/audits/${id}")"
+    [ "${code}" = "200" ] || return 1
+  done
+  echo "${ids}"
+}
+fixture() {  # вид → файл на хосте
+  local name=".fixture-$1-$$.db"
+  pyrun - "$1" "/data/${name}" "RESTORE-$1" <.github/scripts/restore_fixtures.py
+  dc --progress quiet cp "backend:/data/${name}" "${WORK}/$1.db" >/dev/null
+  pyrun -c "import os; os.remove('/data/${name}')"
+  echo "${WORK}/$1.db"
+}
+
+# Два аудита в рабочей БД (через API, как из Dashboard) — их открытие проверяется после отказов.
+mk() {
+  curl -fsS -X POST -H 'Origin: http://127.0.0.1:8080' -H 'Content-Type: application/json' -d "$2" "${API}$1"
+}
+tid="$(mk /v1/targets "{\"name\":\"restore-check-${RANDOM}\",\"lab_profile_id\":\"training-lab-v1\"}"   | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["id"])')" || fail "цель для проверки не создана"
+for m in BLACK_BOX GRAY_BOX; do
+  mk /v1/audits "{\"target_id\":\"${tid}\",\"mode\":\"${m}\"}" >/dev/null || fail "аудит ${m} не создан"
+done
+
+# 6.1 Корректная копия текущей схемы: данные копии восстановлены, более поздняя запись исчезла,
+#     копия для отката выгружена и содержит прежнее состояние.
+bash scripts/db-backup.sh "${WORK}/backups" >/dev/null || fail "резервное копирование не удалось"
+backup="$(ls "${WORK}"/backups/nulltrace-*.db)"
 [ -s "${backup}" ] || fail "файл резервной копии не создан"
 after="after-backup-$(date +%s)-${RANDOM}"
 add_target "${after}"
 [ "$(count_target "${after}")" = "1" ] || fail "запись после резервной копии не создана"
-bash scripts/db-restore.sh "${backup}" >/dev/null || fail "восстановление не удалось"
+out="$(bash scripts/db-restore.sh "${backup}" "${WORK}/rollback" 2>&1)" || fail "восстановление не удалось: ${out}"
+[[ "${out}" == *"OK: данные восстановлены"* ]] || fail "нет сообщения об успехе: ${out}"
 [ "$(count_target "${marker}")" = "1" ] || fail "после восстановления нет записи из копии"
 [ "$(count_target "${after}")" = "0" ] || fail "после восстановления осталась запись, сделанная после копии"
-leftover="$(dc exec -T backend sh -c 'ls /data | grep -c -e backup -e restore || true')"
-[ "${leftover}" = "0" ] || fail "временные файлы копирования остались в volume"
-curl -fsS http://127.0.0.1:18000/health >/dev/null || fail "backend не отвечает после восстановления"
-rm -rf "${BACKUP_DIR}"
-ok "резервная копия (Online Backup API, integrity_check) и восстановление: данные копии на месте, более поздняя запись отсутствует, временных файлов в volume нет, backend healthy"
+rollback="$(ls "${WORK}"/rollback/nulltrace-rollback-*.db)"
+python3 -I - "${rollback}" "${after}" <<'PY' || fail "копия для отката не содержит прежнего состояния"
+import sqlite3, sys
+c = sqlite3.connect(f"file:{sys.argv[1]}?mode=ro", uri=True)
+assert c.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+assert c.execute("SELECT count(*) FROM target WHERE name = ?", (sys.argv[2],)).fetchone()[0] == 1
+PY
+[ "$(volume_files)" = "0" ] || fail "временные файлы восстановления остались в volume"
+curl -fsS "${API}/health" >/dev/null || fail "backend не отвечает после восстановления"
+ok "6.1 копия текущей схемы восстановлена; более поздняя запись отсутствует; копия для отката выгружена (SHA-256) и содержит прежнее состояние"
+
+# 6.2 Отказы: рабочая БД не меняется (отпечаток), успеха нет, прежние аудиты открываются через API.
+for kind in unknown newer corrupt fk migfail vtab trigger; do
+  src="$(fixture "${kind}")"
+  before="$(db_digest)"
+  ids_before="$(audits_open)" || fail "${kind}: аудиты не открываются до проверки"
+  rc=0
+  out="$(bash scripts/db-restore.sh "${src}" "${WORK}/rollback-${kind}" 2>&1)" || rc=$?
+  [ "${rc}" -ne 0 ] || fail "${kind}: восстановление не отклонено"
+  [[ "${out}" == *"ОТКАЗ:"* && "${out}" != *"OK: данные восстановлены"* ]] || fail "${kind}: неверный вывод: ${out}"
+  [ "$(db_digest)" = "${before}" ] || fail "${kind}: рабочая БД изменилась"
+  [ "$(audits_open)" = "${ids_before}" ] || fail "${kind}: после отказа прежние аудиты не открываются"
+  [ ! -e "${WORK}/rollback-${kind}" ] || fail "${kind}: копия для отката создана при отказе до замены"
+  [ "$(volume_files)" = "0" ] || fail "${kind}: временные файлы остались в volume"
+  reason="${out##*ОТКАЗ: }"
+  reason="${reason%%$'\n'*}"
+  ok "6.2 ${kind}: отклонено (${reason}); рабочая БД и аудиты не изменились"
+done
+
+# 6.3 Прерывание непосредственно перед заменой (аварийное завершение процесса без обработчиков).
+src="$(fixture current)"
+before="$(db_digest)"
+ids_before="$(audits_open)"
+rc=0
+out="$(NULLTRACE_RESTORE_FAULT=before-commit bash scripts/db-restore.sh "${src}" "${WORK}/rollback-kill" 2>&1)" || rc=$?
+[ "${rc}" -ne 0 ] && [[ "${out}" != *"OK: данные восстановлены"* ]] || fail "прерывание: ожидался отказ (${rc}): ${out}"
+[ "$(db_digest)" = "${before}" ] || fail "прерывание: рабочая БД изменилась"
+[ "$(audits_open)" = "${ids_before}" ] || fail "прерывание: прежние аудиты не открываются"
+# После аварийного завершения в volume остаются временная БД (её удалит следующее восстановление, см. 6.5)
+# и проверенная копия для отката (сохраняется намеренно — это прежнее состояние; здесь удаляется тестом).
+left="$(dc exec -T backend sh -c 'ls -A /data')"
+grep -q '^\.restore-stage-' <<<"${left}" || fail "прерывание: ожидалась оставшаяся временная БД"
+rb_left="$(grep '^nulltrace-rollback-' <<<"${left}")" || fail "прерывание: копия для отката не найдена в volume"
+pyrun -c "import os; os.remove('/data/${rb_left}')"
+ok "6.3 прерывание перед заменой: рабочая БД и аудиты не изменились, backend снова работает"
+
+# 6.4 Конкурентное восстановление при работающем backend отклоняется блокировкой контроллера.
+dc --progress quiet cp "${src}" "backend:/data/.restore-upload-concurrent.db" >/dev/null
+rc=0
+out="$(pyrun -m nulltrace.db.restore restore /data/.restore-upload-concurrent.db --remove-source 2>&1)" || rc=$?
+[ "${rc}" -ne 0 ] && [[ "${out}" == *"работающий backend"* ]] || fail "восстановление при работающем backend не отклонено: ${out}"
+[ "$(db_digest)" = "${before}" ] || fail "конкурентное восстановление изменило рабочую БД"
+ok "6.4 восстановление при работающем backend отклонено (блокировка управляющего процесса)"
+
+# 6.5 Копия более старой поддерживаемой схемы: миграции применяются к временной БД, результат — head.
+src="$(fixture old)"
+out="$(bash scripts/db-restore.sh "${src}" "${WORK}/rollback-old" 2>&1)" || fail "старая схема: ${out}"
+[[ "${out}" == *"(миграции применены)"* ]] || fail "старая схема: миграции не применялись: ${out}"
+[ "$(count_target "Цель восстановления RESTORE-old")" = "1" ] || fail "старая схема: данных копии нет"
+check_out="$(dc run --rm --no-deps migrate nulltrace-migrate --check 2>/dev/null)" || fail "старая схема: ревизия не head (${check_out})"
+[ "$(audits_open | wc -w)" = "2" ] || fail "старая схема: аудиты копии не открываются через API"
+# Временная БД, оставшаяся после прерывания (6.3), удалена следующим восстановлением под блокировкой.
+[ "$(volume_files)" = "0" ] || fail "временные файлы остались в volume"
+ok "6.5 копия схемы 0002 восстановлена с миграцией до head; аудиты копии открываются; остатков прерывания нет"
+
+# 6.6 Откат к состоянию до 6.5 — тем же скриптом из выгруженной копии.
+rb_old="$(ls "${WORK}"/rollback-old/nulltrace-rollback-*.db)"
+bash scripts/db-restore.sh "${rb_old}" "${WORK}/rollback-undo" >/dev/null 2>&1 || fail "откат не выполнен"
+[ "$(count_target "${marker}")" = "1" ] && [ "$(count_target "Цель восстановления RESTORE-old")" = "0" ] \
+  || fail "откат не вернул прежнее состояние"
+ok "6.6 откат из копии прежнего состояния вернул данные"
+rm -rf "${WORK}"
 
 echo "Проверка хранения и hardening (проект ${PROJECT}): ПРОЙДЕНА"

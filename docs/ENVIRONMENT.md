@@ -248,7 +248,7 @@ Docker и containerd физически хранятся в `D:\WSL\Ubuntu-24.04
 | `python:3.12-slim` | Docker Hub, официальный образ | `sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016` (index) | `sha256:4a68d3169325c47e1bafbb86425220f03fbdff6f079a419e8d39407183288217` | Python 3.12.16, Debian 13 | backend, lab-runner, training-app (build, runtime) |
 | `ghcr.io/astral-sh/uv:0.13.6` | GHCR, astral-sh (официальный) | `sha256:af22a52f5eafef3d78e551599d405c02df61919d18028f0cea8eda93bc9986d0` (index) | `sha256:8b7774a14bb3abde914fda03efcb83f1f7e9163124e5c13e7fb4cc825293f5fa` | uv 0.13.6 | backend, lab-runner, training-app (стадия `uv`) |
 | `node:26-alpine` | Docker Hub, официальный образ | `sha256:0b8e30cad39525bc7475b098af04fae90f37a981945a51bc129288087ec9129f` (index) | `sha256:54087a09bf3fb5524a8fae824de850b332bf914cdeb4a7335896ad3eff534923` | Node v26.14.0, Alpine 3.24 | frontend (build) |
-| `nginxinc/nginx-unprivileged:1.29-alpine` | Docker Hub, NGINX Inc. | `sha256:0c79d56aee561a1d81c63f00eee5fb5fe29279560cdc55e91425133104c7fbe6` (index) | `sha256:8059701048a6cc7d64e8ab2812a44be70161bfa9ecfc01d69e95b8ff2a648705` | nginx 1.29.8, Alpine 3.23 | frontend (runtime) |
+| `nginx:1.30.8-alpine` (заменил `nginxinc/nginx-unprivileged:1.29-alpine` в T-020, ревью PR #13 J2; проверено 2026-12-04) | Docker Hub, официальный образ (Docker Official Image, сопровождает NGINX) | `sha256:8eb04fe3b385090e9aa02961f77398ad09b6bf33ab07f6669a5bb7acce22c0d3` (index) | `sha256:0616b208d25086f7a903e993626c56193787307fec4423bf7d3ce77194d2b1c5` | nginx 1.30.8, Alpine 3.24.4; запуск от uid 101 обеспечивает `frontend/nginx-main.conf` + `USER 101` | frontend (runtime) |
 | `ghcr.io/zaproxy/zaproxy` (ZAP 2.17.1; закреплён в T-015, D-019) | GHCR, zaproxy (официальный) | `sha256:e9421ba95e28b0a901738be36ef3bc5697844185b839e1ae12ff1089a85821bc` (manifest одной платформы) | тот же | ZAP 2.17.1, Temurin 17.0.21.1 | lab/zap |
 
 Образы проекта (`nulltrace-*:dev`) собираются локально из этих баз; внешних образов приложения в Compose нет.
@@ -271,6 +271,9 @@ GitHub Actions в CI закреплены по SHA коммита (с комме
 HIGH/CRITICAL (`docs/release/SUPPLY_CHAIN.md` §3). Следствие: точные версии пакетов ОС определяет дата сборки
 (фиксирует SBOM), а пересборка требует сети. Версии nginx, ZAP, Python, Temurin обновлением не меняются.
 
-`nginxinc/nginx-unprivileged:1.29-alpine` — ветка 1.29 upstream больше не пересобирается (Alpine 3.23.4, проверено
-2026-12-03). Переход на поддерживаемую ветку (`stable`/`mainline`) — отдельным изменением по порядку выше,
-когда её образ не будет содержать исправимых HIGH/CRITICAL (на 2026-12-03: 33 и 27 соответственно).
+**Ревью PR #13 J2 (2026-12-04):** `nginxinc/nginx-unprivileged:1.29-alpine` (nginx 1.29.8, ветка без пересборок)
+заменён на официальный `nginx:1.30.8-alpine` — stable с исправлениями всех опубликованных advisories nginx.
+`nginx-unprivileged` с 1.30.7+ на эту дату не выпущен (`1.30-alpine` = 1.30.6). Непривилегированный режим
+воспроизведён явно: `frontend/nginx-main.conf` (без `user`, pid и временные каталоги в `/tmp`) и `USER 101`.
+При обновлении nginx сверять версию с https://nginx.org/en/security_advisories.html (Trivy версию nginx из
+nginx.org с advisories не сопоставляет) — `docs/release/SUPPLY_CHAIN.md` §5.

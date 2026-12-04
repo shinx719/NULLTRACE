@@ -76,6 +76,10 @@ run_audit() {  # run_audit MODE → id завершённого аудита
   [ "${s%% *}" = "COMPLETED" ] || fail "аудит $1: ${s}"
   printf '%s' "${id}"
 }
+audit_seconds() {  # длительность аудита по API (finished_at − started_at), с
+  expect 200 GET "/v1/audits/$1"
+  python3 -I -c 'import json,sys; from datetime import datetime as D; d=json.load(open(sys.argv[1])); f=lambda k: D.fromisoformat(d[k].replace("Z","+00:00")); print("%.1f" % (f("finished_at")-f("started_at")).total_seconds())' "${W}/resp"
+}
 
 check_summary() {  # check_summary ID OBS ENDPOINTS SUCCESS FINDINGS
   expect 200 GET "/v1/audits/$1/summary"
@@ -159,6 +163,7 @@ BLACK="$(run_audit BLACK_BOX)"
 check_summary "${BLACK}" 8 8 4 17
 GRAY="$(run_audit GRAY_BOX)"
 check_summary "${GRAY}" 12 11 9 28
+echo "      длительность реальных аудитов (по API): BLACK_BOX $(audit_seconds "${BLACK}") с, GRAY_BOX $(audit_seconds "${GRAY}") с"
 expect 201 POST /v1/comparisons "{\"baseline_audit_id\":\"${BLACK}\",\"candidate_audit_id\":\"${GRAY}\"}"
 CMP="$(field id)"
 check_comparison "${CMP}" 8 3 0.727273 17 11 0.607143 4

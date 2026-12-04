@@ -2,10 +2,10 @@
   "$schema": "http://cyclonedx.org/schema/bom-1.6.schema.json",
   "bomFormat": "CycloneDX",
   "specVersion": "1.6",
-  "serialNumber": "urn:uuid:ee7b3101-d635-4213-a6cc-bf66114899fa",
+  "serialNumber": "urn:uuid:8fbdce61-0b5d-48dd-a74b-49de388075c5",
   "version": 1,
   "metadata": {
-    "timestamp": "2026-12-03T18:13:23+00:00",
+    "timestamp": "2026-12-04T00:55:48+00:00",
     "tools": {
       "components": [
         {
@@ -20,65 +20,65 @@
       ]
     },
     "component": {
-      "bom-ref": "9dbecc28-f023-4abe-bdf6-658315ea7e91",
+      "bom-ref": "307b1681-2284-4e5e-8b59-b7e0fef92398",
       "type": "container",
       "name": "/img/frontend.tar",
       "properties": [
         {
           "name": "aquasecurity:trivy:DiffID",
-          "value": "sha256:0880143535412cf35e8c9c201eac4180c7b6c4975a555199f7ee7c952974370b"
+          "value": "sha256:08c939f272fbd2d7e4687922ec3a9347cbffb332a947da38445967dfa937f4f3"
         },
         {
           "name": "aquasecurity:trivy:DiffID",
-          "value": "sha256:0acfc468e23bd166fceb090cada070ec920dcf95f3ab99c5849fb0095e12c63d"
+          "value": "sha256:0d40345c4b1e3277bfb4908f74f4864b2813754c1141cabfe149c556dab0b9e9"
         },
         {
           "name": "aquasecurity:trivy:DiffID",
-          "value": "sha256:1b2ad4dbca4b376c842cb1dd86b1334065b03045bcf7e22bb74e80885d3fedbd"
+          "value": "sha256:562c1cc79a923b9d53d35592d8a0aaa2ab6930035a8bda6d6942146c46b89c68"
         },
         {
           "name": "aquasecurity:trivy:DiffID",
-          "value": "sha256:26018f2b5e3688ec8e1fe2062c3aa617eb7bc7d06c82b9c7f85dc628ead8904e"
+          "value": "sha256:5f3b0e49d0a8429e28e44cbf614ef7935b46f3ec5b1d5ad7b5a23aeb52cd6c70"
         },
         {
           "name": "aquasecurity:trivy:DiffID",
-          "value": "sha256:29df493baa13de438d6d2ece3a8333032e0b7b9b9d8cce4ee82194da255f61e1"
+          "value": "sha256:603d88934bcc536ed40b64703e2d34c9fc345fa4839db937c4d4cc67511a31b1"
         },
         {
           "name": "aquasecurity:trivy:DiffID",
-          "value": "sha256:6ef4bb34c7eb9b9f26c30d14a9a776f774c99e523fb34b8db728c5aae1ed9b3d"
+          "value": "sha256:67dea1e05904d555221a9be26324c2fb5a832130001ab9857c083ee943e60692"
         },
         {
           "name": "aquasecurity:trivy:DiffID",
-          "value": "sha256:70c5236ec63b66f7465d624b6ad7ff99d90f121d88ec9e024c41d4098ebdbf64"
+          "value": "sha256:75f1d9657d880da5f75298e8f40e9928bb6e260c50d26f97af196845307e3064"
         },
         {
           "name": "aquasecurity:trivy:DiffID",
-          "value": "sha256:76abe25906cc9a94206ad71cf40e1f5e153b1ddfdfe2599d2d66369e64dc12fd"
+          "value": "sha256:8b6f07d5da71364206b710022d1fef7478d5bed1e3eff09922f99a589db8c3d2"
         },
         {
           "name": "aquasecurity:trivy:DiffID",
-          "value": "sha256:b9918233dc72b1314444ce47b646d7f7b5f1957413881008a3bc86ec4b0e0680"
+          "value": "sha256:b55993ff897088db99a2796cebde01a2e0932052f627b8ea2a7b60bac05a5c0a"
         },
         {
           "name": "aquasecurity:trivy:DiffID",
-          "value": "sha256:bbf693738c794a4386c1af391ec902a78015d5825e72e178ede92f9167cd8d6c"
+          "value": "sha256:c0a6fb086296983fa8be2c8f1299104ba1041adf504bc33712cef0f53d42e626"
         },
         {
           "name": "aquasecurity:trivy:DiffID",
-          "value": "sha256:f8efa76e4546e3c9227ec0c9cbc5c5e90ceecf4d885b48a71c7a579f30e6c9ba"
+          "value": "sha256:d27d55f248a4dbb44687f8017d3128d7e45971047539eeee7cd9698f1131a450"
         },
         {
           "name": "aquasecurity:trivy:DiffID",
-          "value": "sha256:feb4ea0f03b1f7610547348db64ef581b01532094a41e232bc032dc274f688ea"
+          "value": "sha256:e5dea09ea79292394a7c8d965222c6f595a666ad062441d1f47d5bc314a3c87c"
         },
         {
           "name": "aquasecurity:trivy:ImageID",
-          "value": "sha256:63f3f0876bdd27bfa595742a740dc1e2dd9e36cdbf2ae817252ad6e0d819bb1d"
+          "value": "sha256:a54efa52f1df66418e961eaf07c24cc9574802f3b9ea04e1394e2015d68b9e3d"
         },
         {
           "name": "aquasecurity:trivy:Labels:com.docker.compose.project",
-          "value": "nulltrace-test-20261204001034-6545-7040"
+          "value": "nulltrace-test-20261204065033-6221-20383"
         },
         {
           "name": "aquasecurity:trivy:Labels:com.docker.compose.service",
@@ -91,38 +91,6 @@
         {
           "name": "aquasecurity:trivy:Labels:maintainer",
           "value": "NGINX Docker Maintainers <docker-maint@nginx.com>"
-        },
-        {
-          "name": "aquasecurity:trivy:Labels:org.opencontainers.image.created",
-          "value": "2026-05-11T02:30:43.384Z"
-        },
-        {
-          "name": "aquasecurity:trivy:Labels:org.opencontainers.image.description",
-          "value": "Unprivileged NGINX Dockerfiles"
-        },
-        {
-          "name": "aquasecurity:trivy:Labels:org.opencontainers.image.licenses",
-          "value": "Apache-2.0"
-        },
-        {
-          "name": "aquasecurity:trivy:Labels:org.opencontainers.image.revision",
-          "value": "c4edb2fc1a693a7bdae4ab2bbc1c7fe63622290f"
-        },
-        {
-          "name": "aquasecurity:trivy:Labels:org.opencontainers.image.source",
-          "value": "https://github.com/nginx/docker-nginx-unprivileged"
-        },
-        {
-          "name": "aquasecurity:trivy:Labels:org.opencontainers.image.title",
-          "value": "docker-nginx-unprivileged"
-        },
-        {
-          "name": "aquasecurity:trivy:Labels:org.opencontainers.image.url",
-          "value": "https://github.com/nginx/docker-nginx-unprivileged"
-        },
-        {
-          "name": "aquasecurity:trivy:Labels:org.opencontainers.image.version",
-          "value": "1.29.8-alpine"
         },
         {
           "name": "aquasecurity:trivy:Reference",
@@ -138,17 +106,17 @@
         },
         {
           "name": "aquasecurity:trivy:Size",
-          "value": "80897024"
+          "value": "79905280"
         }
       ]
     }
   },
   "components": [
     {
-      "bom-ref": "63c266b6-b901-48ec-ac1d-63c1941bef84",
+      "bom-ref": "45f54469-d79c-4635-ae04-696ebead7230",
       "type": "operating-system",
       "name": "alpine",
-      "version": "3.23.4",
+      "version": "3.24.4",
       "properties": [
         {
           "name": "aquasecurity:trivy:Class",
@@ -161,17 +129,17 @@
       ]
     },
     {
-      "bom-ref": "pkg:apk/alpine/alpine-baselayout-data@3.7.2-r0?arch=x86_64&distro=3.23.4",
+      "bom-ref": "pkg:apk/alpine/alpine-baselayout-data@3.7.2-r1?arch=x86_64&distro=3.24.4",
       "type": "library",
       "supplier": {
         "name": "Natanael Copa <ncopa@alpinelinux.org>"
       },
       "name": "alpine-baselayout-data",
-      "version": "3.7.2-r0",
+      "version": "3.7.2-r1",
       "hashes": [
         {
           "alg": "SHA-1",
-          "content": "85816632dbce07ba7e9e7a629fa59eddbd1687fb"
+          "content": "c6f9bded17d844b6f1b0bb5766d2c35c0d5c8508"
         }
       ],
       "licenses": [
@@ -181,19 +149,19 @@
           }
         }
       ],
-      "purl": "pkg:apk/alpine/alpine-baselayout-data@3.7.2-r0?arch=x86_64&distro=3.23.4",
+      "purl": "pkg:apk/alpine/alpine-baselayout-data@3.7.2-r1?arch=x86_64&distro=3.24.4",
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:29df493baa13de438d6d2ece3a8333032e0b7b9b9d8cce4ee82194da255f61e1"
+          "value": "sha256:75f1d9657d880da5f75298e8f40e9928bb6e260c50d26f97af196845307e3064"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:6a0ac1617861a677b045b7ff88545213ec31c0ff08763195a70a4a5adda577bb"
+          "value": "sha256:881fc932939efef04ca120ad44bbd2c0917851eb247aa4995428afb1e80ede17"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
-          "value": "alpine-baselayout-data@3.7.2-r0"
+          "value": "alpine-baselayout-data@3.7.2-r1"
         },
         {
           "name": "aquasecurity:trivy:PkgType",
@@ -205,22 +173,22 @@
         },
         {
           "name": "aquasecurity:trivy:SrcVersion",
-          "value": "3.7.2-r0"
+          "value": "3.7.2-r1"
         }
       ]
     },
     {
-      "bom-ref": "pkg:apk/alpine/alpine-baselayout@3.7.2-r0?arch=x86_64&distro=3.23.4",
+      "bom-ref": "pkg:apk/alpine/alpine-baselayout@3.7.2-r1?arch=x86_64&distro=3.24.4",
       "type": "library",
       "supplier": {
         "name": "Natanael Copa <ncopa@alpinelinux.org>"
       },
       "name": "alpine-baselayout",
-      "version": "3.7.2-r0",
+      "version": "3.7.2-r1",
       "hashes": [
         {
           "alg": "SHA-1",
-          "content": "545aa6f291209af89932b761d9e422c2778596cc"
+          "content": "f0fcfdc2f4da058af6473bc45c4eab62916225b2"
         }
       ],
       "licenses": [
@@ -230,19 +198,19 @@
           }
         }
       ],
-      "purl": "pkg:apk/alpine/alpine-baselayout@3.7.2-r0?arch=x86_64&distro=3.23.4",
+      "purl": "pkg:apk/alpine/alpine-baselayout@3.7.2-r1?arch=x86_64&distro=3.24.4",
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:29df493baa13de438d6d2ece3a8333032e0b7b9b9d8cce4ee82194da255f61e1"
+          "value": "sha256:75f1d9657d880da5f75298e8f40e9928bb6e260c50d26f97af196845307e3064"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:6a0ac1617861a677b045b7ff88545213ec31c0ff08763195a70a4a5adda577bb"
+          "value": "sha256:881fc932939efef04ca120ad44bbd2c0917851eb247aa4995428afb1e80ede17"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
-          "value": "alpine-baselayout@3.7.2-r0"
+          "value": "alpine-baselayout@3.7.2-r1"
         },
         {
           "name": "aquasecurity:trivy:PkgType",
@@ -254,12 +222,12 @@
         },
         {
           "name": "aquasecurity:trivy:SrcVersion",
-          "value": "3.7.2-r0"
+          "value": "3.7.2-r1"
         }
       ]
     },
     {
-      "bom-ref": "pkg:apk/alpine/alpine-keys@2.6-r0?arch=x86_64&distro=3.23.4",
+      "bom-ref": "pkg:apk/alpine/alpine-keys@2.6-r0?arch=x86_64&distro=3.24.4",
       "type": "library",
       "supplier": {
         "name": "Natanael Copa <ncopa@alpinelinux.org>"
@@ -269,7 +237,7 @@
       "hashes": [
         {
           "alg": "SHA-1",
-          "content": "5c45a821cd6b84d543bbd7ff12a7de1855c5cd13"
+          "content": "d8d6b80e53c059a77e4915da78ba964f3ffea240"
         }
       ],
       "licenses": [
@@ -279,15 +247,15 @@
           }
         }
       ],
-      "purl": "pkg:apk/alpine/alpine-keys@2.6-r0?arch=x86_64&distro=3.23.4",
+      "purl": "pkg:apk/alpine/alpine-keys@2.6-r0?arch=x86_64&distro=3.24.4",
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:29df493baa13de438d6d2ece3a8333032e0b7b9b9d8cce4ee82194da255f61e1"
+          "value": "sha256:75f1d9657d880da5f75298e8f40e9928bb6e260c50d26f97af196845307e3064"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:6a0ac1617861a677b045b7ff88545213ec31c0ff08763195a70a4a5adda577bb"
+          "value": "sha256:881fc932939efef04ca120ad44bbd2c0917851eb247aa4995428afb1e80ede17"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
@@ -308,17 +276,17 @@
       ]
     },
     {
-      "bom-ref": "pkg:apk/alpine/alpine-release@3.23.8-r0?arch=x86_64&distro=3.23.4",
+      "bom-ref": "pkg:apk/alpine/alpine-release@3.24.4-r0?arch=x86_64&distro=3.24.4",
       "type": "library",
       "supplier": {
         "name": "Natanael Copa <ncopa@alpinelinux.org>"
       },
       "name": "alpine-release",
-      "version": "3.23.8-r0",
+      "version": "3.24.4-r0",
       "hashes": [
         {
           "alg": "SHA-1",
-          "content": "4f328098d849bbf2c43bfb724411c8279945cd71"
+          "content": "87bf87b1072870b784437d26bbbb7ab4df851590"
         }
       ],
       "licenses": [
@@ -328,19 +296,19 @@
           }
         }
       ],
-      "purl": "pkg:apk/alpine/alpine-release@3.23.8-r0?arch=x86_64&distro=3.23.4",
+      "purl": "pkg:apk/alpine/alpine-release@3.24.4-r0?arch=x86_64&distro=3.24.4",
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:0880143535412cf35e8c9c201eac4180c7b6c4975a555199f7ee7c952974370b"
+          "value": "sha256:75f1d9657d880da5f75298e8f40e9928bb6e260c50d26f97af196845307e3064"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:97da0c2c0a4a260fdf4f0f3ad3be29a974533d8381e01d268edfb214bfb41322"
+          "value": "sha256:881fc932939efef04ca120ad44bbd2c0917851eb247aa4995428afb1e80ede17"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
-          "value": "alpine-release@3.23.8-r0"
+          "value": "alpine-release@3.24.4-r0"
         },
         {
           "name": "aquasecurity:trivy:PkgType",
@@ -352,12 +320,12 @@
         },
         {
           "name": "aquasecurity:trivy:SrcVersion",
-          "value": "3.23.8-r0"
+          "value": "3.24.4-r0"
         }
       ]
     },
     {
-      "bom-ref": "pkg:apk/alpine/aom-libs@3.14.1-r0?arch=x86_64&distro=3.23.4",
+      "bom-ref": "pkg:apk/alpine/aom-libs@3.14.1-r0?arch=x86_64&distro=3.24.4",
       "type": "library",
       "supplier": {
         "name": "Oleg Titov <oleg.titov@gmail.com>"
@@ -367,7 +335,7 @@
       "hashes": [
         {
           "alg": "SHA-1",
-          "content": "124de479f4f0b2b730dda3d0aa46d3fcefdeda01"
+          "content": "fa8c19f848e5467ca7f93b9a80655fccd44fddf4"
         }
       ],
       "licenses": [
@@ -382,15 +350,15 @@
           }
         }
       ],
-      "purl": "pkg:apk/alpine/aom-libs@3.14.1-r0?arch=x86_64&distro=3.23.4",
+      "purl": "pkg:apk/alpine/aom-libs@3.14.1-r0?arch=x86_64&distro=3.24.4",
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:0880143535412cf35e8c9c201eac4180c7b6c4975a555199f7ee7c952974370b"
+          "value": "sha256:e5dea09ea79292394a7c8d965222c6f595a666ad062441d1f47d5bc314a3c87c"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:97da0c2c0a4a260fdf4f0f3ad3be29a974533d8381e01d268edfb214bfb41322"
+          "value": "sha256:b127155b7468a9639b8a508e849bf4a8cdd9cbe6c960ddb62381cc03fe7c6752"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
@@ -411,7 +379,7 @@
       ]
     },
     {
-      "bom-ref": "pkg:apk/alpine/apk-tools@3.0.11-r0?arch=x86_64&distro=3.23.4",
+      "bom-ref": "pkg:apk/alpine/apk-tools@3.0.11-r0?arch=x86_64&distro=3.24.4",
       "type": "library",
       "supplier": {
         "name": "Natanael Copa <ncopa@alpinelinux.org>"
@@ -421,7 +389,7 @@
       "hashes": [
         {
           "alg": "SHA-1",
-          "content": "adf2e8292dec44d620e3c1cf44c36418b553f9c3"
+          "content": "2d6f2c4643be202e52cc411704314967c86d54a3"
         }
       ],
       "licenses": [
@@ -431,15 +399,15 @@
           }
         }
       ],
-      "purl": "pkg:apk/alpine/apk-tools@3.0.11-r0?arch=x86_64&distro=3.23.4",
+      "purl": "pkg:apk/alpine/apk-tools@3.0.11-r0?arch=x86_64&distro=3.24.4",
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:0880143535412cf35e8c9c201eac4180c7b6c4975a555199f7ee7c952974370b"
+          "value": "sha256:c0a6fb086296983fa8be2c8f1299104ba1041adf504bc33712cef0f53d42e626"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:97da0c2c0a4a260fdf4f0f3ad3be29a974533d8381e01d268edfb214bfb41322"
+          "value": "sha256:127c013948356f71c1e221bcc7f8df4c745b681f974c26f874703293054ddc86"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
@@ -460,7 +428,7 @@
       ]
     },
     {
-      "bom-ref": "pkg:apk/alpine/brotli-libs@1.2.1-r0?arch=x86_64&distro=3.23.4",
+      "bom-ref": "pkg:apk/alpine/brotli-libs@1.2.1-r0?arch=x86_64&distro=3.24.4",
       "type": "library",
       "supplier": {
         "name": "prspkt <prspkt@protonmail.com>"
@@ -470,7 +438,7 @@
       "hashes": [
         {
           "alg": "SHA-1",
-          "content": "f63bd4e496b57d2dcc039925439bc77c2b5fbadf"
+          "content": "f482d0e3f6ec36fd4910358472c6b48be6388584"
         }
       ],
       "licenses": [
@@ -480,15 +448,15 @@
           }
         }
       ],
-      "purl": "pkg:apk/alpine/brotli-libs@1.2.1-r0?arch=x86_64&distro=3.23.4",
+      "purl": "pkg:apk/alpine/brotli-libs@1.2.1-r0?arch=x86_64&distro=3.24.4",
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:0880143535412cf35e8c9c201eac4180c7b6c4975a555199f7ee7c952974370b"
+          "value": "sha256:e5dea09ea79292394a7c8d965222c6f595a666ad062441d1f47d5bc314a3c87c"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:97da0c2c0a4a260fdf4f0f3ad3be29a974533d8381e01d268edfb214bfb41322"
+          "value": "sha256:b127155b7468a9639b8a508e849bf4a8cdd9cbe6c960ddb62381cc03fe7c6752"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
@@ -509,17 +477,17 @@
       ]
     },
     {
-      "bom-ref": "pkg:apk/alpine/busybox-binsh@1.37.0-r31?arch=x86_64&distro=3.23.4",
+      "bom-ref": "pkg:apk/alpine/busybox-binsh@1.37.0-r32?arch=x86_64&distro=3.24.4",
       "type": "library",
       "supplier": {
         "name": "Sören Tempel <soeren+alpine@soeren-tempel.net>"
       },
       "name": "busybox-binsh",
-      "version": "1.37.0-r31",
+      "version": "1.37.0-r32",
       "hashes": [
         {
           "alg": "SHA-1",
-          "content": "7fbf843109c76a5fc5be1887b1d408b28edb01dd"
+          "content": "be22c7f7f0a57cede8119c81136fb00a11ed17a3"
         }
       ],
       "licenses": [
@@ -529,19 +497,19 @@
           }
         }
       ],
-      "purl": "pkg:apk/alpine/busybox-binsh@1.37.0-r31?arch=x86_64&distro=3.23.4",
+      "purl": "pkg:apk/alpine/busybox-binsh@1.37.0-r32?arch=x86_64&distro=3.24.4",
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:0880143535412cf35e8c9c201eac4180c7b6c4975a555199f7ee7c952974370b"
+          "value": "sha256:c0a6fb086296983fa8be2c8f1299104ba1041adf504bc33712cef0f53d42e626"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:97da0c2c0a4a260fdf4f0f3ad3be29a974533d8381e01d268edfb214bfb41322"
+          "value": "sha256:127c013948356f71c1e221bcc7f8df4c745b681f974c26f874703293054ddc86"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
-          "value": "busybox-binsh@1.37.0-r31"
+          "value": "busybox-binsh@1.37.0-r32"
         },
         {
           "name": "aquasecurity:trivy:PkgType",
@@ -553,22 +521,22 @@
         },
         {
           "name": "aquasecurity:trivy:SrcVersion",
-          "value": "1.37.0-r31"
+          "value": "1.37.0-r32"
         }
       ]
     },
     {
-      "bom-ref": "pkg:apk/alpine/busybox@1.37.0-r31?arch=x86_64&distro=3.23.4",
+      "bom-ref": "pkg:apk/alpine/busybox@1.37.0-r32?arch=x86_64&distro=3.24.4",
       "type": "library",
       "supplier": {
         "name": "Sören Tempel <soeren+alpine@soeren-tempel.net>"
       },
       "name": "busybox",
-      "version": "1.37.0-r31",
+      "version": "1.37.0-r32",
       "hashes": [
         {
           "alg": "SHA-1",
-          "content": "519d3d2f9968e78649c16da247f364f13edd7c23"
+          "content": "29af674e98e874364db70732c766e279cc2aecbc"
         }
       ],
       "licenses": [
@@ -578,19 +546,19 @@
           }
         }
       ],
-      "purl": "pkg:apk/alpine/busybox@1.37.0-r31?arch=x86_64&distro=3.23.4",
+      "purl": "pkg:apk/alpine/busybox@1.37.0-r32?arch=x86_64&distro=3.24.4",
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:0880143535412cf35e8c9c201eac4180c7b6c4975a555199f7ee7c952974370b"
+          "value": "sha256:c0a6fb086296983fa8be2c8f1299104ba1041adf504bc33712cef0f53d42e626"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:97da0c2c0a4a260fdf4f0f3ad3be29a974533d8381e01d268edfb214bfb41322"
+          "value": "sha256:127c013948356f71c1e221bcc7f8df4c745b681f974c26f874703293054ddc86"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
-          "value": "busybox@1.37.0-r31"
+          "value": "busybox@1.37.0-r32"
         },
         {
           "name": "aquasecurity:trivy:PkgType",
@@ -602,12 +570,12 @@
         },
         {
           "name": "aquasecurity:trivy:SrcVersion",
-          "value": "1.37.0-r31"
+          "value": "1.37.0-r32"
         }
       ]
     },
     {
-      "bom-ref": "pkg:apk/alpine/c-ares@1.34.9-r0?arch=x86_64&distro=3.23.4",
+      "bom-ref": "pkg:apk/alpine/c-ares@1.34.9-r0?arch=x86_64&distro=3.24.4",
       "type": "library",
       "supplier": {
         "name": "Carlo Landmeter <clandmeter@alpinelinux.org>"
@@ -617,7 +585,7 @@
       "hashes": [
         {
           "alg": "SHA-1",
-          "content": "12028a4805bdb7eba58cefe3fc268664fb4ef546"
+          "content": "ed15eba84c2a3b24f9efe1941a1dd70c8b5825d2"
         }
       ],
       "licenses": [
@@ -627,15 +595,15 @@
           }
         }
       ],
-      "purl": "pkg:apk/alpine/c-ares@1.34.9-r0?arch=x86_64&distro=3.23.4",
+      "purl": "pkg:apk/alpine/c-ares@1.34.9-r0?arch=x86_64&distro=3.24.4",
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:0880143535412cf35e8c9c201eac4180c7b6c4975a555199f7ee7c952974370b"
+          "value": "sha256:e5dea09ea79292394a7c8d965222c6f595a666ad062441d1f47d5bc314a3c87c"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:97da0c2c0a4a260fdf4f0f3ad3be29a974533d8381e01d268edfb214bfb41322"
+          "value": "sha256:b127155b7468a9639b8a508e849bf4a8cdd9cbe6c960ddb62381cc03fe7c6752"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
@@ -656,7 +624,7 @@
       ]
     },
     {
-      "bom-ref": "pkg:apk/alpine/ca-certificates-bundle@20261020-r0?arch=x86_64&distro=3.23.4",
+      "bom-ref": "pkg:apk/alpine/ca-certificates-bundle@20261020-r0?arch=x86_64&distro=3.24.4",
       "type": "library",
       "supplier": {
         "name": "Natanael Copa <ncopa@alpinelinux.org>"
@@ -666,7 +634,7 @@
       "hashes": [
         {
           "alg": "SHA-1",
-          "content": "1968aa31bb0c283a4348834ea917839df2abc498"
+          "content": "7c6e635f86aafb46cb3b015d8505b3a5f61156bd"
         }
       ],
       "licenses": [
@@ -681,15 +649,15 @@
           }
         }
       ],
-      "purl": "pkg:apk/alpine/ca-certificates-bundle@20261020-r0?arch=x86_64&distro=3.23.4",
+      "purl": "pkg:apk/alpine/ca-certificates-bundle@20261020-r0?arch=x86_64&distro=3.24.4",
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:0880143535412cf35e8c9c201eac4180c7b6c4975a555199f7ee7c952974370b"
+          "value": "sha256:75f1d9657d880da5f75298e8f40e9928bb6e260c50d26f97af196845307e3064"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:97da0c2c0a4a260fdf4f0f3ad3be29a974533d8381e01d268edfb214bfb41322"
+          "value": "sha256:881fc932939efef04ca120ad44bbd2c0917851eb247aa4995428afb1e80ede17"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
@@ -710,7 +678,7 @@
       ]
     },
     {
-      "bom-ref": "pkg:apk/alpine/ca-certificates@20261020-r0?arch=x86_64&distro=3.23.4",
+      "bom-ref": "pkg:apk/alpine/ca-certificates@20261020-r0?arch=x86_64&distro=3.24.4",
       "type": "library",
       "supplier": {
         "name": "Natanael Copa <ncopa@alpinelinux.org>"
@@ -720,7 +688,7 @@
       "hashes": [
         {
           "alg": "SHA-1",
-          "content": "36418804eb56eeea8d89093f3b77756ddfd26110"
+          "content": "bb910099b0e7b8aaf6c91497986fdca3abb13d35"
         }
       ],
       "licenses": [
@@ -735,15 +703,15 @@
           }
         }
       ],
-      "purl": "pkg:apk/alpine/ca-certificates@20261020-r0?arch=x86_64&distro=3.23.4",
+      "purl": "pkg:apk/alpine/ca-certificates@20261020-r0?arch=x86_64&distro=3.24.4",
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:0880143535412cf35e8c9c201eac4180c7b6c4975a555199f7ee7c952974370b"
+          "value": "sha256:e5dea09ea79292394a7c8d965222c6f595a666ad062441d1f47d5bc314a3c87c"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:97da0c2c0a4a260fdf4f0f3ad3be29a974533d8381e01d268edfb214bfb41322"
+          "value": "sha256:b127155b7468a9639b8a508e849bf4a8cdd9cbe6c960ddb62381cc03fe7c6752"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
@@ -764,7 +732,7 @@
       ]
     },
     {
-      "bom-ref": "pkg:apk/alpine/curl@8.23.0-r0?arch=x86_64&distro=3.23.4",
+      "bom-ref": "pkg:apk/alpine/curl@8.23.0-r0?arch=x86_64&distro=3.24.4",
       "type": "library",
       "supplier": {
         "name": "Achill Gilgenast <achill@achill.org>"
@@ -774,7 +742,7 @@
       "hashes": [
         {
           "alg": "SHA-1",
-          "content": "fbadc8b6c6aa3b6d11c70351d9b732595110837b"
+          "content": "9379b89d9475ec26adbf463deff410d01a5a7d80"
         }
       ],
       "licenses": [
@@ -784,15 +752,15 @@
           }
         }
       ],
-      "purl": "pkg:apk/alpine/curl@8.23.0-r0?arch=x86_64&distro=3.23.4",
+      "purl": "pkg:apk/alpine/curl@8.23.0-r0?arch=x86_64&distro=3.24.4",
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:0880143535412cf35e8c9c201eac4180c7b6c4975a555199f7ee7c952974370b"
+          "value": "sha256:e5dea09ea79292394a7c8d965222c6f595a666ad062441d1f47d5bc314a3c87c"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:97da0c2c0a4a260fdf4f0f3ad3be29a974533d8381e01d268edfb214bfb41322"
+          "value": "sha256:b127155b7468a9639b8a508e849bf4a8cdd9cbe6c960ddb62381cc03fe7c6752"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
@@ -813,17 +781,17 @@
       ]
     },
     {
-      "bom-ref": "pkg:apk/alpine/fontconfig@2.17.1-r0?arch=x86_64&distro=3.23.4",
+      "bom-ref": "pkg:apk/alpine/fontconfig@2.17.1-r1?arch=x86_64&distro=3.24.4",
       "type": "library",
       "supplier": {
         "name": "Natanael Copa <ncopa@alpinelinux.org>"
       },
       "name": "fontconfig",
-      "version": "2.17.1-r0",
+      "version": "2.17.1-r1",
       "hashes": [
         {
           "alg": "SHA-1",
-          "content": "8037b007516a65d246442a781a05f627073394d0"
+          "content": "2a28043c2b53804ee978f356124fc9630d08ef5b"
         }
       ],
       "licenses": [
@@ -833,19 +801,19 @@
           }
         }
       ],
-      "purl": "pkg:apk/alpine/fontconfig@2.17.1-r0?arch=x86_64&distro=3.23.4",
+      "purl": "pkg:apk/alpine/fontconfig@2.17.1-r1?arch=x86_64&distro=3.24.4",
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:f8efa76e4546e3c9227ec0c9cbc5c5e90ceecf4d885b48a71c7a579f30e6c9ba"
+          "value": "sha256:e5dea09ea79292394a7c8d965222c6f595a666ad062441d1f47d5bc314a3c87c"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:80e1316c58deb5457520401af597207c6e9f1b306a83822d8911f5435f7e8181"
+          "value": "sha256:b127155b7468a9639b8a508e849bf4a8cdd9cbe6c960ddb62381cc03fe7c6752"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
-          "value": "fontconfig@2.17.1-r0"
+          "value": "fontconfig@2.17.1-r1"
         },
         {
           "name": "aquasecurity:trivy:PkgType",
@@ -857,22 +825,22 @@
         },
         {
           "name": "aquasecurity:trivy:SrcVersion",
-          "value": "2.17.1-r0"
+          "value": "2.17.1-r1"
         }
       ]
     },
     {
-      "bom-ref": "pkg:apk/alpine/freetype@2.14.3-r0?arch=x86_64&distro=3.23.4",
+      "bom-ref": "pkg:apk/alpine/freetype@2.14.3-r0?arch=x86_64&distro=3.24.4",
       "type": "library",
       "supplier": {
-        "name": "Carlo Landmeter <clandmeter@alpinelinux.org>"
+        "name": "Achill Gilgenast <achill@achill.org>"
       },
       "name": "freetype",
       "version": "2.14.3-r0",
       "hashes": [
         {
           "alg": "SHA-1",
-          "content": "830add7bff72b4656dbe08b5b5704ddbc162660a"
+          "content": "8a74de09396559a888cec101d205cf488d8a49c6"
         }
       ],
       "licenses": [
@@ -887,15 +855,15 @@
           }
         }
       ],
-      "purl": "pkg:apk/alpine/freetype@2.14.3-r0?arch=x86_64&distro=3.23.4",
+      "purl": "pkg:apk/alpine/freetype@2.14.3-r0?arch=x86_64&distro=3.24.4",
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:0880143535412cf35e8c9c201eac4180c7b6c4975a555199f7ee7c952974370b"
+          "value": "sha256:e5dea09ea79292394a7c8d965222c6f595a666ad062441d1f47d5bc314a3c87c"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:97da0c2c0a4a260fdf4f0f3ad3be29a974533d8381e01d268edfb214bfb41322"
+          "value": "sha256:b127155b7468a9639b8a508e849bf4a8cdd9cbe6c960ddb62381cc03fe7c6752"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
@@ -916,7 +884,7 @@
       ]
     },
     {
-      "bom-ref": "pkg:apk/alpine/geoip@1.6.12-r6?arch=x86_64&distro=3.23.4",
+      "bom-ref": "pkg:apk/alpine/geoip@1.6.12-r6?arch=x86_64&distro=3.24.4",
       "type": "library",
       "supplier": {
         "name": "Leonardo Arena <rnalrd@alpinelinux.org>"
@@ -926,7 +894,7 @@
       "hashes": [
         {
           "alg": "SHA-1",
-          "content": "8f2ea64ecb173949f03ec2371db4b534f142450f"
+          "content": "9a489bd1ad29d1a003af435a706949560b53d63a"
         }
       ],
       "licenses": [
@@ -936,15 +904,15 @@
           }
         }
       ],
-      "purl": "pkg:apk/alpine/geoip@1.6.12-r6?arch=x86_64&distro=3.23.4",
+      "purl": "pkg:apk/alpine/geoip@1.6.12-r6?arch=x86_64&distro=3.24.4",
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:f8efa76e4546e3c9227ec0c9cbc5c5e90ceecf4d885b48a71c7a579f30e6c9ba"
+          "value": "sha256:e5dea09ea79292394a7c8d965222c6f595a666ad062441d1f47d5bc314a3c87c"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:80e1316c58deb5457520401af597207c6e9f1b306a83822d8911f5435f7e8181"
+          "value": "sha256:b127155b7468a9639b8a508e849bf4a8cdd9cbe6c960ddb62381cc03fe7c6752"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
@@ -965,17 +933,17 @@
       ]
     },
     {
-      "bom-ref": "pkg:apk/alpine/gettext-envsubst@0.24.1-r1?arch=x86_64&distro=3.23.4",
+      "bom-ref": "pkg:apk/alpine/gettext-envsubst@1.0-r0?arch=x86_64&distro=3.24.4",
       "type": "library",
       "supplier": {
         "name": "Carlo Landmeter <clandmeter@alpinelinux.org>"
       },
       "name": "gettext-envsubst",
-      "version": "0.24.1-r1",
+      "version": "1.0-r0",
       "hashes": [
         {
           "alg": "SHA-1",
-          "content": "7593f7d82a7c943f0114a5f700788c53afb8a554"
+          "content": "a262710a91302c188f0382c1f3981724ce639b39"
         }
       ],
       "licenses": [
@@ -995,19 +963,19 @@
           }
         }
       ],
-      "purl": "pkg:apk/alpine/gettext-envsubst@0.24.1-r1?arch=x86_64&distro=3.23.4",
+      "purl": "pkg:apk/alpine/gettext-envsubst@1.0-r0?arch=x86_64&distro=3.24.4",
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:bbf693738c794a4386c1af391ec902a78015d5825e72e178ede92f9167cd8d6c"
+          "value": "sha256:08c939f272fbd2d7e4687922ec3a9347cbffb332a947da38445967dfa937f4f3"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:a59fda7b685c4ebb8ce32a651bb8a658cf3deef70ab1a1c48949f4044e7adb6f"
+          "value": "sha256:6b9af336fec6bf10b7acd9efa877628437ecfe6ab03068369362469177b29542"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
-          "value": "gettext-envsubst@0.24.1-r1"
+          "value": "gettext-envsubst@1.0-r0"
         },
         {
           "name": "aquasecurity:trivy:PkgType",
@@ -1019,12 +987,12 @@
         },
         {
           "name": "aquasecurity:trivy:SrcVersion",
-          "value": "0.24.1-r1"
+          "value": "1.0-r0"
         }
       ]
     },
     {
-      "bom-ref": "pkg:apk/alpine/libapk@3.0.11-r0?arch=x86_64&distro=3.23.4",
+      "bom-ref": "pkg:apk/alpine/libapk@3.0.11-r0?arch=x86_64&distro=3.24.4",
       "type": "library",
       "supplier": {
         "name": "Natanael Copa <ncopa@alpinelinux.org>"
@@ -1034,7 +1002,7 @@
       "hashes": [
         {
           "alg": "SHA-1",
-          "content": "52538c8cbccdcf3f2d54be20f6049e7e33c51ae1"
+          "content": "5a4fb1d072a9299cdc5be4de40a9b7bfd57002d8"
         }
       ],
       "licenses": [
@@ -1044,15 +1012,15 @@
           }
         }
       ],
-      "purl": "pkg:apk/alpine/libapk@3.0.11-r0?arch=x86_64&distro=3.23.4",
+      "purl": "pkg:apk/alpine/libapk@3.0.11-r0?arch=x86_64&distro=3.24.4",
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:0880143535412cf35e8c9c201eac4180c7b6c4975a555199f7ee7c952974370b"
+          "value": "sha256:c0a6fb086296983fa8be2c8f1299104ba1041adf504bc33712cef0f53d42e626"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:97da0c2c0a4a260fdf4f0f3ad3be29a974533d8381e01d268edfb214bfb41322"
+          "value": "sha256:127c013948356f71c1e221bcc7f8df4c745b681f974c26f874703293054ddc86"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
@@ -1073,17 +1041,17 @@
       ]
     },
     {
-      "bom-ref": "pkg:apk/alpine/libavif@1.3.0-r0?arch=x86_64&distro=3.23.4",
+      "bom-ref": "pkg:apk/alpine/libavif@1.4.1-r0?arch=x86_64&distro=3.24.4",
       "type": "library",
       "supplier": {
         "name": "Bart Ribbers <bribbers@disroot.org>"
       },
       "name": "libavif",
-      "version": "1.3.0-r0",
+      "version": "1.4.1-r0",
       "hashes": [
         {
           "alg": "SHA-1",
-          "content": "6e0e61c8a9d1cb5a4a5f3faa64fb597844614f93"
+          "content": "241fafd5c057bd55e542a8332e743d2cbf106183"
         }
       ],
       "licenses": [
@@ -1093,19 +1061,19 @@
           }
         }
       ],
-      "purl": "pkg:apk/alpine/libavif@1.3.0-r0?arch=x86_64&distro=3.23.4",
+      "purl": "pkg:apk/alpine/libavif@1.4.1-r0?arch=x86_64&distro=3.24.4",
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:f8efa76e4546e3c9227ec0c9cbc5c5e90ceecf4d885b48a71c7a579f30e6c9ba"
+          "value": "sha256:e5dea09ea79292394a7c8d965222c6f595a666ad062441d1f47d5bc314a3c87c"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:80e1316c58deb5457520401af597207c6e9f1b306a83822d8911f5435f7e8181"
+          "value": "sha256:b127155b7468a9639b8a508e849bf4a8cdd9cbe6c960ddb62381cc03fe7c6752"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
-          "value": "libavif@1.3.0-r0"
+          "value": "libavif@1.4.1-r0"
         },
         {
           "name": "aquasecurity:trivy:PkgType",
@@ -1117,12 +1085,12 @@
         },
         {
           "name": "aquasecurity:trivy:SrcVersion",
-          "value": "1.3.0-r0"
+          "value": "1.4.1-r0"
         }
       ]
     },
     {
-      "bom-ref": "pkg:apk/alpine/libbsd@0.12.2-r0?arch=x86_64&distro=3.23.4",
+      "bom-ref": "pkg:apk/alpine/libbsd@0.12.2-r0?arch=x86_64&distro=3.24.4",
       "type": "library",
       "supplier": {
         "name": "Natanael Copa <ncopa@alpinelinux.org>"
@@ -1132,7 +1100,7 @@
       "hashes": [
         {
           "alg": "SHA-1",
-          "content": "33970b157edad359d05a2c3e6f3460e725549c8b"
+          "content": "8245ff7dfee600c9da67e3757a156bd852764251"
         }
       ],
       "licenses": [
@@ -1142,15 +1110,15 @@
           }
         }
       ],
-      "purl": "pkg:apk/alpine/libbsd@0.12.2-r0?arch=x86_64&distro=3.23.4",
+      "purl": "pkg:apk/alpine/libbsd@0.12.2-r0?arch=x86_64&distro=3.24.4",
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:f8efa76e4546e3c9227ec0c9cbc5c5e90ceecf4d885b48a71c7a579f30e6c9ba"
+          "value": "sha256:e5dea09ea79292394a7c8d965222c6f595a666ad062441d1f47d5bc314a3c87c"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:80e1316c58deb5457520401af597207c6e9f1b306a83822d8911f5435f7e8181"
+          "value": "sha256:b127155b7468a9639b8a508e849bf4a8cdd9cbe6c960ddb62381cc03fe7c6752"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
@@ -1171,7 +1139,7 @@
       ]
     },
     {
-      "bom-ref": "pkg:apk/alpine/libbz2@1.0.8-r6?arch=x86_64&distro=3.23.4",
+      "bom-ref": "pkg:apk/alpine/libbz2@1.0.8-r6?arch=x86_64&distro=3.24.4",
       "type": "library",
       "supplier": {
         "name": "Natanael Copa <ncopa@alpinelinux.org>"
@@ -1181,7 +1149,7 @@
       "hashes": [
         {
           "alg": "SHA-1",
-          "content": "864d363da11ee24c7920e0d052d2da7f8429251e"
+          "content": "08566ba5c7af97c25474be8b24e8b48f0116b67d"
         }
       ],
       "licenses": [
@@ -1191,15 +1159,15 @@
           }
         }
       ],
-      "purl": "pkg:apk/alpine/libbz2@1.0.8-r6?arch=x86_64&distro=3.23.4",
+      "purl": "pkg:apk/alpine/libbz2@1.0.8-r6?arch=x86_64&distro=3.24.4",
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:f8efa76e4546e3c9227ec0c9cbc5c5e90ceecf4d885b48a71c7a579f30e6c9ba"
+          "value": "sha256:e5dea09ea79292394a7c8d965222c6f595a666ad062441d1f47d5bc314a3c87c"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:80e1316c58deb5457520401af597207c6e9f1b306a83822d8911f5435f7e8181"
+          "value": "sha256:b127155b7468a9639b8a508e849bf4a8cdd9cbe6c960ddb62381cc03fe7c6752"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
@@ -1220,7 +1188,7 @@
       ]
     },
     {
-      "bom-ref": "pkg:apk/alpine/libcrypto3@3.5.10-r0?arch=x86_64&distro=3.23.4",
+      "bom-ref": "pkg:apk/alpine/libcrypto3@3.5.10-r0?arch=x86_64&distro=3.24.4",
       "type": "library",
       "supplier": {
         "name": "Natanael Copa <ncopa@alpinelinux.org>"
@@ -1230,7 +1198,7 @@
       "hashes": [
         {
           "alg": "SHA-1",
-          "content": "c429ef6a3dc0d577ff3a6d093399f1c7f319a001"
+          "content": "d83228b73d414705c7bf3b97ff4b2611211b69dc"
         }
       ],
       "licenses": [
@@ -1240,15 +1208,15 @@
           }
         }
       ],
-      "purl": "pkg:apk/alpine/libcrypto3@3.5.10-r0?arch=x86_64&distro=3.23.4",
+      "purl": "pkg:apk/alpine/libcrypto3@3.5.10-r0?arch=x86_64&distro=3.24.4",
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:0880143535412cf35e8c9c201eac4180c7b6c4975a555199f7ee7c952974370b"
+          "value": "sha256:c0a6fb086296983fa8be2c8f1299104ba1041adf504bc33712cef0f53d42e626"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:97da0c2c0a4a260fdf4f0f3ad3be29a974533d8381e01d268edfb214bfb41322"
+          "value": "sha256:127c013948356f71c1e221bcc7f8df4c745b681f974c26f874703293054ddc86"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
@@ -1269,7 +1237,7 @@
       ]
     },
     {
-      "bom-ref": "pkg:apk/alpine/libcurl@8.23.0-r0?arch=x86_64&distro=3.23.4",
+      "bom-ref": "pkg:apk/alpine/libcurl@8.23.0-r0?arch=x86_64&distro=3.24.4",
       "type": "library",
       "supplier": {
         "name": "Achill Gilgenast <achill@achill.org>"
@@ -1279,7 +1247,7 @@
       "hashes": [
         {
           "alg": "SHA-1",
-          "content": "0cb42bb64a16b4f886ae4add8a6891921f4d804b"
+          "content": "7adaabffb7d1facb5cd3de9a522b43bc63373bd4"
         }
       ],
       "licenses": [
@@ -1289,15 +1257,15 @@
           }
         }
       ],
-      "purl": "pkg:apk/alpine/libcurl@8.23.0-r0?arch=x86_64&distro=3.23.4",
+      "purl": "pkg:apk/alpine/libcurl@8.23.0-r0?arch=x86_64&distro=3.24.4",
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:0880143535412cf35e8c9c201eac4180c7b6c4975a555199f7ee7c952974370b"
+          "value": "sha256:e5dea09ea79292394a7c8d965222c6f595a666ad062441d1f47d5bc314a3c87c"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:97da0c2c0a4a260fdf4f0f3ad3be29a974533d8381e01d268edfb214bfb41322"
+          "value": "sha256:b127155b7468a9639b8a508e849bf4a8cdd9cbe6c960ddb62381cc03fe7c6752"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
@@ -1318,17 +1286,17 @@
       ]
     },
     {
-      "bom-ref": "pkg:apk/alpine/libdav1d@1.5.2-r0?arch=x86_64&distro=3.23.4",
+      "bom-ref": "pkg:apk/alpine/libdav1d@1.5.3-r0?arch=x86_64&distro=3.24.4",
       "type": "library",
       "supplier": {
         "name": "Bart Ribbers <bribbers@disroot.org>"
       },
       "name": "libdav1d",
-      "version": "1.5.2-r0",
+      "version": "1.5.3-r0",
       "hashes": [
         {
           "alg": "SHA-1",
-          "content": "62a9676453a8b99cfb42148cfd26df3b964bcc1b"
+          "content": "f50308906e3796f040689e3c80119b583946bca6"
         }
       ],
       "licenses": [
@@ -1338,19 +1306,19 @@
           }
         }
       ],
-      "purl": "pkg:apk/alpine/libdav1d@1.5.2-r0?arch=x86_64&distro=3.23.4",
+      "purl": "pkg:apk/alpine/libdav1d@1.5.3-r0?arch=x86_64&distro=3.24.4",
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:f8efa76e4546e3c9227ec0c9cbc5c5e90ceecf4d885b48a71c7a579f30e6c9ba"
+          "value": "sha256:e5dea09ea79292394a7c8d965222c6f595a666ad062441d1f47d5bc314a3c87c"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:80e1316c58deb5457520401af597207c6e9f1b306a83822d8911f5435f7e8181"
+          "value": "sha256:b127155b7468a9639b8a508e849bf4a8cdd9cbe6c960ddb62381cc03fe7c6752"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
-          "value": "libdav1d@1.5.2-r0"
+          "value": "libdav1d@1.5.3-r0"
         },
         {
           "name": "aquasecurity:trivy:PkgType",
@@ -1362,22 +1330,22 @@
         },
         {
           "name": "aquasecurity:trivy:SrcVersion",
-          "value": "1.5.2-r0"
+          "value": "1.5.3-r0"
         }
       ]
     },
     {
-      "bom-ref": "pkg:apk/alpine/libedit@20251016.3.1-r0?arch=x86_64&distro=3.23.4",
+      "bom-ref": "pkg:apk/alpine/libedit@20260508.3.1-r1?arch=x86_64&distro=3.24.4",
       "type": "library",
       "supplier": {
-        "name": "Celeste <cielesti@protonmail.com>"
+        "name": "Achill Gilgenast <achill@achill.org>"
       },
       "name": "libedit",
-      "version": "20251016.3.1-r0",
+      "version": "20260508.3.1-r1",
       "hashes": [
         {
           "alg": "SHA-1",
-          "content": "463f69335a3223b1ce6856ce3bef5c03fee721bf"
+          "content": "4084f8ff8e83fe17ce0c9ec3f313604d6adc7481"
         }
       ],
       "licenses": [
@@ -1387,19 +1355,19 @@
           }
         }
       ],
-      "purl": "pkg:apk/alpine/libedit@20251016.3.1-r0?arch=x86_64&distro=3.23.4",
+      "purl": "pkg:apk/alpine/libedit@20260508.3.1-r1?arch=x86_64&distro=3.24.4",
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:f8efa76e4546e3c9227ec0c9cbc5c5e90ceecf4d885b48a71c7a579f30e6c9ba"
+          "value": "sha256:e5dea09ea79292394a7c8d965222c6f595a666ad062441d1f47d5bc314a3c87c"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:80e1316c58deb5457520401af597207c6e9f1b306a83822d8911f5435f7e8181"
+          "value": "sha256:b127155b7468a9639b8a508e849bf4a8cdd9cbe6c960ddb62381cc03fe7c6752"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
-          "value": "libedit@20251016.3.1-r0"
+          "value": "libedit@20260508.3.1-r1"
         },
         {
           "name": "aquasecurity:trivy:PkgType",
@@ -1411,12 +1379,12 @@
         },
         {
           "name": "aquasecurity:trivy:SrcVersion",
-          "value": "20251016.3.1-r0"
+          "value": "20260508.3.1-r1"
         }
       ]
     },
     {
-      "bom-ref": "pkg:apk/alpine/libexpat@2.11.0-r0?arch=x86_64&distro=3.23.4",
+      "bom-ref": "pkg:apk/alpine/libexpat@2.11.0-r0?arch=x86_64&distro=3.24.4",
       "type": "library",
       "supplier": {
         "name": "Carlo Landmeter <clandmeter@alpinelinux.org>"
@@ -1426,7 +1394,7 @@
       "hashes": [
         {
           "alg": "SHA-1",
-          "content": "e089fb084c00af8a2180779fd9753461c5a350cd"
+          "content": "4889307750342f42642f32fa661b441332a19468"
         }
       ],
       "licenses": [
@@ -1436,15 +1404,15 @@
           }
         }
       ],
-      "purl": "pkg:apk/alpine/libexpat@2.11.0-r0?arch=x86_64&distro=3.23.4",
+      "purl": "pkg:apk/alpine/libexpat@2.11.0-r0?arch=x86_64&distro=3.24.4",
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:0880143535412cf35e8c9c201eac4180c7b6c4975a555199f7ee7c952974370b"
+          "value": "sha256:c0a6fb086296983fa8be2c8f1299104ba1041adf504bc33712cef0f53d42e626"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:97da0c2c0a4a260fdf4f0f3ad3be29a974533d8381e01d268edfb214bfb41322"
+          "value": "sha256:127c013948356f71c1e221bcc7f8df4c745b681f974c26f874703293054ddc86"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
@@ -1465,17 +1433,17 @@
       ]
     },
     {
-      "bom-ref": "pkg:apk/alpine/libgcc@15.2.0-r2?arch=x86_64&distro=3.23.4",
+      "bom-ref": "pkg:apk/alpine/libgcc@15.2.0-r5?arch=x86_64&distro=3.24.4",
       "type": "library",
       "supplier": {
         "name": "Ariadne Conill <ariadne@dereferenced.org>"
       },
       "name": "libgcc",
-      "version": "15.2.0-r2",
+      "version": "15.2.0-r5",
       "hashes": [
         {
           "alg": "SHA-1",
-          "content": "57fccbe9eebf23f2c4f38ee2a24f8b0bdd508ff7"
+          "content": "379c156c53e0cc140e87c79c0a3dd22b6ee51552"
         }
       ],
       "licenses": [
@@ -1490,19 +1458,19 @@
           }
         }
       ],
-      "purl": "pkg:apk/alpine/libgcc@15.2.0-r2?arch=x86_64&distro=3.23.4",
+      "purl": "pkg:apk/alpine/libgcc@15.2.0-r5?arch=x86_64&distro=3.24.4",
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:f8efa76e4546e3c9227ec0c9cbc5c5e90ceecf4d885b48a71c7a579f30e6c9ba"
+          "value": "sha256:e5dea09ea79292394a7c8d965222c6f595a666ad062441d1f47d5bc314a3c87c"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:80e1316c58deb5457520401af597207c6e9f1b306a83822d8911f5435f7e8181"
+          "value": "sha256:b127155b7468a9639b8a508e849bf4a8cdd9cbe6c960ddb62381cc03fe7c6752"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
-          "value": "libgcc@15.2.0-r2"
+          "value": "libgcc@15.2.0-r5"
         },
         {
           "name": "aquasecurity:trivy:PkgType",
@@ -1514,12 +1482,12 @@
         },
         {
           "name": "aquasecurity:trivy:SrcVersion",
-          "value": "15.2.0-r2"
+          "value": "15.2.0-r5"
         }
       ]
     },
     {
-      "bom-ref": "pkg:apk/alpine/libgd@2.3.3-r10?arch=x86_64&distro=3.23.4",
+      "bom-ref": "pkg:apk/alpine/libgd@2.3.3-r10?arch=x86_64&distro=3.24.4",
       "type": "library",
       "supplier": {
         "name": "Carlo Landmeter <clandmeter@alpinelinux.org>"
@@ -1529,7 +1497,7 @@
       "hashes": [
         {
           "alg": "SHA-1",
-          "content": "948454e00c660b6ddf1338a857959222f0888336"
+          "content": "9162e2908def65ba3eae4d96a633dd0b8e9a4898"
         }
       ],
       "licenses": [
@@ -1539,15 +1507,15 @@
           }
         }
       ],
-      "purl": "pkg:apk/alpine/libgd@2.3.3-r10?arch=x86_64&distro=3.23.4",
+      "purl": "pkg:apk/alpine/libgd@2.3.3-r10?arch=x86_64&distro=3.24.4",
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:f8efa76e4546e3c9227ec0c9cbc5c5e90ceecf4d885b48a71c7a579f30e6c9ba"
+          "value": "sha256:e5dea09ea79292394a7c8d965222c6f595a666ad062441d1f47d5bc314a3c87c"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:80e1316c58deb5457520401af597207c6e9f1b306a83822d8911f5435f7e8181"
+          "value": "sha256:b127155b7468a9639b8a508e849bf4a8cdd9cbe6c960ddb62381cc03fe7c6752"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
@@ -1568,7 +1536,7 @@
       ]
     },
     {
-      "bom-ref": "pkg:apk/alpine/libice@1.1.2-r0?arch=x86_64&distro=3.23.4",
+      "bom-ref": "pkg:apk/alpine/libice@1.1.2-r0?arch=x86_64&distro=3.24.4",
       "type": "library",
       "supplier": {
         "name": "Natanael Copa <ncopa@alpinelinux.org>"
@@ -1578,7 +1546,7 @@
       "hashes": [
         {
           "alg": "SHA-1",
-          "content": "997a01303f63cee0ba9773f0cd9b26b2eb5e6ace"
+          "content": "82a7d595004c39c8f1ef4cdae1573c791690a05d"
         }
       ],
       "licenses": [
@@ -1588,15 +1556,15 @@
           }
         }
       ],
-      "purl": "pkg:apk/alpine/libice@1.1.2-r0?arch=x86_64&distro=3.23.4",
+      "purl": "pkg:apk/alpine/libice@1.1.2-r0?arch=x86_64&distro=3.24.4",
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:f8efa76e4546e3c9227ec0c9cbc5c5e90ceecf4d885b48a71c7a579f30e6c9ba"
+          "value": "sha256:e5dea09ea79292394a7c8d965222c6f595a666ad062441d1f47d5bc314a3c87c"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:80e1316c58deb5457520401af597207c6e9f1b306a83822d8911f5435f7e8181"
+          "value": "sha256:b127155b7468a9639b8a508e849bf4a8cdd9cbe6c960ddb62381cc03fe7c6752"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
@@ -1617,7 +1585,7 @@
       ]
     },
     {
-      "bom-ref": "pkg:apk/alpine/libidn2@2.3.8-r0?arch=x86_64&distro=3.23.4",
+      "bom-ref": "pkg:apk/alpine/libidn2@2.3.8-r0?arch=x86_64&distro=3.24.4",
       "type": "library",
       "supplier": {
         "name": "Natanael Copa <ncopa@alpinelinux.org>"
@@ -1627,7 +1595,7 @@
       "hashes": [
         {
           "alg": "SHA-1",
-          "content": "b8c5bfa365da5c360a01230db4d71e65af94af3d"
+          "content": "5800d14ce89e16148f4ccc2df74235ce7aedf800"
         }
       ],
       "licenses": [
@@ -1642,15 +1610,15 @@
           }
         }
       ],
-      "purl": "pkg:apk/alpine/libidn2@2.3.8-r0?arch=x86_64&distro=3.23.4",
+      "purl": "pkg:apk/alpine/libidn2@2.3.8-r0?arch=x86_64&distro=3.24.4",
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:f8efa76e4546e3c9227ec0c9cbc5c5e90ceecf4d885b48a71c7a579f30e6c9ba"
+          "value": "sha256:e5dea09ea79292394a7c8d965222c6f595a666ad062441d1f47d5bc314a3c87c"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:80e1316c58deb5457520401af597207c6e9f1b306a83822d8911f5435f7e8181"
+          "value": "sha256:b127155b7468a9639b8a508e849bf4a8cdd9cbe6c960ddb62381cc03fe7c6752"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
@@ -1671,17 +1639,17 @@
       ]
     },
     {
-      "bom-ref": "pkg:apk/alpine/libintl@0.24.1-r1?arch=x86_64&distro=3.23.4",
+      "bom-ref": "pkg:apk/alpine/libintl@1.0-r0?arch=x86_64&distro=3.24.4",
       "type": "library",
       "supplier": {
         "name": "Carlo Landmeter <clandmeter@alpinelinux.org>"
       },
       "name": "libintl",
-      "version": "0.24.1-r1",
+      "version": "1.0-r0",
       "hashes": [
         {
           "alg": "SHA-1",
-          "content": "0222324bb4dfd35e8a3ec821c86eb5afbd43a3af"
+          "content": "282d6642ccac87237e43a864159d73cf5abe7550"
         }
       ],
       "licenses": [
@@ -1691,19 +1659,19 @@
           }
         }
       ],
-      "purl": "pkg:apk/alpine/libintl@0.24.1-r1?arch=x86_64&distro=3.23.4",
+      "purl": "pkg:apk/alpine/libintl@1.0-r0?arch=x86_64&distro=3.24.4",
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:bbf693738c794a4386c1af391ec902a78015d5825e72e178ede92f9167cd8d6c"
+          "value": "sha256:08c939f272fbd2d7e4687922ec3a9347cbffb332a947da38445967dfa937f4f3"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:a59fda7b685c4ebb8ce32a651bb8a658cf3deef70ab1a1c48949f4044e7adb6f"
+          "value": "sha256:6b9af336fec6bf10b7acd9efa877628437ecfe6ab03068369362469177b29542"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
-          "value": "libintl@0.24.1-r1"
+          "value": "libintl@1.0-r0"
         },
         {
           "name": "aquasecurity:trivy:PkgType",
@@ -1715,22 +1683,22 @@
         },
         {
           "name": "aquasecurity:trivy:SrcVersion",
-          "value": "0.24.1-r1"
+          "value": "1.0-r0"
         }
       ]
     },
     {
-      "bom-ref": "pkg:apk/alpine/libjpeg-turbo@3.1.2-r0?arch=x86_64&distro=3.23.4",
+      "bom-ref": "pkg:apk/alpine/libjpeg-turbo@3.1.3-r0?arch=x86_64&distro=3.24.4",
       "type": "library",
       "supplier": {
         "name": "Natanael Copa <ncopa@alpinelinux.org>"
       },
       "name": "libjpeg-turbo",
-      "version": "3.1.2-r0",
+      "version": "3.1.3-r0",
       "hashes": [
         {
           "alg": "SHA-1",
-          "content": "aa025fb7ecf9bd65ef2afe47e3740639521e09ce"
+          "content": "5e85183c052743916cd987c8c305b7709accbbd9"
         }
       ],
       "licenses": [
@@ -1750,19 +1718,19 @@
           }
         }
       ],
-      "purl": "pkg:apk/alpine/libjpeg-turbo@3.1.2-r0?arch=x86_64&distro=3.23.4",
+      "purl": "pkg:apk/alpine/libjpeg-turbo@3.1.3-r0?arch=x86_64&distro=3.24.4",
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:f8efa76e4546e3c9227ec0c9cbc5c5e90ceecf4d885b48a71c7a579f30e6c9ba"
+          "value": "sha256:e5dea09ea79292394a7c8d965222c6f595a666ad062441d1f47d5bc314a3c87c"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:80e1316c58deb5457520401af597207c6e9f1b306a83822d8911f5435f7e8181"
+          "value": "sha256:b127155b7468a9639b8a508e849bf4a8cdd9cbe6c960ddb62381cc03fe7c6752"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
-          "value": "libjpeg-turbo@3.1.2-r0"
+          "value": "libjpeg-turbo@3.1.3-r0"
         },
         {
           "name": "aquasecurity:trivy:PkgType",
@@ -1774,22 +1742,22 @@
         },
         {
           "name": "aquasecurity:trivy:SrcVersion",
-          "value": "3.1.2-r0"
+          "value": "3.1.3-r0"
         }
       ]
     },
     {
-      "bom-ref": "pkg:apk/alpine/libmd@1.1.0-r0?arch=x86_64&distro=3.23.4",
+      "bom-ref": "pkg:apk/alpine/libmd@1.2.0-r0?arch=x86_64&distro=3.24.4",
       "type": "library",
       "supplier": {
         "name": "omni <omni+alpine@hack.org>"
       },
       "name": "libmd",
-      "version": "1.1.0-r0",
+      "version": "1.2.0-r0",
       "hashes": [
         {
           "alg": "SHA-1",
-          "content": "ce7c57bd1f6628da8ba0d3f2ac18f6d8c93c0346"
+          "content": "3478a5f1c2bb99b8e01fe9f04d175c2ae86e0bf3"
         }
       ],
       "licenses": [
@@ -1824,19 +1792,19 @@
           }
         }
       ],
-      "purl": "pkg:apk/alpine/libmd@1.1.0-r0?arch=x86_64&distro=3.23.4",
+      "purl": "pkg:apk/alpine/libmd@1.2.0-r0?arch=x86_64&distro=3.24.4",
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:f8efa76e4546e3c9227ec0c9cbc5c5e90ceecf4d885b48a71c7a579f30e6c9ba"
+          "value": "sha256:e5dea09ea79292394a7c8d965222c6f595a666ad062441d1f47d5bc314a3c87c"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:80e1316c58deb5457520401af597207c6e9f1b306a83822d8911f5435f7e8181"
+          "value": "sha256:b127155b7468a9639b8a508e849bf4a8cdd9cbe6c960ddb62381cc03fe7c6752"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
-          "value": "libmd@1.1.0-r0"
+          "value": "libmd@1.2.0-r0"
         },
         {
           "name": "aquasecurity:trivy:PkgType",
@@ -1848,22 +1816,22 @@
         },
         {
           "name": "aquasecurity:trivy:SrcVersion",
-          "value": "1.1.0-r0"
+          "value": "1.2.0-r0"
         }
       ]
     },
     {
-      "bom-ref": "pkg:apk/alpine/libncursesw@6.5_p20251123-r0?arch=x86_64&distro=3.23.4",
+      "bom-ref": "pkg:apk/alpine/libncursesw@6.6_p20260516-r0?arch=x86_64&distro=3.24.4",
       "type": "library",
       "supplier": {
-        "name": "Natanael Copa <ncopa@alpinelinux.org>"
+        "name": "Milan P. Stanić <mps@arvanta.net>"
       },
       "name": "libncursesw",
-      "version": "6.5_p20251123-r0",
+      "version": "6.6_p20260516-r0",
       "hashes": [
         {
           "alg": "SHA-1",
-          "content": "649d3041c52b80620fb50a98f5979d25ebbe1523"
+          "content": "9f318e6e324d6827274829194cf6ac6afbaded12"
         }
       ],
       "licenses": [
@@ -1873,19 +1841,19 @@
           }
         }
       ],
-      "purl": "pkg:apk/alpine/libncursesw@6.5_p20251123-r0?arch=x86_64&distro=3.23.4",
+      "purl": "pkg:apk/alpine/libncursesw@6.6_p20260516-r0?arch=x86_64&distro=3.24.4",
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:f8efa76e4546e3c9227ec0c9cbc5c5e90ceecf4d885b48a71c7a579f30e6c9ba"
+          "value": "sha256:e5dea09ea79292394a7c8d965222c6f595a666ad062441d1f47d5bc314a3c87c"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:80e1316c58deb5457520401af597207c6e9f1b306a83822d8911f5435f7e8181"
+          "value": "sha256:b127155b7468a9639b8a508e849bf4a8cdd9cbe6c960ddb62381cc03fe7c6752"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
-          "value": "libncursesw@6.5_p20251123-r0"
+          "value": "libncursesw@6.6_p20260516-r0"
         },
         {
           "name": "aquasecurity:trivy:PkgType",
@@ -1897,12 +1865,12 @@
         },
         {
           "name": "aquasecurity:trivy:SrcVersion",
-          "value": "6.5_p20251123-r0"
+          "value": "6.6_p20260516-r0"
         }
       ]
     },
     {
-      "bom-ref": "pkg:apk/alpine/libpng@1.6.59-r0?arch=x86_64&distro=3.23.4",
+      "bom-ref": "pkg:apk/alpine/libpng@1.6.59-r0?arch=x86_64&distro=3.24.4",
       "type": "library",
       "supplier": {
         "name": "Natanael Copa <ncopa@alpinelinux.org>"
@@ -1912,7 +1880,7 @@
       "hashes": [
         {
           "alg": "SHA-1",
-          "content": "73683bb005bf9cc957879b8d2e34b4197f7d49cc"
+          "content": "aadb0fae1f673f7f57c582ef75714050eca43b92"
         }
       ],
       "licenses": [
@@ -1922,15 +1890,15 @@
           }
         }
       ],
-      "purl": "pkg:apk/alpine/libpng@1.6.59-r0?arch=x86_64&distro=3.23.4",
+      "purl": "pkg:apk/alpine/libpng@1.6.59-r0?arch=x86_64&distro=3.24.4",
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:0880143535412cf35e8c9c201eac4180c7b6c4975a555199f7ee7c952974370b"
+          "value": "sha256:e5dea09ea79292394a7c8d965222c6f595a666ad062441d1f47d5bc314a3c87c"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:97da0c2c0a4a260fdf4f0f3ad3be29a974533d8381e01d268edfb214bfb41322"
+          "value": "sha256:b127155b7468a9639b8a508e849bf4a8cdd9cbe6c960ddb62381cc03fe7c6752"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
@@ -1951,7 +1919,7 @@
       ]
     },
     {
-      "bom-ref": "pkg:apk/alpine/libpsl@0.21.5-r3?arch=x86_64&distro=3.23.4",
+      "bom-ref": "pkg:apk/alpine/libpsl@0.21.5-r3?arch=x86_64&distro=3.24.4",
       "type": "library",
       "supplier": {
         "name": "Natanael Copa <ncopa@alpinelinux.org>"
@@ -1961,7 +1929,7 @@
       "hashes": [
         {
           "alg": "SHA-1",
-          "content": "b663c00f920a93be49c825555aa1a212e4287393"
+          "content": "a551ddd5d6cb3913e1a1f47b02f21ae068b5e90a"
         }
       ],
       "licenses": [
@@ -1971,15 +1939,15 @@
           }
         }
       ],
-      "purl": "pkg:apk/alpine/libpsl@0.21.5-r3?arch=x86_64&distro=3.23.4",
+      "purl": "pkg:apk/alpine/libpsl@0.21.5-r3?arch=x86_64&distro=3.24.4",
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:f8efa76e4546e3c9227ec0c9cbc5c5e90ceecf4d885b48a71c7a579f30e6c9ba"
+          "value": "sha256:e5dea09ea79292394a7c8d965222c6f595a666ad062441d1f47d5bc314a3c87c"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:80e1316c58deb5457520401af597207c6e9f1b306a83822d8911f5435f7e8181"
+          "value": "sha256:b127155b7468a9639b8a508e849bf4a8cdd9cbe6c960ddb62381cc03fe7c6752"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
@@ -2000,7 +1968,7 @@
       ]
     },
     {
-      "bom-ref": "pkg:apk/alpine/libsharpyuv@1.6.0-r0?arch=x86_64&distro=3.23.4",
+      "bom-ref": "pkg:apk/alpine/libsharpyuv@1.6.0-r0?arch=x86_64&distro=3.24.4",
       "type": "library",
       "supplier": {
         "name": "Natanael Copa <ncopa@alpinelinux.org>"
@@ -2010,7 +1978,7 @@
       "hashes": [
         {
           "alg": "SHA-1",
-          "content": "9bbf3958ac62e163084cde753276246e56ff298b"
+          "content": "b6b67d8faf3331da87f2d4bf44268a63fc189249"
         }
       ],
       "licenses": [
@@ -2020,15 +1988,15 @@
           }
         }
       ],
-      "purl": "pkg:apk/alpine/libsharpyuv@1.6.0-r0?arch=x86_64&distro=3.23.4",
+      "purl": "pkg:apk/alpine/libsharpyuv@1.6.0-r0?arch=x86_64&distro=3.24.4",
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:f8efa76e4546e3c9227ec0c9cbc5c5e90ceecf4d885b48a71c7a579f30e6c9ba"
+          "value": "sha256:e5dea09ea79292394a7c8d965222c6f595a666ad062441d1f47d5bc314a3c87c"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:80e1316c58deb5457520401af597207c6e9f1b306a83822d8911f5435f7e8181"
+          "value": "sha256:b127155b7468a9639b8a508e849bf4a8cdd9cbe6c960ddb62381cc03fe7c6752"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
@@ -2049,7 +2017,7 @@
       ]
     },
     {
-      "bom-ref": "pkg:apk/alpine/libsm@1.2.6-r0?arch=x86_64&distro=3.23.4",
+      "bom-ref": "pkg:apk/alpine/libsm@1.2.6-r0?arch=x86_64&distro=3.24.4",
       "type": "library",
       "supplier": {
         "name": "Natanael Copa <ncopa@alpinelinux.org>"
@@ -2059,7 +2027,7 @@
       "hashes": [
         {
           "alg": "SHA-1",
-          "content": "244b3b3e68f3c6c11c6202320109d460a2498e76"
+          "content": "ac1a8703aa0fe2556edb133092921bb90f89c6c3"
         }
       ],
       "licenses": [
@@ -2069,15 +2037,15 @@
           }
         }
       ],
-      "purl": "pkg:apk/alpine/libsm@1.2.6-r0?arch=x86_64&distro=3.23.4",
+      "purl": "pkg:apk/alpine/libsm@1.2.6-r0?arch=x86_64&distro=3.24.4",
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:f8efa76e4546e3c9227ec0c9cbc5c5e90ceecf4d885b48a71c7a579f30e6c9ba"
+          "value": "sha256:e5dea09ea79292394a7c8d965222c6f595a666ad062441d1f47d5bc314a3c87c"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:80e1316c58deb5457520401af597207c6e9f1b306a83822d8911f5435f7e8181"
+          "value": "sha256:b127155b7468a9639b8a508e849bf4a8cdd9cbe6c960ddb62381cc03fe7c6752"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
@@ -2098,7 +2066,7 @@
       ]
     },
     {
-      "bom-ref": "pkg:apk/alpine/libssl3@3.5.10-r0?arch=x86_64&distro=3.23.4",
+      "bom-ref": "pkg:apk/alpine/libssl3@3.5.10-r0?arch=x86_64&distro=3.24.4",
       "type": "library",
       "supplier": {
         "name": "Natanael Copa <ncopa@alpinelinux.org>"
@@ -2108,7 +2076,7 @@
       "hashes": [
         {
           "alg": "SHA-1",
-          "content": "f31973b86640f5df302082e4ce52c33cec25bfa0"
+          "content": "20514c8dbf0dc37e70f42e6ecfb376b699e5f7bd"
         }
       ],
       "licenses": [
@@ -2118,15 +2086,15 @@
           }
         }
       ],
-      "purl": "pkg:apk/alpine/libssl3@3.5.10-r0?arch=x86_64&distro=3.23.4",
+      "purl": "pkg:apk/alpine/libssl3@3.5.10-r0?arch=x86_64&distro=3.24.4",
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:0880143535412cf35e8c9c201eac4180c7b6c4975a555199f7ee7c952974370b"
+          "value": "sha256:c0a6fb086296983fa8be2c8f1299104ba1041adf504bc33712cef0f53d42e626"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:97da0c2c0a4a260fdf4f0f3ad3be29a974533d8381e01d268edfb214bfb41322"
+          "value": "sha256:127c013948356f71c1e221bcc7f8df4c745b681f974c26f874703293054ddc86"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
@@ -2147,17 +2115,17 @@
       ]
     },
     {
-      "bom-ref": "pkg:apk/alpine/libstdc%2B%2B@15.2.0-r2?arch=x86_64&distro=3.23.4",
+      "bom-ref": "pkg:apk/alpine/libstdc%2B%2B@15.2.0-r5?arch=x86_64&distro=3.24.4",
       "type": "library",
       "supplier": {
         "name": "Ariadne Conill <ariadne@dereferenced.org>"
       },
       "name": "libstdc++",
-      "version": "15.2.0-r2",
+      "version": "15.2.0-r5",
       "hashes": [
         {
           "alg": "SHA-1",
-          "content": "528d77417a16706468af852f2859ad00f176e266"
+          "content": "5f7a2ad7646128ba02cc0d6fb94672b6845648d5"
         }
       ],
       "licenses": [
@@ -2172,19 +2140,19 @@
           }
         }
       ],
-      "purl": "pkg:apk/alpine/libstdc%2B%2B@15.2.0-r2?arch=x86_64&distro=3.23.4",
+      "purl": "pkg:apk/alpine/libstdc%2B%2B@15.2.0-r5?arch=x86_64&distro=3.24.4",
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:f8efa76e4546e3c9227ec0c9cbc5c5e90ceecf4d885b48a71c7a579f30e6c9ba"
+          "value": "sha256:e5dea09ea79292394a7c8d965222c6f595a666ad062441d1f47d5bc314a3c87c"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:80e1316c58deb5457520401af597207c6e9f1b306a83822d8911f5435f7e8181"
+          "value": "sha256:b127155b7468a9639b8a508e849bf4a8cdd9cbe6c960ddb62381cc03fe7c6752"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
-          "value": "libstdc++@15.2.0-r2"
+          "value": "libstdc++@15.2.0-r5"
         },
         {
           "name": "aquasecurity:trivy:PkgType",
@@ -2196,22 +2164,22 @@
         },
         {
           "name": "aquasecurity:trivy:SrcVersion",
-          "value": "15.2.0-r2"
+          "value": "15.2.0-r5"
         }
       ]
     },
     {
-      "bom-ref": "pkg:apk/alpine/libunistring@1.4.1-r0?arch=x86_64&distro=3.23.4",
+      "bom-ref": "pkg:apk/alpine/libunistring@1.4.2-r0?arch=x86_64&distro=3.24.4",
       "type": "library",
       "supplier": {
         "name": "Natanael Copa <ncopa@alpinelinux.org>"
       },
       "name": "libunistring",
-      "version": "1.4.1-r0",
+      "version": "1.4.2-r0",
       "hashes": [
         {
           "alg": "SHA-1",
-          "content": "6e56562bde456bee5971787d3d95c34e84ced797"
+          "content": "f509c801d070f8ea9f7400d5093c888ff1fee02e"
         }
       ],
       "licenses": [
@@ -2226,19 +2194,19 @@
           }
         }
       ],
-      "purl": "pkg:apk/alpine/libunistring@1.4.1-r0?arch=x86_64&distro=3.23.4",
+      "purl": "pkg:apk/alpine/libunistring@1.4.2-r0?arch=x86_64&distro=3.24.4",
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:f8efa76e4546e3c9227ec0c9cbc5c5e90ceecf4d885b48a71c7a579f30e6c9ba"
+          "value": "sha256:e5dea09ea79292394a7c8d965222c6f595a666ad062441d1f47d5bc314a3c87c"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:80e1316c58deb5457520401af597207c6e9f1b306a83822d8911f5435f7e8181"
+          "value": "sha256:b127155b7468a9639b8a508e849bf4a8cdd9cbe6c960ddb62381cc03fe7c6752"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
-          "value": "libunistring@1.4.1-r0"
+          "value": "libunistring@1.4.2-r0"
         },
         {
           "name": "aquasecurity:trivy:PkgType",
@@ -2250,22 +2218,22 @@
         },
         {
           "name": "aquasecurity:trivy:SrcVersion",
-          "value": "1.4.1-r0"
+          "value": "1.4.2-r0"
         }
       ]
     },
     {
-      "bom-ref": "pkg:apk/alpine/libuuid@2.41.6-r1?arch=x86_64&distro=3.23.4",
+      "bom-ref": "pkg:apk/alpine/libuuid@2.42.3-r1?arch=x86_64&distro=3.24.4",
       "type": "library",
       "supplier": {
         "name": "Natanael Copa <ncopa@alpinelinux.org>"
       },
       "name": "libuuid",
-      "version": "2.41.6-r1",
+      "version": "2.42.3-r1",
       "hashes": [
         {
           "alg": "SHA-1",
-          "content": "a2dcd48efc3d21580bb39ad31aff67562ff5cdbc"
+          "content": "8f041ef637ad75f381cc0c034f2afbbb0303264e"
         }
       ],
       "licenses": [
@@ -2275,19 +2243,19 @@
           }
         }
       ],
-      "purl": "pkg:apk/alpine/libuuid@2.41.6-r1?arch=x86_64&distro=3.23.4",
+      "purl": "pkg:apk/alpine/libuuid@2.42.3-r1?arch=x86_64&distro=3.24.4",
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:0880143535412cf35e8c9c201eac4180c7b6c4975a555199f7ee7c952974370b"
+          "value": "sha256:e5dea09ea79292394a7c8d965222c6f595a666ad062441d1f47d5bc314a3c87c"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:97da0c2c0a4a260fdf4f0f3ad3be29a974533d8381e01d268edfb214bfb41322"
+          "value": "sha256:b127155b7468a9639b8a508e849bf4a8cdd9cbe6c960ddb62381cc03fe7c6752"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
-          "value": "libuuid@2.41.6-r1"
+          "value": "libuuid@2.42.3-r1"
         },
         {
           "name": "aquasecurity:trivy:PkgType",
@@ -2299,12 +2267,12 @@
         },
         {
           "name": "aquasecurity:trivy:SrcVersion",
-          "value": "2.41.6-r1"
+          "value": "2.42.3-r1"
         }
       ]
     },
     {
-      "bom-ref": "pkg:apk/alpine/libwebp@1.6.0-r0?arch=x86_64&distro=3.23.4",
+      "bom-ref": "pkg:apk/alpine/libwebp@1.6.0-r0?arch=x86_64&distro=3.24.4",
       "type": "library",
       "supplier": {
         "name": "Natanael Copa <ncopa@alpinelinux.org>"
@@ -2314,7 +2282,7 @@
       "hashes": [
         {
           "alg": "SHA-1",
-          "content": "46f79fe406ce611058a6c0ce995ebe85f7b73c7a"
+          "content": "47c88e69c4cefde61d94174ace8b11b5298712ca"
         }
       ],
       "licenses": [
@@ -2324,15 +2292,15 @@
           }
         }
       ],
-      "purl": "pkg:apk/alpine/libwebp@1.6.0-r0?arch=x86_64&distro=3.23.4",
+      "purl": "pkg:apk/alpine/libwebp@1.6.0-r0?arch=x86_64&distro=3.24.4",
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:f8efa76e4546e3c9227ec0c9cbc5c5e90ceecf4d885b48a71c7a579f30e6c9ba"
+          "value": "sha256:e5dea09ea79292394a7c8d965222c6f595a666ad062441d1f47d5bc314a3c87c"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:80e1316c58deb5457520401af597207c6e9f1b306a83822d8911f5435f7e8181"
+          "value": "sha256:b127155b7468a9639b8a508e849bf4a8cdd9cbe6c960ddb62381cc03fe7c6752"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
@@ -2353,17 +2321,17 @@
       ]
     },
     {
-      "bom-ref": "pkg:apk/alpine/libx11@1.8.12-r1?arch=x86_64&distro=3.23.4",
+      "bom-ref": "pkg:apk/alpine/libx11@1.8.14-r0?arch=x86_64&distro=3.24.4",
       "type": "library",
       "supplier": {
         "name": "Natanael Copa <ncopa@alpinelinux.org>"
       },
       "name": "libx11",
-      "version": "1.8.12-r1",
+      "version": "1.8.14-r0",
       "hashes": [
         {
           "alg": "SHA-1",
-          "content": "689b36ec47d6c9abb9cbd0c7067ba4636568dbd5"
+          "content": "903bb9991efb9e31ebd48e7382337f853ea9e101"
         }
       ],
       "licenses": [
@@ -2373,19 +2341,19 @@
           }
         }
       ],
-      "purl": "pkg:apk/alpine/libx11@1.8.12-r1?arch=x86_64&distro=3.23.4",
+      "purl": "pkg:apk/alpine/libx11@1.8.14-r0?arch=x86_64&distro=3.24.4",
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:f8efa76e4546e3c9227ec0c9cbc5c5e90ceecf4d885b48a71c7a579f30e6c9ba"
+          "value": "sha256:e5dea09ea79292394a7c8d965222c6f595a666ad062441d1f47d5bc314a3c87c"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:80e1316c58deb5457520401af597207c6e9f1b306a83822d8911f5435f7e8181"
+          "value": "sha256:b127155b7468a9639b8a508e849bf4a8cdd9cbe6c960ddb62381cc03fe7c6752"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
-          "value": "libx11@1.8.12-r1"
+          "value": "libx11@1.8.14-r0"
         },
         {
           "name": "aquasecurity:trivy:PkgType",
@@ -2397,12 +2365,12 @@
         },
         {
           "name": "aquasecurity:trivy:SrcVersion",
-          "value": "1.8.12-r1"
+          "value": "1.8.14-r0"
         }
       ]
     },
     {
-      "bom-ref": "pkg:apk/alpine/libxau@1.0.12-r0?arch=x86_64&distro=3.23.4",
+      "bom-ref": "pkg:apk/alpine/libxau@1.0.12-r0?arch=x86_64&distro=3.24.4",
       "type": "library",
       "supplier": {
         "name": "Natanael Copa <ncopa@alpinelinux.org>"
@@ -2412,7 +2380,7 @@
       "hashes": [
         {
           "alg": "SHA-1",
-          "content": "89d2bc9daae3cb0e2ae095db6866357b7653f341"
+          "content": "4fb62db473242458df6bcd46ff3ad08d2aa88038"
         }
       ],
       "licenses": [
@@ -2422,15 +2390,15 @@
           }
         }
       ],
-      "purl": "pkg:apk/alpine/libxau@1.0.12-r0?arch=x86_64&distro=3.23.4",
+      "purl": "pkg:apk/alpine/libxau@1.0.12-r0?arch=x86_64&distro=3.24.4",
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:f8efa76e4546e3c9227ec0c9cbc5c5e90ceecf4d885b48a71c7a579f30e6c9ba"
+          "value": "sha256:e5dea09ea79292394a7c8d965222c6f595a666ad062441d1f47d5bc314a3c87c"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:80e1316c58deb5457520401af597207c6e9f1b306a83822d8911f5435f7e8181"
+          "value": "sha256:b127155b7468a9639b8a508e849bf4a8cdd9cbe6c960ddb62381cc03fe7c6752"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
@@ -2451,17 +2419,17 @@
       ]
     },
     {
-      "bom-ref": "pkg:apk/alpine/libxcb@1.17.0-r1?arch=x86_64&distro=3.23.4",
+      "bom-ref": "pkg:apk/alpine/libxcb@1.17.0-r2?arch=x86_64&distro=3.24.4",
       "type": "library",
       "supplier": {
         "name": "Natanael Copa <ncopa@alpinelinux.org>"
       },
       "name": "libxcb",
-      "version": "1.17.0-r1",
+      "version": "1.17.0-r2",
       "hashes": [
         {
           "alg": "SHA-1",
-          "content": "61b06f883e8f8d2d8ee360e4dac04ac037fcca13"
+          "content": "8caa749e0d2fc4788e0706930262ac81d9cd0e10"
         }
       ],
       "licenses": [
@@ -2471,19 +2439,19 @@
           }
         }
       ],
-      "purl": "pkg:apk/alpine/libxcb@1.17.0-r1?arch=x86_64&distro=3.23.4",
+      "purl": "pkg:apk/alpine/libxcb@1.17.0-r2?arch=x86_64&distro=3.24.4",
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:f8efa76e4546e3c9227ec0c9cbc5c5e90ceecf4d885b48a71c7a579f30e6c9ba"
+          "value": "sha256:e5dea09ea79292394a7c8d965222c6f595a666ad062441d1f47d5bc314a3c87c"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:80e1316c58deb5457520401af597207c6e9f1b306a83822d8911f5435f7e8181"
+          "value": "sha256:b127155b7468a9639b8a508e849bf4a8cdd9cbe6c960ddb62381cc03fe7c6752"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
-          "value": "libxcb@1.17.0-r1"
+          "value": "libxcb@1.17.0-r2"
         },
         {
           "name": "aquasecurity:trivy:PkgType",
@@ -2495,12 +2463,12 @@
         },
         {
           "name": "aquasecurity:trivy:SrcVersion",
-          "value": "1.17.0-r1"
+          "value": "1.17.0-r2"
         }
       ]
     },
     {
-      "bom-ref": "pkg:apk/alpine/libxdmcp@1.1.5-r1?arch=x86_64&distro=3.23.4",
+      "bom-ref": "pkg:apk/alpine/libxdmcp@1.1.5-r1?arch=x86_64&distro=3.24.4",
       "type": "library",
       "supplier": {
         "name": "Natanael Copa <ncopa@alpinelinux.org>"
@@ -2510,7 +2478,7 @@
       "hashes": [
         {
           "alg": "SHA-1",
-          "content": "99a24c0fa12282b5ef89a6e732a8d494b7696d9d"
+          "content": "204e413c0222b6ae7a94adc53b9057d3536fd200"
         }
       ],
       "licenses": [
@@ -2520,15 +2488,15 @@
           }
         }
       ],
-      "purl": "pkg:apk/alpine/libxdmcp@1.1.5-r1?arch=x86_64&distro=3.23.4",
+      "purl": "pkg:apk/alpine/libxdmcp@1.1.5-r1?arch=x86_64&distro=3.24.4",
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:f8efa76e4546e3c9227ec0c9cbc5c5e90ceecf4d885b48a71c7a579f30e6c9ba"
+          "value": "sha256:e5dea09ea79292394a7c8d965222c6f595a666ad062441d1f47d5bc314a3c87c"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:80e1316c58deb5457520401af597207c6e9f1b306a83822d8911f5435f7e8181"
+          "value": "sha256:b127155b7468a9639b8a508e849bf4a8cdd9cbe6c960ddb62381cc03fe7c6752"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
@@ -2549,17 +2517,17 @@
       ]
     },
     {
-      "bom-ref": "pkg:apk/alpine/libxext@1.3.6-r2?arch=x86_64&distro=3.23.4",
+      "bom-ref": "pkg:apk/alpine/libxext@1.3.7-r0?arch=x86_64&distro=3.24.4",
       "type": "library",
       "supplier": {
         "name": "Natanael Copa <ncopa@alpinelinux.org>"
       },
       "name": "libxext",
-      "version": "1.3.6-r2",
+      "version": "1.3.7-r0",
       "hashes": [
         {
           "alg": "SHA-1",
-          "content": "92fb4f12c2170403d6a48c7485ecaee40c84bee2"
+          "content": "6f631e2b33b664a546b3a1a7dd65805b8776bef0"
         }
       ],
       "licenses": [
@@ -2569,19 +2537,19 @@
           }
         }
       ],
-      "purl": "pkg:apk/alpine/libxext@1.3.6-r2?arch=x86_64&distro=3.23.4",
+      "purl": "pkg:apk/alpine/libxext@1.3.7-r0?arch=x86_64&distro=3.24.4",
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:f8efa76e4546e3c9227ec0c9cbc5c5e90ceecf4d885b48a71c7a579f30e6c9ba"
+          "value": "sha256:e5dea09ea79292394a7c8d965222c6f595a666ad062441d1f47d5bc314a3c87c"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:80e1316c58deb5457520401af597207c6e9f1b306a83822d8911f5435f7e8181"
+          "value": "sha256:b127155b7468a9639b8a508e849bf4a8cdd9cbe6c960ddb62381cc03fe7c6752"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
-          "value": "libxext@1.3.6-r2"
+          "value": "libxext@1.3.7-r0"
         },
         {
           "name": "aquasecurity:trivy:PkgType",
@@ -2593,22 +2561,22 @@
         },
         {
           "name": "aquasecurity:trivy:SrcVersion",
-          "value": "1.3.6-r2"
+          "value": "1.3.7-r0"
         }
       ]
     },
     {
-      "bom-ref": "pkg:apk/alpine/libxml2@2.13.9-r2?arch=x86_64&distro=3.23.4",
+      "bom-ref": "pkg:apk/alpine/libxml2@2.13.9-r5?arch=x86_64&distro=3.24.4",
       "type": "library",
       "supplier": {
         "name": "Carlo Landmeter <clandmeter@alpinelinux.org>"
       },
       "name": "libxml2",
-      "version": "2.13.9-r2",
+      "version": "2.13.9-r5",
       "hashes": [
         {
           "alg": "SHA-1",
-          "content": "a0097c36488750f038838b9473d95afd3146b6b1"
+          "content": "774fb04f59e60ed3428dd9f724ad6653aba87dba"
         }
       ],
       "licenses": [
@@ -2618,19 +2586,19 @@
           }
         }
       ],
-      "purl": "pkg:apk/alpine/libxml2@2.13.9-r2?arch=x86_64&distro=3.23.4",
+      "purl": "pkg:apk/alpine/libxml2@2.13.9-r5?arch=x86_64&distro=3.24.4",
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:0880143535412cf35e8c9c201eac4180c7b6c4975a555199f7ee7c952974370b"
+          "value": "sha256:c0a6fb086296983fa8be2c8f1299104ba1041adf504bc33712cef0f53d42e626"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:97da0c2c0a4a260fdf4f0f3ad3be29a974533d8381e01d268edfb214bfb41322"
+          "value": "sha256:127c013948356f71c1e221bcc7f8df4c745b681f974c26f874703293054ddc86"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
-          "value": "libxml2@2.13.9-r2"
+          "value": "libxml2@2.13.9-r5"
         },
         {
           "name": "aquasecurity:trivy:PkgType",
@@ -2642,22 +2610,22 @@
         },
         {
           "name": "aquasecurity:trivy:SrcVersion",
-          "value": "2.13.9-r2"
+          "value": "2.13.9-r5"
         }
       ]
     },
     {
-      "bom-ref": "pkg:apk/alpine/libxpm@3.5.19-r0?arch=x86_64&distro=3.23.4",
+      "bom-ref": "pkg:apk/alpine/libxpm@3.5.20-r0?arch=x86_64&distro=3.24.4",
       "type": "library",
       "supplier": {
         "name": "Natanael Copa <ncopa@alpinelinux.org>"
       },
       "name": "libxpm",
-      "version": "3.5.19-r0",
+      "version": "3.5.20-r0",
       "hashes": [
         {
           "alg": "SHA-1",
-          "content": "0c1b2467462bd516e1f3b514854ccca30e0e59c0"
+          "content": "f8a08a4f7d1e606d76959f9693fcb5d0c8d01445"
         }
       ],
       "licenses": [
@@ -2667,19 +2635,19 @@
           }
         }
       ],
-      "purl": "pkg:apk/alpine/libxpm@3.5.19-r0?arch=x86_64&distro=3.23.4",
+      "purl": "pkg:apk/alpine/libxpm@3.5.20-r0?arch=x86_64&distro=3.24.4",
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:f8efa76e4546e3c9227ec0c9cbc5c5e90ceecf4d885b48a71c7a579f30e6c9ba"
+          "value": "sha256:e5dea09ea79292394a7c8d965222c6f595a666ad062441d1f47d5bc314a3c87c"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:80e1316c58deb5457520401af597207c6e9f1b306a83822d8911f5435f7e8181"
+          "value": "sha256:b127155b7468a9639b8a508e849bf4a8cdd9cbe6c960ddb62381cc03fe7c6752"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
-          "value": "libxpm@3.5.19-r0"
+          "value": "libxpm@3.5.20-r0"
         },
         {
           "name": "aquasecurity:trivy:PkgType",
@@ -2691,12 +2659,12 @@
         },
         {
           "name": "aquasecurity:trivy:SrcVersion",
-          "value": "3.5.19-r0"
+          "value": "3.5.20-r0"
         }
       ]
     },
     {
-      "bom-ref": "pkg:apk/alpine/libxslt@1.1.43-r4?arch=x86_64&distro=3.23.4",
+      "bom-ref": "pkg:apk/alpine/libxslt@1.1.43-r4?arch=x86_64&distro=3.24.4",
       "type": "library",
       "supplier": {
         "name": "Natanael Copa <ncopa@alpinelinux.org>"
@@ -2706,7 +2674,7 @@
       "hashes": [
         {
           "alg": "SHA-1",
-          "content": "9f4d38224800e60e69333a8da2354674cd9c8f58"
+          "content": "73222fcf115248e8266e608cc0864a85acd9091c"
         }
       ],
       "licenses": [
@@ -2716,15 +2684,15 @@
           }
         }
       ],
-      "purl": "pkg:apk/alpine/libxslt@1.1.43-r4?arch=x86_64&distro=3.23.4",
+      "purl": "pkg:apk/alpine/libxslt@1.1.43-r4?arch=x86_64&distro=3.24.4",
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:0880143535412cf35e8c9c201eac4180c7b6c4975a555199f7ee7c952974370b"
+          "value": "sha256:e5dea09ea79292394a7c8d965222c6f595a666ad062441d1f47d5bc314a3c87c"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:97da0c2c0a4a260fdf4f0f3ad3be29a974533d8381e01d268edfb214bfb41322"
+          "value": "sha256:b127155b7468a9639b8a508e849bf4a8cdd9cbe6c960ddb62381cc03fe7c6752"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
@@ -2745,7 +2713,7 @@
       ]
     },
     {
-      "bom-ref": "pkg:apk/alpine/libxt@1.3.1-r0?arch=x86_64&distro=3.23.4",
+      "bom-ref": "pkg:apk/alpine/libxt@1.3.1-r0?arch=x86_64&distro=3.24.4",
       "type": "library",
       "supplier": {
         "name": "Natanael Copa <ncopa@alpinelinux.org>"
@@ -2755,7 +2723,7 @@
       "hashes": [
         {
           "alg": "SHA-1",
-          "content": "1cffd892c392dcaac9ad017c999f9e268b5f8ee1"
+          "content": "1b19464c0af82fa14093545440f5555d67c8abba"
         }
       ],
       "licenses": [
@@ -2765,15 +2733,15 @@
           }
         }
       ],
-      "purl": "pkg:apk/alpine/libxt@1.3.1-r0?arch=x86_64&distro=3.23.4",
+      "purl": "pkg:apk/alpine/libxt@1.3.1-r0?arch=x86_64&distro=3.24.4",
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:f8efa76e4546e3c9227ec0c9cbc5c5e90ceecf4d885b48a71c7a579f30e6c9ba"
+          "value": "sha256:e5dea09ea79292394a7c8d965222c6f595a666ad062441d1f47d5bc314a3c87c"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:80e1316c58deb5457520401af597207c6e9f1b306a83822d8911f5435f7e8181"
+          "value": "sha256:b127155b7468a9639b8a508e849bf4a8cdd9cbe6c960ddb62381cc03fe7c6752"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
@@ -2794,17 +2762,17 @@
       ]
     },
     {
-      "bom-ref": "pkg:apk/alpine/libyuv@0.0.1887.20251502-r1?arch=x86_64&distro=3.23.4",
+      "bom-ref": "pkg:apk/alpine/libyuv@0.0.1928-r0?arch=x86_64&distro=3.24.4",
       "type": "library",
       "supplier": {
         "name": "Andy Postnikov <apostnikov@gmail.com>"
       },
       "name": "libyuv",
-      "version": "0.0.1887.20251502-r1",
+      "version": "0.0.1928-r0",
       "hashes": [
         {
           "alg": "SHA-1",
-          "content": "8335fd57f5a479534322e6ac74968fdc7564d8d0"
+          "content": "dcc5f358574313ac919f9642813831ef30016db0"
         }
       ],
       "licenses": [
@@ -2814,19 +2782,19 @@
           }
         }
       ],
-      "purl": "pkg:apk/alpine/libyuv@0.0.1887.20251502-r1?arch=x86_64&distro=3.23.4",
+      "purl": "pkg:apk/alpine/libyuv@0.0.1928-r0?arch=x86_64&distro=3.24.4",
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:f8efa76e4546e3c9227ec0c9cbc5c5e90ceecf4d885b48a71c7a579f30e6c9ba"
+          "value": "sha256:e5dea09ea79292394a7c8d965222c6f595a666ad062441d1f47d5bc314a3c87c"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:80e1316c58deb5457520401af597207c6e9f1b306a83822d8911f5435f7e8181"
+          "value": "sha256:b127155b7468a9639b8a508e849bf4a8cdd9cbe6c960ddb62381cc03fe7c6752"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
-          "value": "libyuv@0.0.1887.20251502-r1"
+          "value": "libyuv@0.0.1928-r0"
         },
         {
           "name": "aquasecurity:trivy:PkgType",
@@ -2838,22 +2806,22 @@
         },
         {
           "name": "aquasecurity:trivy:SrcVersion",
-          "value": "0.0.1887.20251502-r1"
+          "value": "0.0.1928-r0"
         }
       ]
     },
     {
-      "bom-ref": "pkg:apk/alpine/musl-utils@1.2.5-r24?arch=x86_64&distro=3.23.4",
+      "bom-ref": "pkg:apk/alpine/musl-utils@1.2.6-r3?arch=x86_64&distro=3.24.4",
       "type": "library",
       "supplier": {
         "name": "Natanael Copa <ncopa@alpinelinux.org>"
       },
       "name": "musl-utils",
-      "version": "1.2.5-r24",
+      "version": "1.2.6-r3",
       "hashes": [
         {
           "alg": "SHA-1",
-          "content": "aed002fcb2bd1deb262587b15e9eb45ce736222f"
+          "content": "51372daafb234646960eca4d7a13f706324f24d6"
         }
       ],
       "licenses": [
@@ -2873,19 +2841,19 @@
           }
         }
       ],
-      "purl": "pkg:apk/alpine/musl-utils@1.2.5-r24?arch=x86_64&distro=3.23.4",
+      "purl": "pkg:apk/alpine/musl-utils@1.2.6-r3?arch=x86_64&distro=3.24.4",
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:0880143535412cf35e8c9c201eac4180c7b6c4975a555199f7ee7c952974370b"
+          "value": "sha256:75f1d9657d880da5f75298e8f40e9928bb6e260c50d26f97af196845307e3064"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:97da0c2c0a4a260fdf4f0f3ad3be29a974533d8381e01d268edfb214bfb41322"
+          "value": "sha256:881fc932939efef04ca120ad44bbd2c0917851eb247aa4995428afb1e80ede17"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
-          "value": "musl-utils@1.2.5-r24"
+          "value": "musl-utils@1.2.6-r3"
         },
         {
           "name": "aquasecurity:trivy:PkgType",
@@ -2897,22 +2865,22 @@
         },
         {
           "name": "aquasecurity:trivy:SrcVersion",
-          "value": "1.2.5-r24"
+          "value": "1.2.6-r3"
         }
       ]
     },
     {
-      "bom-ref": "pkg:apk/alpine/musl@1.2.5-r24?arch=x86_64&distro=3.23.4",
+      "bom-ref": "pkg:apk/alpine/musl@1.2.6-r3?arch=x86_64&distro=3.24.4",
       "type": "library",
       "supplier": {
         "name": "Natanael Copa <ncopa@alpinelinux.org>"
       },
       "name": "musl",
-      "version": "1.2.5-r24",
+      "version": "1.2.6-r3",
       "hashes": [
         {
           "alg": "SHA-1",
-          "content": "5d4235a65f744404e0f2f1ff1f9fb47c5dae91aa"
+          "content": "770e8304d958dced98d76997df9e8fa1db5ca32f"
         }
       ],
       "licenses": [
@@ -2922,19 +2890,19 @@
           }
         }
       ],
-      "purl": "pkg:apk/alpine/musl@1.2.5-r24?arch=x86_64&distro=3.23.4",
+      "purl": "pkg:apk/alpine/musl@1.2.6-r3?arch=x86_64&distro=3.24.4",
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:0880143535412cf35e8c9c201eac4180c7b6c4975a555199f7ee7c952974370b"
+          "value": "sha256:75f1d9657d880da5f75298e8f40e9928bb6e260c50d26f97af196845307e3064"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:97da0c2c0a4a260fdf4f0f3ad3be29a974533d8381e01d268edfb214bfb41322"
+          "value": "sha256:881fc932939efef04ca120ad44bbd2c0917851eb247aa4995428afb1e80ede17"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
-          "value": "musl@1.2.5-r24"
+          "value": "musl@1.2.6-r3"
         },
         {
           "name": "aquasecurity:trivy:PkgType",
@@ -2946,22 +2914,22 @@
         },
         {
           "name": "aquasecurity:trivy:SrcVersion",
-          "value": "1.2.5-r24"
+          "value": "1.2.6-r3"
         }
       ]
     },
     {
-      "bom-ref": "pkg:apk/alpine/ncurses-terminfo-base@6.5_p20251123-r0?arch=x86_64&distro=3.23.4",
+      "bom-ref": "pkg:apk/alpine/ncurses-terminfo-base@6.6_p20260516-r0?arch=x86_64&distro=3.24.4",
       "type": "library",
       "supplier": {
-        "name": "Natanael Copa <ncopa@alpinelinux.org>"
+        "name": "Milan P. Stanić <mps@arvanta.net>"
       },
       "name": "ncurses-terminfo-base",
-      "version": "6.5_p20251123-r0",
+      "version": "6.6_p20260516-r0",
       "hashes": [
         {
           "alg": "SHA-1",
-          "content": "57bd1d8124ec957eefea2314bdf45b0ed1068cee"
+          "content": "9d551d828e9c8ee52c5801c1d6046828ebf15752"
         }
       ],
       "licenses": [
@@ -2971,19 +2939,19 @@
           }
         }
       ],
-      "purl": "pkg:apk/alpine/ncurses-terminfo-base@6.5_p20251123-r0?arch=x86_64&distro=3.23.4",
+      "purl": "pkg:apk/alpine/ncurses-terminfo-base@6.6_p20260516-r0?arch=x86_64&distro=3.24.4",
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:f8efa76e4546e3c9227ec0c9cbc5c5e90ceecf4d885b48a71c7a579f30e6c9ba"
+          "value": "sha256:e5dea09ea79292394a7c8d965222c6f595a666ad062441d1f47d5bc314a3c87c"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:80e1316c58deb5457520401af597207c6e9f1b306a83822d8911f5435f7e8181"
+          "value": "sha256:b127155b7468a9639b8a508e849bf4a8cdd9cbe6c960ddb62381cc03fe7c6752"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
-          "value": "ncurses-terminfo-base@6.5_p20251123-r0"
+          "value": "ncurses-terminfo-base@6.6_p20260516-r0"
         },
         {
           "name": "aquasecurity:trivy:PkgType",
@@ -2995,22 +2963,22 @@
         },
         {
           "name": "aquasecurity:trivy:SrcVersion",
-          "value": "6.5_p20251123-r0"
+          "value": "6.6_p20260516-r0"
         }
       ]
     },
     {
-      "bom-ref": "pkg:apk/alpine/nghttp2-libs@1.69.0-r0?arch=x86_64&distro=3.23.4",
+      "bom-ref": "pkg:apk/alpine/nghttp2-libs@1.70.0-r0?arch=x86_64&distro=3.24.4",
       "type": "library",
       "supplier": {
         "name": "Francesco Colista <fcolista@alpinelinux.org>"
       },
       "name": "nghttp2-libs",
-      "version": "1.69.0-r0",
+      "version": "1.70.0-r0",
       "hashes": [
         {
           "alg": "SHA-1",
-          "content": "6b8651227dd3f9155ded30ddc171757a7f5b91a5"
+          "content": "63bd319b9af1c3d3c730c96b04a889964696f367"
         }
       ],
       "licenses": [
@@ -3020,19 +2988,19 @@
           }
         }
       ],
-      "purl": "pkg:apk/alpine/nghttp2-libs@1.69.0-r0?arch=x86_64&distro=3.23.4",
+      "purl": "pkg:apk/alpine/nghttp2-libs@1.70.0-r0?arch=x86_64&distro=3.24.4",
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:f8efa76e4546e3c9227ec0c9cbc5c5e90ceecf4d885b48a71c7a579f30e6c9ba"
+          "value": "sha256:e5dea09ea79292394a7c8d965222c6f595a666ad062441d1f47d5bc314a3c87c"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:80e1316c58deb5457520401af597207c6e9f1b306a83822d8911f5435f7e8181"
+          "value": "sha256:b127155b7468a9639b8a508e849bf4a8cdd9cbe6c960ddb62381cc03fe7c6752"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
-          "value": "nghttp2-libs@1.69.0-r0"
+          "value": "nghttp2-libs@1.70.0-r0"
         },
         {
           "name": "aquasecurity:trivy:PkgType",
@@ -3044,22 +3012,22 @@
         },
         {
           "name": "aquasecurity:trivy:SrcVersion",
-          "value": "1.69.0-r0"
+          "value": "1.70.0-r0"
         }
       ]
     },
     {
-      "bom-ref": "pkg:apk/alpine/nginx-module-geoip@1.29.8-r1?arch=x86_64&distro=3.23.4",
+      "bom-ref": "pkg:apk/alpine/nginx-module-acme@1.30.8.0.4.2-r1?arch=x86_64&distro=3.24.4",
       "type": "library",
       "supplier": {
         "name": "NGINX Packaging <nginx-packaging@f5.com>"
       },
-      "name": "nginx-module-geoip",
-      "version": "1.29.8-r1",
+      "name": "nginx-module-acme",
+      "version": "1.30.8.0.4.2-r1",
       "hashes": [
         {
           "alg": "SHA-1",
-          "content": "6e226b583e4b544ffec93dd97edbae74c4e0a7b2"
+          "content": "6244e7370129f6dd1923933f06299938fc0c2437"
         }
       ],
       "licenses": [
@@ -3079,19 +3047,78 @@
           }
         }
       ],
-      "purl": "pkg:apk/alpine/nginx-module-geoip@1.29.8-r1?arch=x86_64&distro=3.23.4",
+      "purl": "pkg:apk/alpine/nginx-module-acme@1.30.8.0.4.2-r1?arch=x86_64&distro=3.24.4",
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:f8efa76e4546e3c9227ec0c9cbc5c5e90ceecf4d885b48a71c7a579f30e6c9ba"
+          "value": "sha256:e5dea09ea79292394a7c8d965222c6f595a666ad062441d1f47d5bc314a3c87c"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:80e1316c58deb5457520401af597207c6e9f1b306a83822d8911f5435f7e8181"
+          "value": "sha256:b127155b7468a9639b8a508e849bf4a8cdd9cbe6c960ddb62381cc03fe7c6752"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
-          "value": "nginx-module-geoip@1.29.8-r1"
+          "value": "nginx-module-acme@1.30.8.0.4.2-r1"
+        },
+        {
+          "name": "aquasecurity:trivy:PkgType",
+          "value": "alpine"
+        },
+        {
+          "name": "aquasecurity:trivy:SrcName",
+          "value": "nginx-module-acme"
+        },
+        {
+          "name": "aquasecurity:trivy:SrcVersion",
+          "value": "1.30.8.0.4.2-r1"
+        }
+      ]
+    },
+    {
+      "bom-ref": "pkg:apk/alpine/nginx-module-geoip@1.30.8-r1?arch=x86_64&distro=3.24.4",
+      "type": "library",
+      "supplier": {
+        "name": "NGINX Packaging <nginx-packaging@f5.com>"
+      },
+      "name": "nginx-module-geoip",
+      "version": "1.30.8-r1",
+      "hashes": [
+        {
+          "alg": "SHA-1",
+          "content": "6d9040923e05cda5ca882109eba5b25e962131de"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "2-clause"
+          }
+        },
+        {
+          "license": {
+            "id": "BSD-3-Clause"
+          }
+        },
+        {
+          "license": {
+            "name": "license"
+          }
+        }
+      ],
+      "purl": "pkg:apk/alpine/nginx-module-geoip@1.30.8-r1?arch=x86_64&distro=3.24.4",
+      "properties": [
+        {
+          "name": "aquasecurity:trivy:LayerDiffID",
+          "value": "sha256:e5dea09ea79292394a7c8d965222c6f595a666ad062441d1f47d5bc314a3c87c"
+        },
+        {
+          "name": "aquasecurity:trivy:LayerDigest",
+          "value": "sha256:b127155b7468a9639b8a508e849bf4a8cdd9cbe6c960ddb62381cc03fe7c6752"
+        },
+        {
+          "name": "aquasecurity:trivy:PkgID",
+          "value": "nginx-module-geoip@1.30.8-r1"
         },
         {
           "name": "aquasecurity:trivy:PkgType",
@@ -3103,22 +3130,22 @@
         },
         {
           "name": "aquasecurity:trivy:SrcVersion",
-          "value": "1.29.8-r1"
+          "value": "1.30.8-r1"
         }
       ]
     },
     {
-      "bom-ref": "pkg:apk/alpine/nginx-module-image-filter@1.29.8-r1?arch=x86_64&distro=3.23.4",
+      "bom-ref": "pkg:apk/alpine/nginx-module-image-filter@1.30.8-r1?arch=x86_64&distro=3.24.4",
       "type": "library",
       "supplier": {
         "name": "NGINX Packaging <nginx-packaging@f5.com>"
       },
       "name": "nginx-module-image-filter",
-      "version": "1.29.8-r1",
+      "version": "1.30.8-r1",
       "hashes": [
         {
           "alg": "SHA-1",
-          "content": "c75dd57b92753f86c1d375a2c2b7486998a8190f"
+          "content": "6e0d6925685682d50b28c3c397d66fe78ae5c002"
         }
       ],
       "licenses": [
@@ -3138,19 +3165,19 @@
           }
         }
       ],
-      "purl": "pkg:apk/alpine/nginx-module-image-filter@1.29.8-r1?arch=x86_64&distro=3.23.4",
+      "purl": "pkg:apk/alpine/nginx-module-image-filter@1.30.8-r1?arch=x86_64&distro=3.24.4",
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:f8efa76e4546e3c9227ec0c9cbc5c5e90ceecf4d885b48a71c7a579f30e6c9ba"
+          "value": "sha256:e5dea09ea79292394a7c8d965222c6f595a666ad062441d1f47d5bc314a3c87c"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:80e1316c58deb5457520401af597207c6e9f1b306a83822d8911f5435f7e8181"
+          "value": "sha256:b127155b7468a9639b8a508e849bf4a8cdd9cbe6c960ddb62381cc03fe7c6752"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
-          "value": "nginx-module-image-filter@1.29.8-r1"
+          "value": "nginx-module-image-filter@1.30.8-r1"
         },
         {
           "name": "aquasecurity:trivy:PkgType",
@@ -3162,22 +3189,22 @@
         },
         {
           "name": "aquasecurity:trivy:SrcVersion",
-          "value": "1.29.8-r1"
+          "value": "1.30.8-r1"
         }
       ]
     },
     {
-      "bom-ref": "pkg:apk/alpine/nginx-module-njs@1.29.8.0.9.6-r1?arch=x86_64&distro=3.23.4",
+      "bom-ref": "pkg:apk/alpine/nginx-module-njs@1.30.8.1.0.2-r1?arch=x86_64&distro=3.24.4",
       "type": "library",
       "supplier": {
         "name": "NGINX Packaging <nginx-packaging@f5.com>"
       },
       "name": "nginx-module-njs",
-      "version": "1.29.8.0.9.6-r1",
+      "version": "1.30.8.1.0.2-r1",
       "hashes": [
         {
           "alg": "SHA-1",
-          "content": "9a10cbd5c1fbb561d93b7584779cc8e4375a2ad7"
+          "content": "a0a80b977e77614ae10023846129aec733590284"
         }
       ],
       "licenses": [
@@ -3197,19 +3224,19 @@
           }
         }
       ],
-      "purl": "pkg:apk/alpine/nginx-module-njs@1.29.8.0.9.6-r1?arch=x86_64&distro=3.23.4",
+      "purl": "pkg:apk/alpine/nginx-module-njs@1.30.8.1.0.2-r1?arch=x86_64&distro=3.24.4",
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:f8efa76e4546e3c9227ec0c9cbc5c5e90ceecf4d885b48a71c7a579f30e6c9ba"
+          "value": "sha256:e5dea09ea79292394a7c8d965222c6f595a666ad062441d1f47d5bc314a3c87c"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:80e1316c58deb5457520401af597207c6e9f1b306a83822d8911f5435f7e8181"
+          "value": "sha256:b127155b7468a9639b8a508e849bf4a8cdd9cbe6c960ddb62381cc03fe7c6752"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
-          "value": "nginx-module-njs@1.29.8.0.9.6-r1"
+          "value": "nginx-module-njs@1.30.8.1.0.2-r1"
         },
         {
           "name": "aquasecurity:trivy:PkgType",
@@ -3221,22 +3248,22 @@
         },
         {
           "name": "aquasecurity:trivy:SrcVersion",
-          "value": "1.29.8.0.9.6-r1"
+          "value": "1.30.8.1.0.2-r1"
         }
       ]
     },
     {
-      "bom-ref": "pkg:apk/alpine/nginx-module-xslt@1.29.8-r1?arch=x86_64&distro=3.23.4",
+      "bom-ref": "pkg:apk/alpine/nginx-module-xslt@1.30.8-r1?arch=x86_64&distro=3.24.4",
       "type": "library",
       "supplier": {
         "name": "NGINX Packaging <nginx-packaging@f5.com>"
       },
       "name": "nginx-module-xslt",
-      "version": "1.29.8-r1",
+      "version": "1.30.8-r1",
       "hashes": [
         {
           "alg": "SHA-1",
-          "content": "8f806b50a892eb7b3ef87ae1f117f311de2cd892"
+          "content": "2e901caaaa973aee2d585ebc8ef119806af6540a"
         }
       ],
       "licenses": [
@@ -3256,19 +3283,19 @@
           }
         }
       ],
-      "purl": "pkg:apk/alpine/nginx-module-xslt@1.29.8-r1?arch=x86_64&distro=3.23.4",
+      "purl": "pkg:apk/alpine/nginx-module-xslt@1.30.8-r1?arch=x86_64&distro=3.24.4",
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:f8efa76e4546e3c9227ec0c9cbc5c5e90ceecf4d885b48a71c7a579f30e6c9ba"
+          "value": "sha256:e5dea09ea79292394a7c8d965222c6f595a666ad062441d1f47d5bc314a3c87c"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:80e1316c58deb5457520401af597207c6e9f1b306a83822d8911f5435f7e8181"
+          "value": "sha256:b127155b7468a9639b8a508e849bf4a8cdd9cbe6c960ddb62381cc03fe7c6752"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
-          "value": "nginx-module-xslt@1.29.8-r1"
+          "value": "nginx-module-xslt@1.30.8-r1"
         },
         {
           "name": "aquasecurity:trivy:PkgType",
@@ -3280,22 +3307,22 @@
         },
         {
           "name": "aquasecurity:trivy:SrcVersion",
-          "value": "1.29.8-r1"
+          "value": "1.30.8-r1"
         }
       ]
     },
     {
-      "bom-ref": "pkg:apk/alpine/nginx@1.29.8-r1?arch=x86_64&distro=3.23.4",
+      "bom-ref": "pkg:apk/alpine/nginx@1.30.8-r1?arch=x86_64&distro=3.24.4",
       "type": "library",
       "supplier": {
         "name": "NGINX Packaging <nginx-packaging@f5.com>"
       },
       "name": "nginx",
-      "version": "1.29.8-r1",
+      "version": "1.30.8-r1",
       "hashes": [
         {
           "alg": "SHA-1",
-          "content": "e9933542d51d7b6dbdbf474c5c726c5c4bb85d08"
+          "content": "9b8a12642e13ed9552b43903bfb5c5c6ba37b04f"
         }
       ],
       "licenses": [
@@ -3315,19 +3342,19 @@
           }
         }
       ],
-      "purl": "pkg:apk/alpine/nginx@1.29.8-r1?arch=x86_64&distro=3.23.4",
+      "purl": "pkg:apk/alpine/nginx@1.30.8-r1?arch=x86_64&distro=3.24.4",
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:bbf693738c794a4386c1af391ec902a78015d5825e72e178ede92f9167cd8d6c"
+          "value": "sha256:08c939f272fbd2d7e4687922ec3a9347cbffb332a947da38445967dfa937f4f3"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:a59fda7b685c4ebb8ce32a651bb8a658cf3deef70ab1a1c48949f4044e7adb6f"
+          "value": "sha256:6b9af336fec6bf10b7acd9efa877628437ecfe6ab03068369362469177b29542"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
-          "value": "nginx@1.29.8-r1"
+          "value": "nginx@1.30.8-r1"
         },
         {
           "name": "aquasecurity:trivy:PkgType",
@@ -3339,12 +3366,12 @@
         },
         {
           "name": "aquasecurity:trivy:SrcVersion",
-          "value": "1.29.8-r1"
+          "value": "1.30.8-r1"
         }
       ]
     },
     {
-      "bom-ref": "pkg:apk/alpine/pcre2@10.49-r0?arch=x86_64&distro=3.23.4",
+      "bom-ref": "pkg:apk/alpine/pcre2@10.49-r0?arch=x86_64&distro=3.24.4",
       "type": "library",
       "supplier": {
         "name": "Jakub Jirutka <jakub@jirutka.cz>"
@@ -3354,7 +3381,7 @@
       "hashes": [
         {
           "alg": "SHA-1",
-          "content": "8f2e5628f5932f8228dccfd23f7ff64ce0ed9057"
+          "content": "ec992b00baf71bba1dd9e2179613f9233af35c8d"
         }
       ],
       "licenses": [
@@ -3364,15 +3391,15 @@
           }
         }
       ],
-      "purl": "pkg:apk/alpine/pcre2@10.49-r0?arch=x86_64&distro=3.23.4",
+      "purl": "pkg:apk/alpine/pcre2@10.49-r0?arch=x86_64&distro=3.24.4",
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:0880143535412cf35e8c9c201eac4180c7b6c4975a555199f7ee7c952974370b"
+          "value": "sha256:08c939f272fbd2d7e4687922ec3a9347cbffb332a947da38445967dfa937f4f3"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:97da0c2c0a4a260fdf4f0f3ad3be29a974533d8381e01d268edfb214bfb41322"
+          "value": "sha256:6b9af336fec6bf10b7acd9efa877628437ecfe6ab03068369362469177b29542"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
@@ -3393,17 +3420,17 @@
       ]
     },
     {
-      "bom-ref": "pkg:apk/alpine/scanelf@1.3.8-r2?arch=x86_64&distro=3.23.4",
+      "bom-ref": "pkg:apk/alpine/scanelf@1.3.9-r1?arch=x86_64&distro=3.24.4",
       "type": "library",
       "supplier": {
         "name": "Natanael Copa <ncopa@alpinelinux.org>"
       },
       "name": "scanelf",
-      "version": "1.3.8-r2",
+      "version": "1.3.9-r1",
       "hashes": [
         {
           "alg": "SHA-1",
-          "content": "6ea36dd44ef9f6364f0cdfabe09ea15d2fdbe229"
+          "content": "013f903d0ba219673aebbdd04f74bb5ed82b01f0"
         }
       ],
       "licenses": [
@@ -3413,19 +3440,19 @@
           }
         }
       ],
-      "purl": "pkg:apk/alpine/scanelf@1.3.8-r2?arch=x86_64&distro=3.23.4",
+      "purl": "pkg:apk/alpine/scanelf@1.3.9-r1?arch=x86_64&distro=3.24.4",
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:29df493baa13de438d6d2ece3a8333032e0b7b9b9d8cce4ee82194da255f61e1"
+          "value": "sha256:75f1d9657d880da5f75298e8f40e9928bb6e260c50d26f97af196845307e3064"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:6a0ac1617861a677b045b7ff88545213ec31c0ff08763195a70a4a5adda577bb"
+          "value": "sha256:881fc932939efef04ca120ad44bbd2c0917851eb247aa4995428afb1e80ede17"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
-          "value": "scanelf@1.3.8-r2"
+          "value": "scanelf@1.3.9-r1"
         },
         {
           "name": "aquasecurity:trivy:PkgType",
@@ -3437,22 +3464,22 @@
         },
         {
           "name": "aquasecurity:trivy:SrcVersion",
-          "value": "1.3.8-r2"
+          "value": "1.3.9-r1"
         }
       ]
     },
     {
-      "bom-ref": "pkg:apk/alpine/ssl_client@1.37.0-r31?arch=x86_64&distro=3.23.4",
+      "bom-ref": "pkg:apk/alpine/ssl_client@1.37.0-r32?arch=x86_64&distro=3.24.4",
       "type": "library",
       "supplier": {
         "name": "Sören Tempel <soeren+alpine@soeren-tempel.net>"
       },
       "name": "ssl_client",
-      "version": "1.37.0-r31",
+      "version": "1.37.0-r32",
       "hashes": [
         {
           "alg": "SHA-1",
-          "content": "57f6d0de6ea869125aef7d152f2ad4dce3e59fce"
+          "content": "16e763e3dbf295a5a7046c1e1610f4657744b016"
         }
       ],
       "licenses": [
@@ -3462,19 +3489,19 @@
           }
         }
       ],
-      "purl": "pkg:apk/alpine/ssl_client@1.37.0-r31?arch=x86_64&distro=3.23.4",
+      "purl": "pkg:apk/alpine/ssl_client@1.37.0-r32?arch=x86_64&distro=3.24.4",
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:0880143535412cf35e8c9c201eac4180c7b6c4975a555199f7ee7c952974370b"
+          "value": "sha256:c0a6fb086296983fa8be2c8f1299104ba1041adf504bc33712cef0f53d42e626"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:97da0c2c0a4a260fdf4f0f3ad3be29a974533d8381e01d268edfb214bfb41322"
+          "value": "sha256:127c013948356f71c1e221bcc7f8df4c745b681f974c26f874703293054ddc86"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
-          "value": "ssl_client@1.37.0-r31"
+          "value": "ssl_client@1.37.0-r32"
         },
         {
           "name": "aquasecurity:trivy:PkgType",
@@ -3486,12 +3513,12 @@
         },
         {
           "name": "aquasecurity:trivy:SrcVersion",
-          "value": "1.37.0-r31"
+          "value": "1.37.0-r32"
         }
       ]
     },
     {
-      "bom-ref": "pkg:apk/alpine/tiff@4.7.2-r0?arch=x86_64&distro=3.23.4",
+      "bom-ref": "pkg:apk/alpine/tiff@4.7.2-r0?arch=x86_64&distro=3.24.4",
       "type": "library",
       "supplier": {
         "name": "Michael Mason <ms13sp@gmail.com>"
@@ -3501,7 +3528,7 @@
       "hashes": [
         {
           "alg": "SHA-1",
-          "content": "322527debf76038796b8c0e3b224c8c5af27d7f9"
+          "content": "018e1b7069199c5d6414a9c3191b0b0e7b99546c"
         }
       ],
       "licenses": [
@@ -3511,15 +3538,15 @@
           }
         }
       ],
-      "purl": "pkg:apk/alpine/tiff@4.7.2-r0?arch=x86_64&distro=3.23.4",
+      "purl": "pkg:apk/alpine/tiff@4.7.2-r0?arch=x86_64&distro=3.24.4",
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:0880143535412cf35e8c9c201eac4180c7b6c4975a555199f7ee7c952974370b"
+          "value": "sha256:e5dea09ea79292394a7c8d965222c6f595a666ad062441d1f47d5bc314a3c87c"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:97da0c2c0a4a260fdf4f0f3ad3be29a974533d8381e01d268edfb214bfb41322"
+          "value": "sha256:b127155b7468a9639b8a508e849bf4a8cdd9cbe6c960ddb62381cc03fe7c6752"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
@@ -3540,7 +3567,7 @@
       ]
     },
     {
-      "bom-ref": "pkg:apk/alpine/tzdata@2026f-r0?arch=x86_64&distro=3.23.4",
+      "bom-ref": "pkg:apk/alpine/tzdata@2026f-r0?arch=x86_64&distro=3.24.4",
       "type": "library",
       "supplier": {
         "name": "Natanael Copa <ncopa@alpinelinux.org>"
@@ -3550,7 +3577,7 @@
       "hashes": [
         {
           "alg": "SHA-1",
-          "content": "b7f62c961de15d1dfc84274f62a6170383e97792"
+          "content": "08b3827f55f9cc5691e27f68d03d741bf9422a0b"
         }
       ],
       "licenses": [
@@ -3560,15 +3587,15 @@
           }
         }
       ],
-      "purl": "pkg:apk/alpine/tzdata@2026f-r0?arch=x86_64&distro=3.23.4",
+      "purl": "pkg:apk/alpine/tzdata@2026f-r0?arch=x86_64&distro=3.24.4",
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:0880143535412cf35e8c9c201eac4180c7b6c4975a555199f7ee7c952974370b"
+          "value": "sha256:08c939f272fbd2d7e4687922ec3a9347cbffb332a947da38445967dfa937f4f3"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:97da0c2c0a4a260fdf4f0f3ad3be29a974533d8381e01d268edfb214bfb41322"
+          "value": "sha256:6b9af336fec6bf10b7acd9efa877628437ecfe6ab03068369362469177b29542"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
@@ -3589,7 +3616,7 @@
       ]
     },
     {
-      "bom-ref": "pkg:apk/alpine/xz-libs@5.8.4-r0?arch=x86_64&distro=3.23.4",
+      "bom-ref": "pkg:apk/alpine/xz-libs@5.8.4-r0?arch=x86_64&distro=3.24.4",
       "type": "library",
       "supplier": {
         "name": "Natanael Copa <ncopa@alpinelinux.org>"
@@ -3599,7 +3626,7 @@
       "hashes": [
         {
           "alg": "SHA-1",
-          "content": "3b41b5237609db5d4d90f8f852d7826d6114aff8"
+          "content": "8501065b1862821630174c663b45974462c296e1"
         }
       ],
       "licenses": [
@@ -3624,15 +3651,15 @@
           }
         }
       ],
-      "purl": "pkg:apk/alpine/xz-libs@5.8.4-r0?arch=x86_64&distro=3.23.4",
+      "purl": "pkg:apk/alpine/xz-libs@5.8.4-r0?arch=x86_64&distro=3.24.4",
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:0880143535412cf35e8c9c201eac4180c7b6c4975a555199f7ee7c952974370b"
+          "value": "sha256:e5dea09ea79292394a7c8d965222c6f595a666ad062441d1f47d5bc314a3c87c"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:97da0c2c0a4a260fdf4f0f3ad3be29a974533d8381e01d268edfb214bfb41322"
+          "value": "sha256:b127155b7468a9639b8a508e849bf4a8cdd9cbe6c960ddb62381cc03fe7c6752"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
@@ -3653,7 +3680,7 @@
       ]
     },
     {
-      "bom-ref": "pkg:apk/alpine/zlib@1.4-r0?arch=x86_64&distro=3.23.4",
+      "bom-ref": "pkg:apk/alpine/zlib@1.4-r0?arch=x86_64&distro=3.24.4",
       "type": "library",
       "supplier": {
         "name": "Natanael Copa <ncopa@alpinelinux.org>"
@@ -3663,7 +3690,7 @@
       "hashes": [
         {
           "alg": "SHA-1",
-          "content": "c3cc30fcebfa47ed09ecee2d81e31e0ec7ffbe9d"
+          "content": "e23f9ce4e32cbdd27bf1c89d84e83ba61c4290bc"
         }
       ],
       "licenses": [
@@ -3673,15 +3700,15 @@
           }
         }
       ],
-      "purl": "pkg:apk/alpine/zlib@1.4-r0?arch=x86_64&distro=3.23.4",
+      "purl": "pkg:apk/alpine/zlib@1.4-r0?arch=x86_64&distro=3.24.4",
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:0880143535412cf35e8c9c201eac4180c7b6c4975a555199f7ee7c952974370b"
+          "value": "sha256:c0a6fb086296983fa8be2c8f1299104ba1041adf504bc33712cef0f53d42e626"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:97da0c2c0a4a260fdf4f0f3ad3be29a974533d8381e01d268edfb214bfb41322"
+          "value": "sha256:127c013948356f71c1e221bcc7f8df4c745b681f974c26f874703293054ddc86"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
@@ -3702,7 +3729,7 @@
       ]
     },
     {
-      "bom-ref": "pkg:apk/alpine/zstd-libs@1.6.0-r1?arch=x86_64&distro=3.23.4",
+      "bom-ref": "pkg:apk/alpine/zstd-libs@1.6.0-r1?arch=x86_64&distro=3.24.4",
       "type": "library",
       "supplier": {
         "name": "Natanael Copa <ncopa@alpinelinux.org>"
@@ -3712,7 +3739,7 @@
       "hashes": [
         {
           "alg": "SHA-1",
-          "content": "60f75a3f22e3e27d526c82827c78f16f77910b66"
+          "content": "7cb33099659c4a33a4f6bd6438c1aab4390b9090"
         }
       ],
       "licenses": [
@@ -3727,15 +3754,15 @@
           }
         }
       ],
-      "purl": "pkg:apk/alpine/zstd-libs@1.6.0-r1?arch=x86_64&distro=3.23.4",
+      "purl": "pkg:apk/alpine/zstd-libs@1.6.0-r1?arch=x86_64&distro=3.24.4",
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:0880143535412cf35e8c9c201eac4180c7b6c4975a555199f7ee7c952974370b"
+          "value": "sha256:c0a6fb086296983fa8be2c8f1299104ba1041adf504bc33712cef0f53d42e626"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:97da0c2c0a4a260fdf4f0f3ad3be29a974533d8381e01d268edfb214bfb41322"
+          "value": "sha256:127c013948356f71c1e221bcc7f8df4c745b681f974c26f874703293054ddc86"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
@@ -3758,535 +3785,545 @@
   ],
   "dependencies": [
     {
-      "ref": "63c266b6-b901-48ec-ac1d-63c1941bef84",
+      "ref": "307b1681-2284-4e5e-8b59-b7e0fef92398",
       "dependsOn": [
-        "pkg:apk/alpine/alpine-baselayout@3.7.2-r0?arch=x86_64&distro=3.23.4",
-        "pkg:apk/alpine/alpine-release@3.23.8-r0?arch=x86_64&distro=3.23.4",
-        "pkg:apk/alpine/apk-tools@3.0.11-r0?arch=x86_64&distro=3.23.4",
-        "pkg:apk/alpine/ca-certificates@20261020-r0?arch=x86_64&distro=3.23.4",
-        "pkg:apk/alpine/curl@8.23.0-r0?arch=x86_64&distro=3.23.4",
-        "pkg:apk/alpine/gettext-envsubst@0.24.1-r1?arch=x86_64&distro=3.23.4",
-        "pkg:apk/alpine/musl-utils@1.2.5-r24?arch=x86_64&distro=3.23.4",
-        "pkg:apk/alpine/nginx-module-geoip@1.29.8-r1?arch=x86_64&distro=3.23.4",
-        "pkg:apk/alpine/nginx-module-image-filter@1.29.8-r1?arch=x86_64&distro=3.23.4",
-        "pkg:apk/alpine/nginx-module-njs@1.29.8.0.9.6-r1?arch=x86_64&distro=3.23.4",
-        "pkg:apk/alpine/nginx-module-xslt@1.29.8-r1?arch=x86_64&distro=3.23.4",
-        "pkg:apk/alpine/ssl_client@1.37.0-r31?arch=x86_64&distro=3.23.4",
-        "pkg:apk/alpine/tzdata@2026f-r0?arch=x86_64&distro=3.23.4"
+        "45f54469-d79c-4635-ae04-696ebead7230"
       ]
     },
     {
-      "ref": "9dbecc28-f023-4abe-bdf6-658315ea7e91",
+      "ref": "45f54469-d79c-4635-ae04-696ebead7230",
       "dependsOn": [
-        "63c266b6-b901-48ec-ac1d-63c1941bef84"
+        "pkg:apk/alpine/alpine-baselayout@3.7.2-r1?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/alpine-release@3.24.4-r0?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/apk-tools@3.0.11-r0?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/ca-certificates@20261020-r0?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/curl@8.23.0-r0?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/gettext-envsubst@1.0-r0?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/musl-utils@1.2.6-r3?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/nginx-module-acme@1.30.8.0.4.2-r1?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/nginx-module-geoip@1.30.8-r1?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/nginx-module-image-filter@1.30.8-r1?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/nginx-module-njs@1.30.8.1.0.2-r1?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/nginx-module-xslt@1.30.8-r1?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/ssl_client@1.37.0-r32?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/tzdata@2026f-r0?arch=x86_64&distro=3.24.4"
       ]
     },
     {
-      "ref": "pkg:apk/alpine/alpine-baselayout-data@3.7.2-r0?arch=x86_64&distro=3.23.4",
+      "ref": "pkg:apk/alpine/alpine-baselayout-data@3.7.2-r1?arch=x86_64&distro=3.24.4",
       "dependsOn": []
     },
     {
-      "ref": "pkg:apk/alpine/alpine-baselayout@3.7.2-r0?arch=x86_64&distro=3.23.4",
+      "ref": "pkg:apk/alpine/alpine-baselayout@3.7.2-r1?arch=x86_64&distro=3.24.4",
       "dependsOn": [
-        "pkg:apk/alpine/alpine-baselayout-data@3.7.2-r0?arch=x86_64&distro=3.23.4",
-        "pkg:apk/alpine/busybox-binsh@1.37.0-r31?arch=x86_64&distro=3.23.4"
+        "pkg:apk/alpine/alpine-baselayout-data@3.7.2-r1?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/busybox-binsh@1.37.0-r32?arch=x86_64&distro=3.24.4"
       ]
     },
     {
-      "ref": "pkg:apk/alpine/alpine-keys@2.6-r0?arch=x86_64&distro=3.23.4",
+      "ref": "pkg:apk/alpine/alpine-keys@2.6-r0?arch=x86_64&distro=3.24.4",
       "dependsOn": []
     },
     {
-      "ref": "pkg:apk/alpine/alpine-release@3.23.8-r0?arch=x86_64&distro=3.23.4",
+      "ref": "pkg:apk/alpine/alpine-release@3.24.4-r0?arch=x86_64&distro=3.24.4",
       "dependsOn": [
-        "pkg:apk/alpine/alpine-keys@2.6-r0?arch=x86_64&distro=3.23.4"
+        "pkg:apk/alpine/alpine-keys@2.6-r0?arch=x86_64&distro=3.24.4"
       ]
     },
     {
-      "ref": "pkg:apk/alpine/aom-libs@3.14.1-r0?arch=x86_64&distro=3.23.4",
+      "ref": "pkg:apk/alpine/aom-libs@3.14.1-r0?arch=x86_64&distro=3.24.4",
       "dependsOn": [
-        "pkg:apk/alpine/musl@1.2.5-r24?arch=x86_64&distro=3.23.4"
+        "pkg:apk/alpine/musl@1.2.6-r3?arch=x86_64&distro=3.24.4"
       ]
     },
     {
-      "ref": "pkg:apk/alpine/apk-tools@3.0.11-r0?arch=x86_64&distro=3.23.4",
+      "ref": "pkg:apk/alpine/apk-tools@3.0.11-r0?arch=x86_64&distro=3.24.4",
       "dependsOn": [
-        "pkg:apk/alpine/ca-certificates-bundle@20261020-r0?arch=x86_64&distro=3.23.4",
-        "pkg:apk/alpine/libapk@3.0.11-r0?arch=x86_64&distro=3.23.4",
-        "pkg:apk/alpine/libcrypto3@3.5.10-r0?arch=x86_64&distro=3.23.4",
-        "pkg:apk/alpine/musl@1.2.5-r24?arch=x86_64&distro=3.23.4",
-        "pkg:apk/alpine/zlib@1.4-r0?arch=x86_64&distro=3.23.4"
+        "pkg:apk/alpine/ca-certificates-bundle@20261020-r0?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/libapk@3.0.11-r0?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/libcrypto3@3.5.10-r0?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/musl@1.2.6-r3?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/zlib@1.4-r0?arch=x86_64&distro=3.24.4"
       ]
     },
     {
-      "ref": "pkg:apk/alpine/brotli-libs@1.2.1-r0?arch=x86_64&distro=3.23.4",
+      "ref": "pkg:apk/alpine/brotli-libs@1.2.1-r0?arch=x86_64&distro=3.24.4",
       "dependsOn": [
-        "pkg:apk/alpine/musl@1.2.5-r24?arch=x86_64&distro=3.23.4"
+        "pkg:apk/alpine/musl@1.2.6-r3?arch=x86_64&distro=3.24.4"
       ]
     },
     {
-      "ref": "pkg:apk/alpine/busybox-binsh@1.37.0-r31?arch=x86_64&distro=3.23.4",
+      "ref": "pkg:apk/alpine/busybox-binsh@1.37.0-r32?arch=x86_64&distro=3.24.4",
       "dependsOn": [
-        "pkg:apk/alpine/busybox@1.37.0-r31?arch=x86_64&distro=3.23.4"
+        "pkg:apk/alpine/busybox@1.37.0-r32?arch=x86_64&distro=3.24.4"
       ]
     },
     {
-      "ref": "pkg:apk/alpine/busybox@1.37.0-r31?arch=x86_64&distro=3.23.4",
+      "ref": "pkg:apk/alpine/busybox@1.37.0-r32?arch=x86_64&distro=3.24.4",
       "dependsOn": [
-        "pkg:apk/alpine/musl@1.2.5-r24?arch=x86_64&distro=3.23.4"
+        "pkg:apk/alpine/musl@1.2.6-r3?arch=x86_64&distro=3.24.4"
       ]
     },
     {
-      "ref": "pkg:apk/alpine/c-ares@1.34.9-r0?arch=x86_64&distro=3.23.4",
+      "ref": "pkg:apk/alpine/c-ares@1.34.9-r0?arch=x86_64&distro=3.24.4",
       "dependsOn": [
-        "pkg:apk/alpine/musl@1.2.5-r24?arch=x86_64&distro=3.23.4"
+        "pkg:apk/alpine/musl@1.2.6-r3?arch=x86_64&distro=3.24.4"
       ]
     },
     {
-      "ref": "pkg:apk/alpine/ca-certificates-bundle@20261020-r0?arch=x86_64&distro=3.23.4",
+      "ref": "pkg:apk/alpine/ca-certificates-bundle@20261020-r0?arch=x86_64&distro=3.24.4",
       "dependsOn": []
     },
     {
-      "ref": "pkg:apk/alpine/ca-certificates@20261020-r0?arch=x86_64&distro=3.23.4",
+      "ref": "pkg:apk/alpine/ca-certificates@20261020-r0?arch=x86_64&distro=3.24.4",
       "dependsOn": [
-        "pkg:apk/alpine/busybox-binsh@1.37.0-r31?arch=x86_64&distro=3.23.4",
-        "pkg:apk/alpine/libcrypto3@3.5.10-r0?arch=x86_64&distro=3.23.4",
-        "pkg:apk/alpine/musl@1.2.5-r24?arch=x86_64&distro=3.23.4"
+        "pkg:apk/alpine/busybox-binsh@1.37.0-r32?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/libcrypto3@3.5.10-r0?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/musl@1.2.6-r3?arch=x86_64&distro=3.24.4"
       ]
     },
     {
-      "ref": "pkg:apk/alpine/curl@8.23.0-r0?arch=x86_64&distro=3.23.4",
+      "ref": "pkg:apk/alpine/curl@8.23.0-r0?arch=x86_64&distro=3.24.4",
       "dependsOn": [
-        "pkg:apk/alpine/libcurl@8.23.0-r0?arch=x86_64&distro=3.23.4",
-        "pkg:apk/alpine/musl@1.2.5-r24?arch=x86_64&distro=3.23.4",
-        "pkg:apk/alpine/zlib@1.4-r0?arch=x86_64&distro=3.23.4"
+        "pkg:apk/alpine/libcurl@8.23.0-r0?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/musl@1.2.6-r3?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/zlib@1.4-r0?arch=x86_64&distro=3.24.4"
       ]
     },
     {
-      "ref": "pkg:apk/alpine/fontconfig@2.17.1-r0?arch=x86_64&distro=3.23.4",
+      "ref": "pkg:apk/alpine/fontconfig@2.17.1-r1?arch=x86_64&distro=3.24.4",
       "dependsOn": [
-        "pkg:apk/alpine/busybox-binsh@1.37.0-r31?arch=x86_64&distro=3.23.4",
-        "pkg:apk/alpine/freetype@2.14.3-r0?arch=x86_64&distro=3.23.4",
-        "pkg:apk/alpine/libexpat@2.11.0-r0?arch=x86_64&distro=3.23.4",
-        "pkg:apk/alpine/musl@1.2.5-r24?arch=x86_64&distro=3.23.4"
+        "pkg:apk/alpine/busybox-binsh@1.37.0-r32?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/freetype@2.14.3-r0?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/libexpat@2.11.0-r0?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/musl@1.2.6-r3?arch=x86_64&distro=3.24.4"
       ]
     },
     {
-      "ref": "pkg:apk/alpine/freetype@2.14.3-r0?arch=x86_64&distro=3.23.4",
+      "ref": "pkg:apk/alpine/freetype@2.14.3-r0?arch=x86_64&distro=3.24.4",
       "dependsOn": [
-        "pkg:apk/alpine/brotli-libs@1.2.1-r0?arch=x86_64&distro=3.23.4",
-        "pkg:apk/alpine/libbz2@1.0.8-r6?arch=x86_64&distro=3.23.4",
-        "pkg:apk/alpine/libpng@1.6.59-r0?arch=x86_64&distro=3.23.4",
-        "pkg:apk/alpine/musl@1.2.5-r24?arch=x86_64&distro=3.23.4",
-        "pkg:apk/alpine/zlib@1.4-r0?arch=x86_64&distro=3.23.4"
+        "pkg:apk/alpine/brotli-libs@1.2.1-r0?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/libbz2@1.0.8-r6?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/libpng@1.6.59-r0?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/musl@1.2.6-r3?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/zlib@1.4-r0?arch=x86_64&distro=3.24.4"
       ]
     },
     {
-      "ref": "pkg:apk/alpine/geoip@1.6.12-r6?arch=x86_64&distro=3.23.4",
+      "ref": "pkg:apk/alpine/geoip@1.6.12-r6?arch=x86_64&distro=3.24.4",
       "dependsOn": [
-        "pkg:apk/alpine/musl@1.2.5-r24?arch=x86_64&distro=3.23.4"
+        "pkg:apk/alpine/musl@1.2.6-r3?arch=x86_64&distro=3.24.4"
       ]
     },
     {
-      "ref": "pkg:apk/alpine/gettext-envsubst@0.24.1-r1?arch=x86_64&distro=3.23.4",
+      "ref": "pkg:apk/alpine/gettext-envsubst@1.0-r0?arch=x86_64&distro=3.24.4",
       "dependsOn": [
-        "pkg:apk/alpine/libintl@0.24.1-r1?arch=x86_64&distro=3.23.4",
-        "pkg:apk/alpine/musl@1.2.5-r24?arch=x86_64&distro=3.23.4"
+        "pkg:apk/alpine/libintl@1.0-r0?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/musl@1.2.6-r3?arch=x86_64&distro=3.24.4"
       ]
     },
     {
-      "ref": "pkg:apk/alpine/libapk@3.0.11-r0?arch=x86_64&distro=3.23.4",
+      "ref": "pkg:apk/alpine/libapk@3.0.11-r0?arch=x86_64&distro=3.24.4",
       "dependsOn": [
-        "pkg:apk/alpine/libcrypto3@3.5.10-r0?arch=x86_64&distro=3.23.4",
-        "pkg:apk/alpine/libssl3@3.5.10-r0?arch=x86_64&distro=3.23.4",
-        "pkg:apk/alpine/musl@1.2.5-r24?arch=x86_64&distro=3.23.4",
-        "pkg:apk/alpine/zlib@1.4-r0?arch=x86_64&distro=3.23.4"
+        "pkg:apk/alpine/libcrypto3@3.5.10-r0?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/libssl3@3.5.10-r0?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/musl@1.2.6-r3?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/zlib@1.4-r0?arch=x86_64&distro=3.24.4"
       ]
     },
     {
-      "ref": "pkg:apk/alpine/libavif@1.3.0-r0?arch=x86_64&distro=3.23.4",
+      "ref": "pkg:apk/alpine/libavif@1.4.1-r0?arch=x86_64&distro=3.24.4",
       "dependsOn": [
-        "pkg:apk/alpine/aom-libs@3.14.1-r0?arch=x86_64&distro=3.23.4",
-        "pkg:apk/alpine/libdav1d@1.5.2-r0?arch=x86_64&distro=3.23.4",
-        "pkg:apk/alpine/libyuv@0.0.1887.20251502-r1?arch=x86_64&distro=3.23.4",
-        "pkg:apk/alpine/musl@1.2.5-r24?arch=x86_64&distro=3.23.4"
+        "pkg:apk/alpine/aom-libs@3.14.1-r0?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/libdav1d@1.5.3-r0?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/libyuv@0.0.1928-r0?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/musl@1.2.6-r3?arch=x86_64&distro=3.24.4"
       ]
     },
     {
-      "ref": "pkg:apk/alpine/libbsd@0.12.2-r0?arch=x86_64&distro=3.23.4",
+      "ref": "pkg:apk/alpine/libbsd@0.12.2-r0?arch=x86_64&distro=3.24.4",
       "dependsOn": [
-        "pkg:apk/alpine/libmd@1.1.0-r0?arch=x86_64&distro=3.23.4",
-        "pkg:apk/alpine/musl@1.2.5-r24?arch=x86_64&distro=3.23.4"
+        "pkg:apk/alpine/libmd@1.2.0-r0?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/musl@1.2.6-r3?arch=x86_64&distro=3.24.4"
       ]
     },
     {
-      "ref": "pkg:apk/alpine/libbz2@1.0.8-r6?arch=x86_64&distro=3.23.4",
+      "ref": "pkg:apk/alpine/libbz2@1.0.8-r6?arch=x86_64&distro=3.24.4",
       "dependsOn": [
-        "pkg:apk/alpine/musl@1.2.5-r24?arch=x86_64&distro=3.23.4"
+        "pkg:apk/alpine/musl@1.2.6-r3?arch=x86_64&distro=3.24.4"
       ]
     },
     {
-      "ref": "pkg:apk/alpine/libcrypto3@3.5.10-r0?arch=x86_64&distro=3.23.4",
+      "ref": "pkg:apk/alpine/libcrypto3@3.5.10-r0?arch=x86_64&distro=3.24.4",
       "dependsOn": [
-        "pkg:apk/alpine/musl@1.2.5-r24?arch=x86_64&distro=3.23.4"
+        "pkg:apk/alpine/musl@1.2.6-r3?arch=x86_64&distro=3.24.4"
       ]
     },
     {
-      "ref": "pkg:apk/alpine/libcurl@8.23.0-r0?arch=x86_64&distro=3.23.4",
+      "ref": "pkg:apk/alpine/libcurl@8.23.0-r0?arch=x86_64&distro=3.24.4",
       "dependsOn": [
-        "pkg:apk/alpine/brotli-libs@1.2.1-r0?arch=x86_64&distro=3.23.4",
-        "pkg:apk/alpine/c-ares@1.34.9-r0?arch=x86_64&distro=3.23.4",
-        "pkg:apk/alpine/ca-certificates-bundle@20261020-r0?arch=x86_64&distro=3.23.4",
-        "pkg:apk/alpine/libcrypto3@3.5.10-r0?arch=x86_64&distro=3.23.4",
-        "pkg:apk/alpine/libidn2@2.3.8-r0?arch=x86_64&distro=3.23.4",
-        "pkg:apk/alpine/libpsl@0.21.5-r3?arch=x86_64&distro=3.23.4",
-        "pkg:apk/alpine/libssl3@3.5.10-r0?arch=x86_64&distro=3.23.4",
-        "pkg:apk/alpine/musl@1.2.5-r24?arch=x86_64&distro=3.23.4",
-        "pkg:apk/alpine/nghttp2-libs@1.69.0-r0?arch=x86_64&distro=3.23.4",
-        "pkg:apk/alpine/zlib@1.4-r0?arch=x86_64&distro=3.23.4",
-        "pkg:apk/alpine/zstd-libs@1.6.0-r1?arch=x86_64&distro=3.23.4"
+        "pkg:apk/alpine/brotli-libs@1.2.1-r0?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/c-ares@1.34.9-r0?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/ca-certificates-bundle@20261020-r0?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/libcrypto3@3.5.10-r0?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/libidn2@2.3.8-r0?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/libpsl@0.21.5-r3?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/libssl3@3.5.10-r0?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/musl@1.2.6-r3?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/nghttp2-libs@1.70.0-r0?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/zlib@1.4-r0?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/zstd-libs@1.6.0-r1?arch=x86_64&distro=3.24.4"
       ]
     },
     {
-      "ref": "pkg:apk/alpine/libdav1d@1.5.2-r0?arch=x86_64&distro=3.23.4",
+      "ref": "pkg:apk/alpine/libdav1d@1.5.3-r0?arch=x86_64&distro=3.24.4",
       "dependsOn": [
-        "pkg:apk/alpine/musl@1.2.5-r24?arch=x86_64&distro=3.23.4"
+        "pkg:apk/alpine/musl@1.2.6-r3?arch=x86_64&distro=3.24.4"
       ]
     },
     {
-      "ref": "pkg:apk/alpine/libedit@20251016.3.1-r0?arch=x86_64&distro=3.23.4",
+      "ref": "pkg:apk/alpine/libedit@20260508.3.1-r1?arch=x86_64&distro=3.24.4",
       "dependsOn": [
-        "pkg:apk/alpine/libncursesw@6.5_p20251123-r0?arch=x86_64&distro=3.23.4",
-        "pkg:apk/alpine/musl@1.2.5-r24?arch=x86_64&distro=3.23.4"
+        "pkg:apk/alpine/libncursesw@6.6_p20260516-r0?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/musl@1.2.6-r3?arch=x86_64&distro=3.24.4"
       ]
     },
     {
-      "ref": "pkg:apk/alpine/libexpat@2.11.0-r0?arch=x86_64&distro=3.23.4",
+      "ref": "pkg:apk/alpine/libexpat@2.11.0-r0?arch=x86_64&distro=3.24.4",
       "dependsOn": [
-        "pkg:apk/alpine/musl@1.2.5-r24?arch=x86_64&distro=3.23.4"
+        "pkg:apk/alpine/musl@1.2.6-r3?arch=x86_64&distro=3.24.4"
       ]
     },
     {
-      "ref": "pkg:apk/alpine/libgcc@15.2.0-r2?arch=x86_64&distro=3.23.4",
+      "ref": "pkg:apk/alpine/libgcc@15.2.0-r5?arch=x86_64&distro=3.24.4",
       "dependsOn": [
-        "pkg:apk/alpine/musl@1.2.5-r24?arch=x86_64&distro=3.23.4"
+        "pkg:apk/alpine/musl@1.2.6-r3?arch=x86_64&distro=3.24.4"
       ]
     },
     {
-      "ref": "pkg:apk/alpine/libgd@2.3.3-r10?arch=x86_64&distro=3.23.4",
+      "ref": "pkg:apk/alpine/libgd@2.3.3-r10?arch=x86_64&distro=3.24.4",
       "dependsOn": [
-        "pkg:apk/alpine/fontconfig@2.17.1-r0?arch=x86_64&distro=3.23.4",
-        "pkg:apk/alpine/freetype@2.14.3-r0?arch=x86_64&distro=3.23.4",
-        "pkg:apk/alpine/libavif@1.3.0-r0?arch=x86_64&distro=3.23.4",
-        "pkg:apk/alpine/libjpeg-turbo@3.1.2-r0?arch=x86_64&distro=3.23.4",
-        "pkg:apk/alpine/libpng@1.6.59-r0?arch=x86_64&distro=3.23.4",
-        "pkg:apk/alpine/libwebp@1.6.0-r0?arch=x86_64&distro=3.23.4",
-        "pkg:apk/alpine/libxpm@3.5.19-r0?arch=x86_64&distro=3.23.4",
-        "pkg:apk/alpine/musl@1.2.5-r24?arch=x86_64&distro=3.23.4",
-        "pkg:apk/alpine/tiff@4.7.2-r0?arch=x86_64&distro=3.23.4",
-        "pkg:apk/alpine/zlib@1.4-r0?arch=x86_64&distro=3.23.4"
+        "pkg:apk/alpine/fontconfig@2.17.1-r1?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/freetype@2.14.3-r0?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/libavif@1.4.1-r0?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/libjpeg-turbo@3.1.3-r0?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/libpng@1.6.59-r0?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/libwebp@1.6.0-r0?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/libxpm@3.5.20-r0?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/musl@1.2.6-r3?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/tiff@4.7.2-r0?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/zlib@1.4-r0?arch=x86_64&distro=3.24.4"
       ]
     },
     {
-      "ref": "pkg:apk/alpine/libice@1.1.2-r0?arch=x86_64&distro=3.23.4",
+      "ref": "pkg:apk/alpine/libice@1.1.2-r0?arch=x86_64&distro=3.24.4",
       "dependsOn": [
-        "pkg:apk/alpine/musl@1.2.5-r24?arch=x86_64&distro=3.23.4"
+        "pkg:apk/alpine/musl@1.2.6-r3?arch=x86_64&distro=3.24.4"
       ]
     },
     {
-      "ref": "pkg:apk/alpine/libidn2@2.3.8-r0?arch=x86_64&distro=3.23.4",
+      "ref": "pkg:apk/alpine/libidn2@2.3.8-r0?arch=x86_64&distro=3.24.4",
       "dependsOn": [
-        "pkg:apk/alpine/libunistring@1.4.1-r0?arch=x86_64&distro=3.23.4",
-        "pkg:apk/alpine/musl@1.2.5-r24?arch=x86_64&distro=3.23.4"
+        "pkg:apk/alpine/libunistring@1.4.2-r0?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/musl@1.2.6-r3?arch=x86_64&distro=3.24.4"
       ]
     },
     {
-      "ref": "pkg:apk/alpine/libintl@0.24.1-r1?arch=x86_64&distro=3.23.4",
+      "ref": "pkg:apk/alpine/libintl@1.0-r0?arch=x86_64&distro=3.24.4",
       "dependsOn": [
-        "pkg:apk/alpine/musl@1.2.5-r24?arch=x86_64&distro=3.23.4"
+        "pkg:apk/alpine/musl@1.2.6-r3?arch=x86_64&distro=3.24.4"
       ]
     },
     {
-      "ref": "pkg:apk/alpine/libjpeg-turbo@3.1.2-r0?arch=x86_64&distro=3.23.4",
+      "ref": "pkg:apk/alpine/libjpeg-turbo@3.1.3-r0?arch=x86_64&distro=3.24.4",
       "dependsOn": [
-        "pkg:apk/alpine/musl@1.2.5-r24?arch=x86_64&distro=3.23.4"
+        "pkg:apk/alpine/musl@1.2.6-r3?arch=x86_64&distro=3.24.4"
       ]
     },
     {
-      "ref": "pkg:apk/alpine/libmd@1.1.0-r0?arch=x86_64&distro=3.23.4",
+      "ref": "pkg:apk/alpine/libmd@1.2.0-r0?arch=x86_64&distro=3.24.4",
       "dependsOn": [
-        "pkg:apk/alpine/musl@1.2.5-r24?arch=x86_64&distro=3.23.4"
+        "pkg:apk/alpine/musl@1.2.6-r3?arch=x86_64&distro=3.24.4"
       ]
     },
     {
-      "ref": "pkg:apk/alpine/libncursesw@6.5_p20251123-r0?arch=x86_64&distro=3.23.4",
+      "ref": "pkg:apk/alpine/libncursesw@6.6_p20260516-r0?arch=x86_64&distro=3.24.4",
       "dependsOn": [
-        "pkg:apk/alpine/musl@1.2.5-r24?arch=x86_64&distro=3.23.4",
-        "pkg:apk/alpine/ncurses-terminfo-base@6.5_p20251123-r0?arch=x86_64&distro=3.23.4"
+        "pkg:apk/alpine/musl@1.2.6-r3?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/ncurses-terminfo-base@6.6_p20260516-r0?arch=x86_64&distro=3.24.4"
       ]
     },
     {
-      "ref": "pkg:apk/alpine/libpng@1.6.59-r0?arch=x86_64&distro=3.23.4",
+      "ref": "pkg:apk/alpine/libpng@1.6.59-r0?arch=x86_64&distro=3.24.4",
       "dependsOn": [
-        "pkg:apk/alpine/musl@1.2.5-r24?arch=x86_64&distro=3.23.4",
-        "pkg:apk/alpine/zlib@1.4-r0?arch=x86_64&distro=3.23.4"
+        "pkg:apk/alpine/musl@1.2.6-r3?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/zlib@1.4-r0?arch=x86_64&distro=3.24.4"
       ]
     },
     {
-      "ref": "pkg:apk/alpine/libpsl@0.21.5-r3?arch=x86_64&distro=3.23.4",
+      "ref": "pkg:apk/alpine/libpsl@0.21.5-r3?arch=x86_64&distro=3.24.4",
       "dependsOn": [
-        "pkg:apk/alpine/libidn2@2.3.8-r0?arch=x86_64&distro=3.23.4",
-        "pkg:apk/alpine/libunistring@1.4.1-r0?arch=x86_64&distro=3.23.4",
-        "pkg:apk/alpine/musl@1.2.5-r24?arch=x86_64&distro=3.23.4"
+        "pkg:apk/alpine/libidn2@2.3.8-r0?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/libunistring@1.4.2-r0?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/musl@1.2.6-r3?arch=x86_64&distro=3.24.4"
       ]
     },
     {
-      "ref": "pkg:apk/alpine/libsharpyuv@1.6.0-r0?arch=x86_64&distro=3.23.4",
+      "ref": "pkg:apk/alpine/libsharpyuv@1.6.0-r0?arch=x86_64&distro=3.24.4",
       "dependsOn": [
-        "pkg:apk/alpine/musl@1.2.5-r24?arch=x86_64&distro=3.23.4"
+        "pkg:apk/alpine/musl@1.2.6-r3?arch=x86_64&distro=3.24.4"
       ]
     },
     {
-      "ref": "pkg:apk/alpine/libsm@1.2.6-r0?arch=x86_64&distro=3.23.4",
+      "ref": "pkg:apk/alpine/libsm@1.2.6-r0?arch=x86_64&distro=3.24.4",
       "dependsOn": [
-        "pkg:apk/alpine/libice@1.1.2-r0?arch=x86_64&distro=3.23.4",
-        "pkg:apk/alpine/libuuid@2.41.6-r1?arch=x86_64&distro=3.23.4",
-        "pkg:apk/alpine/musl@1.2.5-r24?arch=x86_64&distro=3.23.4"
+        "pkg:apk/alpine/libice@1.1.2-r0?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/libuuid@2.42.3-r1?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/musl@1.2.6-r3?arch=x86_64&distro=3.24.4"
       ]
     },
     {
-      "ref": "pkg:apk/alpine/libssl3@3.5.10-r0?arch=x86_64&distro=3.23.4",
+      "ref": "pkg:apk/alpine/libssl3@3.5.10-r0?arch=x86_64&distro=3.24.4",
       "dependsOn": [
-        "pkg:apk/alpine/libcrypto3@3.5.10-r0?arch=x86_64&distro=3.23.4",
-        "pkg:apk/alpine/musl@1.2.5-r24?arch=x86_64&distro=3.23.4"
+        "pkg:apk/alpine/libcrypto3@3.5.10-r0?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/musl@1.2.6-r3?arch=x86_64&distro=3.24.4"
       ]
     },
     {
-      "ref": "pkg:apk/alpine/libstdc%2B%2B@15.2.0-r2?arch=x86_64&distro=3.23.4",
+      "ref": "pkg:apk/alpine/libstdc%2B%2B@15.2.0-r5?arch=x86_64&distro=3.24.4",
       "dependsOn": [
-        "pkg:apk/alpine/libgcc@15.2.0-r2?arch=x86_64&distro=3.23.4",
-        "pkg:apk/alpine/musl@1.2.5-r24?arch=x86_64&distro=3.23.4"
+        "pkg:apk/alpine/libgcc@15.2.0-r5?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/musl@1.2.6-r3?arch=x86_64&distro=3.24.4"
       ]
     },
     {
-      "ref": "pkg:apk/alpine/libunistring@1.4.1-r0?arch=x86_64&distro=3.23.4",
+      "ref": "pkg:apk/alpine/libunistring@1.4.2-r0?arch=x86_64&distro=3.24.4",
       "dependsOn": [
-        "pkg:apk/alpine/musl@1.2.5-r24?arch=x86_64&distro=3.23.4"
+        "pkg:apk/alpine/musl@1.2.6-r3?arch=x86_64&distro=3.24.4"
       ]
     },
     {
-      "ref": "pkg:apk/alpine/libuuid@2.41.6-r1?arch=x86_64&distro=3.23.4",
+      "ref": "pkg:apk/alpine/libuuid@2.42.3-r1?arch=x86_64&distro=3.24.4",
       "dependsOn": [
-        "pkg:apk/alpine/musl@1.2.5-r24?arch=x86_64&distro=3.23.4"
+        "pkg:apk/alpine/musl@1.2.6-r3?arch=x86_64&distro=3.24.4"
       ]
     },
     {
-      "ref": "pkg:apk/alpine/libwebp@1.6.0-r0?arch=x86_64&distro=3.23.4",
+      "ref": "pkg:apk/alpine/libwebp@1.6.0-r0?arch=x86_64&distro=3.24.4",
       "dependsOn": [
-        "pkg:apk/alpine/libsharpyuv@1.6.0-r0?arch=x86_64&distro=3.23.4",
-        "pkg:apk/alpine/musl@1.2.5-r24?arch=x86_64&distro=3.23.4"
+        "pkg:apk/alpine/libsharpyuv@1.6.0-r0?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/musl@1.2.6-r3?arch=x86_64&distro=3.24.4"
       ]
     },
     {
-      "ref": "pkg:apk/alpine/libx11@1.8.12-r1?arch=x86_64&distro=3.23.4",
+      "ref": "pkg:apk/alpine/libx11@1.8.14-r0?arch=x86_64&distro=3.24.4",
       "dependsOn": [
-        "pkg:apk/alpine/libxcb@1.17.0-r1?arch=x86_64&distro=3.23.4",
-        "pkg:apk/alpine/musl@1.2.5-r24?arch=x86_64&distro=3.23.4"
+        "pkg:apk/alpine/libxcb@1.17.0-r2?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/musl@1.2.6-r3?arch=x86_64&distro=3.24.4"
       ]
     },
     {
-      "ref": "pkg:apk/alpine/libxau@1.0.12-r0?arch=x86_64&distro=3.23.4",
+      "ref": "pkg:apk/alpine/libxau@1.0.12-r0?arch=x86_64&distro=3.24.4",
       "dependsOn": [
-        "pkg:apk/alpine/musl@1.2.5-r24?arch=x86_64&distro=3.23.4"
+        "pkg:apk/alpine/musl@1.2.6-r3?arch=x86_64&distro=3.24.4"
       ]
     },
     {
-      "ref": "pkg:apk/alpine/libxcb@1.17.0-r1?arch=x86_64&distro=3.23.4",
+      "ref": "pkg:apk/alpine/libxcb@1.17.0-r2?arch=x86_64&distro=3.24.4",
       "dependsOn": [
-        "pkg:apk/alpine/libxau@1.0.12-r0?arch=x86_64&distro=3.23.4",
-        "pkg:apk/alpine/libxdmcp@1.1.5-r1?arch=x86_64&distro=3.23.4",
-        "pkg:apk/alpine/musl@1.2.5-r24?arch=x86_64&distro=3.23.4"
+        "pkg:apk/alpine/libxau@1.0.12-r0?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/libxdmcp@1.1.5-r1?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/musl@1.2.6-r3?arch=x86_64&distro=3.24.4"
       ]
     },
     {
-      "ref": "pkg:apk/alpine/libxdmcp@1.1.5-r1?arch=x86_64&distro=3.23.4",
+      "ref": "pkg:apk/alpine/libxdmcp@1.1.5-r1?arch=x86_64&distro=3.24.4",
       "dependsOn": [
-        "pkg:apk/alpine/libbsd@0.12.2-r0?arch=x86_64&distro=3.23.4",
-        "pkg:apk/alpine/musl@1.2.5-r24?arch=x86_64&distro=3.23.4"
+        "pkg:apk/alpine/libbsd@0.12.2-r0?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/musl@1.2.6-r3?arch=x86_64&distro=3.24.4"
       ]
     },
     {
-      "ref": "pkg:apk/alpine/libxext@1.3.6-r2?arch=x86_64&distro=3.23.4",
+      "ref": "pkg:apk/alpine/libxext@1.3.7-r0?arch=x86_64&distro=3.24.4",
       "dependsOn": [
-        "pkg:apk/alpine/libx11@1.8.12-r1?arch=x86_64&distro=3.23.4",
-        "pkg:apk/alpine/musl@1.2.5-r24?arch=x86_64&distro=3.23.4"
+        "pkg:apk/alpine/libx11@1.8.14-r0?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/musl@1.2.6-r3?arch=x86_64&distro=3.24.4"
       ]
     },
     {
-      "ref": "pkg:apk/alpine/libxml2@2.13.9-r2?arch=x86_64&distro=3.23.4",
+      "ref": "pkg:apk/alpine/libxml2@2.13.9-r5?arch=x86_64&distro=3.24.4",
       "dependsOn": [
-        "pkg:apk/alpine/musl@1.2.5-r24?arch=x86_64&distro=3.23.4",
-        "pkg:apk/alpine/xz-libs@5.8.4-r0?arch=x86_64&distro=3.23.4",
-        "pkg:apk/alpine/zlib@1.4-r0?arch=x86_64&distro=3.23.4"
+        "pkg:apk/alpine/musl@1.2.6-r3?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/xz-libs@5.8.4-r0?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/zlib@1.4-r0?arch=x86_64&distro=3.24.4"
       ]
     },
     {
-      "ref": "pkg:apk/alpine/libxpm@3.5.19-r0?arch=x86_64&distro=3.23.4",
+      "ref": "pkg:apk/alpine/libxpm@3.5.20-r0?arch=x86_64&distro=3.24.4",
       "dependsOn": [
-        "pkg:apk/alpine/libx11@1.8.12-r1?arch=x86_64&distro=3.23.4",
-        "pkg:apk/alpine/libxext@1.3.6-r2?arch=x86_64&distro=3.23.4",
-        "pkg:apk/alpine/libxt@1.3.1-r0?arch=x86_64&distro=3.23.4",
-        "pkg:apk/alpine/musl@1.2.5-r24?arch=x86_64&distro=3.23.4"
+        "pkg:apk/alpine/libx11@1.8.14-r0?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/libxext@1.3.7-r0?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/libxt@1.3.1-r0?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/musl@1.2.6-r3?arch=x86_64&distro=3.24.4"
       ]
     },
     {
-      "ref": "pkg:apk/alpine/libxslt@1.1.43-r4?arch=x86_64&distro=3.23.4",
+      "ref": "pkg:apk/alpine/libxslt@1.1.43-r4?arch=x86_64&distro=3.24.4",
       "dependsOn": [
-        "pkg:apk/alpine/libxml2@2.13.9-r2?arch=x86_64&distro=3.23.4",
-        "pkg:apk/alpine/musl@1.2.5-r24?arch=x86_64&distro=3.23.4"
+        "pkg:apk/alpine/libxml2@2.13.9-r5?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/musl@1.2.6-r3?arch=x86_64&distro=3.24.4"
       ]
     },
     {
-      "ref": "pkg:apk/alpine/libxt@1.3.1-r0?arch=x86_64&distro=3.23.4",
+      "ref": "pkg:apk/alpine/libxt@1.3.1-r0?arch=x86_64&distro=3.24.4",
       "dependsOn": [
-        "pkg:apk/alpine/libice@1.1.2-r0?arch=x86_64&distro=3.23.4",
-        "pkg:apk/alpine/libsm@1.2.6-r0?arch=x86_64&distro=3.23.4",
-        "pkg:apk/alpine/libx11@1.8.12-r1?arch=x86_64&distro=3.23.4",
-        "pkg:apk/alpine/musl@1.2.5-r24?arch=x86_64&distro=3.23.4"
+        "pkg:apk/alpine/libice@1.1.2-r0?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/libsm@1.2.6-r0?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/libx11@1.8.14-r0?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/musl@1.2.6-r3?arch=x86_64&distro=3.24.4"
       ]
     },
     {
-      "ref": "pkg:apk/alpine/libyuv@0.0.1887.20251502-r1?arch=x86_64&distro=3.23.4",
+      "ref": "pkg:apk/alpine/libyuv@0.0.1928-r0?arch=x86_64&distro=3.24.4",
       "dependsOn": [
-        "pkg:apk/alpine/libgcc@15.2.0-r2?arch=x86_64&distro=3.23.4",
-        "pkg:apk/alpine/libjpeg-turbo@3.1.2-r0?arch=x86_64&distro=3.23.4",
-        "pkg:apk/alpine/libstdc%2B%2B@15.2.0-r2?arch=x86_64&distro=3.23.4",
-        "pkg:apk/alpine/musl@1.2.5-r24?arch=x86_64&distro=3.23.4"
+        "pkg:apk/alpine/libgcc@15.2.0-r5?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/libjpeg-turbo@3.1.3-r0?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/libstdc%2B%2B@15.2.0-r5?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/musl@1.2.6-r3?arch=x86_64&distro=3.24.4"
       ]
     },
     {
-      "ref": "pkg:apk/alpine/musl-utils@1.2.5-r24?arch=x86_64&distro=3.23.4",
+      "ref": "pkg:apk/alpine/musl-utils@1.2.6-r3?arch=x86_64&distro=3.24.4",
       "dependsOn": [
-        "pkg:apk/alpine/musl@1.2.5-r24?arch=x86_64&distro=3.23.4",
-        "pkg:apk/alpine/scanelf@1.3.8-r2?arch=x86_64&distro=3.23.4"
+        "pkg:apk/alpine/musl@1.2.6-r3?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/scanelf@1.3.9-r1?arch=x86_64&distro=3.24.4"
       ]
     },
     {
-      "ref": "pkg:apk/alpine/musl@1.2.5-r24?arch=x86_64&distro=3.23.4",
+      "ref": "pkg:apk/alpine/musl@1.2.6-r3?arch=x86_64&distro=3.24.4",
       "dependsOn": []
     },
     {
-      "ref": "pkg:apk/alpine/ncurses-terminfo-base@6.5_p20251123-r0?arch=x86_64&distro=3.23.4",
+      "ref": "pkg:apk/alpine/ncurses-terminfo-base@6.6_p20260516-r0?arch=x86_64&distro=3.24.4",
       "dependsOn": []
     },
     {
-      "ref": "pkg:apk/alpine/nghttp2-libs@1.69.0-r0?arch=x86_64&distro=3.23.4",
+      "ref": "pkg:apk/alpine/nghttp2-libs@1.70.0-r0?arch=x86_64&distro=3.24.4",
       "dependsOn": [
-        "pkg:apk/alpine/musl@1.2.5-r24?arch=x86_64&distro=3.23.4"
+        "pkg:apk/alpine/musl@1.2.6-r3?arch=x86_64&distro=3.24.4"
       ]
     },
     {
-      "ref": "pkg:apk/alpine/nginx-module-geoip@1.29.8-r1?arch=x86_64&distro=3.23.4",
+      "ref": "pkg:apk/alpine/nginx-module-acme@1.30.8.0.4.2-r1?arch=x86_64&distro=3.24.4",
       "dependsOn": [
-        "pkg:apk/alpine/busybox-binsh@1.37.0-r31?arch=x86_64&distro=3.23.4",
-        "pkg:apk/alpine/geoip@1.6.12-r6?arch=x86_64&distro=3.23.4",
-        "pkg:apk/alpine/musl@1.2.5-r24?arch=x86_64&distro=3.23.4",
-        "pkg:apk/alpine/nginx@1.29.8-r1?arch=x86_64&distro=3.23.4"
+        "pkg:apk/alpine/busybox-binsh@1.37.0-r32?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/libgcc@15.2.0-r5?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/musl@1.2.6-r3?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/nginx@1.30.8-r1?arch=x86_64&distro=3.24.4"
       ]
     },
     {
-      "ref": "pkg:apk/alpine/nginx-module-image-filter@1.29.8-r1?arch=x86_64&distro=3.23.4",
+      "ref": "pkg:apk/alpine/nginx-module-geoip@1.30.8-r1?arch=x86_64&distro=3.24.4",
       "dependsOn": [
-        "pkg:apk/alpine/busybox-binsh@1.37.0-r31?arch=x86_64&distro=3.23.4",
-        "pkg:apk/alpine/libgd@2.3.3-r10?arch=x86_64&distro=3.23.4",
-        "pkg:apk/alpine/musl@1.2.5-r24?arch=x86_64&distro=3.23.4",
-        "pkg:apk/alpine/nginx@1.29.8-r1?arch=x86_64&distro=3.23.4"
+        "pkg:apk/alpine/busybox-binsh@1.37.0-r32?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/geoip@1.6.12-r6?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/musl@1.2.6-r3?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/nginx@1.30.8-r1?arch=x86_64&distro=3.24.4"
       ]
     },
     {
-      "ref": "pkg:apk/alpine/nginx-module-njs@1.29.8.0.9.6-r1?arch=x86_64&distro=3.23.4",
+      "ref": "pkg:apk/alpine/nginx-module-image-filter@1.30.8-r1?arch=x86_64&distro=3.24.4",
       "dependsOn": [
-        "pkg:apk/alpine/busybox-binsh@1.37.0-r31?arch=x86_64&distro=3.23.4",
-        "pkg:apk/alpine/libcrypto3@3.5.10-r0?arch=x86_64&distro=3.23.4",
-        "pkg:apk/alpine/libedit@20251016.3.1-r0?arch=x86_64&distro=3.23.4",
-        "pkg:apk/alpine/libxml2@2.13.9-r2?arch=x86_64&distro=3.23.4",
-        "pkg:apk/alpine/musl@1.2.5-r24?arch=x86_64&distro=3.23.4",
-        "pkg:apk/alpine/nginx@1.29.8-r1?arch=x86_64&distro=3.23.4",
-        "pkg:apk/alpine/pcre2@10.49-r0?arch=x86_64&distro=3.23.4",
-        "pkg:apk/alpine/zlib@1.4-r0?arch=x86_64&distro=3.23.4"
+        "pkg:apk/alpine/busybox-binsh@1.37.0-r32?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/libgd@2.3.3-r10?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/musl@1.2.6-r3?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/nginx@1.30.8-r1?arch=x86_64&distro=3.24.4"
       ]
     },
     {
-      "ref": "pkg:apk/alpine/nginx-module-xslt@1.29.8-r1?arch=x86_64&distro=3.23.4",
+      "ref": "pkg:apk/alpine/nginx-module-njs@1.30.8.1.0.2-r1?arch=x86_64&distro=3.24.4",
       "dependsOn": [
-        "pkg:apk/alpine/busybox-binsh@1.37.0-r31?arch=x86_64&distro=3.23.4",
-        "pkg:apk/alpine/libxml2@2.13.9-r2?arch=x86_64&distro=3.23.4",
-        "pkg:apk/alpine/libxslt@1.1.43-r4?arch=x86_64&distro=3.23.4",
-        "pkg:apk/alpine/musl@1.2.5-r24?arch=x86_64&distro=3.23.4",
-        "pkg:apk/alpine/nginx@1.29.8-r1?arch=x86_64&distro=3.23.4"
+        "pkg:apk/alpine/busybox-binsh@1.37.0-r32?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/libcrypto3@3.5.10-r0?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/libedit@20260508.3.1-r1?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/libxml2@2.13.9-r5?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/musl@1.2.6-r3?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/nginx@1.30.8-r1?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/pcre2@10.49-r0?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/zlib@1.4-r0?arch=x86_64&distro=3.24.4"
       ]
     },
     {
-      "ref": "pkg:apk/alpine/nginx@1.29.8-r1?arch=x86_64&distro=3.23.4",
+      "ref": "pkg:apk/alpine/nginx-module-xslt@1.30.8-r1?arch=x86_64&distro=3.24.4",
       "dependsOn": [
-        "pkg:apk/alpine/busybox-binsh@1.37.0-r31?arch=x86_64&distro=3.23.4",
-        "pkg:apk/alpine/libcrypto3@3.5.10-r0?arch=x86_64&distro=3.23.4",
-        "pkg:apk/alpine/libssl3@3.5.10-r0?arch=x86_64&distro=3.23.4",
-        "pkg:apk/alpine/musl@1.2.5-r24?arch=x86_64&distro=3.23.4",
-        "pkg:apk/alpine/pcre2@10.49-r0?arch=x86_64&distro=3.23.4",
-        "pkg:apk/alpine/zlib@1.4-r0?arch=x86_64&distro=3.23.4"
+        "pkg:apk/alpine/busybox-binsh@1.37.0-r32?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/libxml2@2.13.9-r5?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/libxslt@1.1.43-r4?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/musl@1.2.6-r3?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/nginx@1.30.8-r1?arch=x86_64&distro=3.24.4"
       ]
     },
     {
-      "ref": "pkg:apk/alpine/pcre2@10.49-r0?arch=x86_64&distro=3.23.4",
+      "ref": "pkg:apk/alpine/nginx@1.30.8-r1?arch=x86_64&distro=3.24.4",
       "dependsOn": [
-        "pkg:apk/alpine/musl@1.2.5-r24?arch=x86_64&distro=3.23.4"
+        "pkg:apk/alpine/busybox-binsh@1.37.0-r32?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/libcrypto3@3.5.10-r0?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/libssl3@3.5.10-r0?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/musl@1.2.6-r3?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/pcre2@10.49-r0?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/zlib@1.4-r0?arch=x86_64&distro=3.24.4"
       ]
     },
     {
-      "ref": "pkg:apk/alpine/scanelf@1.3.8-r2?arch=x86_64&distro=3.23.4",
+      "ref": "pkg:apk/alpine/pcre2@10.49-r0?arch=x86_64&distro=3.24.4",
       "dependsOn": [
-        "pkg:apk/alpine/musl@1.2.5-r24?arch=x86_64&distro=3.23.4"
+        "pkg:apk/alpine/musl@1.2.6-r3?arch=x86_64&distro=3.24.4"
       ]
     },
     {
-      "ref": "pkg:apk/alpine/ssl_client@1.37.0-r31?arch=x86_64&distro=3.23.4",
+      "ref": "pkg:apk/alpine/scanelf@1.3.9-r1?arch=x86_64&distro=3.24.4",
       "dependsOn": [
-        "pkg:apk/alpine/libcrypto3@3.5.10-r0?arch=x86_64&distro=3.23.4",
-        "pkg:apk/alpine/libssl3@3.5.10-r0?arch=x86_64&distro=3.23.4",
-        "pkg:apk/alpine/musl@1.2.5-r24?arch=x86_64&distro=3.23.4"
+        "pkg:apk/alpine/musl@1.2.6-r3?arch=x86_64&distro=3.24.4"
       ]
     },
     {
-      "ref": "pkg:apk/alpine/tiff@4.7.2-r0?arch=x86_64&distro=3.23.4",
+      "ref": "pkg:apk/alpine/ssl_client@1.37.0-r32?arch=x86_64&distro=3.24.4",
       "dependsOn": [
-        "pkg:apk/alpine/libjpeg-turbo@3.1.2-r0?arch=x86_64&distro=3.23.4",
-        "pkg:apk/alpine/libwebp@1.6.0-r0?arch=x86_64&distro=3.23.4",
-        "pkg:apk/alpine/musl@1.2.5-r24?arch=x86_64&distro=3.23.4",
-        "pkg:apk/alpine/zlib@1.4-r0?arch=x86_64&distro=3.23.4",
-        "pkg:apk/alpine/zstd-libs@1.6.0-r1?arch=x86_64&distro=3.23.4"
+        "pkg:apk/alpine/libcrypto3@3.5.10-r0?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/libssl3@3.5.10-r0?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/musl@1.2.6-r3?arch=x86_64&distro=3.24.4"
       ]
     },
     {
-      "ref": "pkg:apk/alpine/tzdata@2026f-r0?arch=x86_64&distro=3.23.4",
+      "ref": "pkg:apk/alpine/tiff@4.7.2-r0?arch=x86_64&distro=3.24.4",
+      "dependsOn": [
+        "pkg:apk/alpine/libjpeg-turbo@3.1.3-r0?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/libwebp@1.6.0-r0?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/musl@1.2.6-r3?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/zlib@1.4-r0?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/zstd-libs@1.6.0-r1?arch=x86_64&distro=3.24.4"
+      ]
+    },
+    {
+      "ref": "pkg:apk/alpine/tzdata@2026f-r0?arch=x86_64&distro=3.24.4",
       "dependsOn": []
     },
     {
-      "ref": "pkg:apk/alpine/xz-libs@5.8.4-r0?arch=x86_64&distro=3.23.4",
+      "ref": "pkg:apk/alpine/xz-libs@5.8.4-r0?arch=x86_64&distro=3.24.4",
       "dependsOn": [
-        "pkg:apk/alpine/musl@1.2.5-r24?arch=x86_64&distro=3.23.4"
+        "pkg:apk/alpine/musl@1.2.6-r3?arch=x86_64&distro=3.24.4"
       ]
     },
     {
-      "ref": "pkg:apk/alpine/zlib@1.4-r0?arch=x86_64&distro=3.23.4",
+      "ref": "pkg:apk/alpine/zlib@1.4-r0?arch=x86_64&distro=3.24.4",
       "dependsOn": [
-        "pkg:apk/alpine/musl@1.2.5-r24?arch=x86_64&distro=3.23.4"
+        "pkg:apk/alpine/musl@1.2.6-r3?arch=x86_64&distro=3.24.4"
       ]
     },
     {
-      "ref": "pkg:apk/alpine/zstd-libs@1.6.0-r1?arch=x86_64&distro=3.23.4",
+      "ref": "pkg:apk/alpine/zstd-libs@1.6.0-r1?arch=x86_64&distro=3.24.4",
       "dependsOn": [
-        "pkg:apk/alpine/musl@1.2.5-r24?arch=x86_64&distro=3.23.4"
+        "pkg:apk/alpine/musl@1.2.6-r3?arch=x86_64&distro=3.24.4"
       ]
     }
   ],

@@ -7,12 +7,15 @@ RUN npm ci --no-audit --no-fund
 COPY . .
 RUN npm run build
 
-FROM nginxinc/nginx-unprivileged:1.29-alpine@sha256:0c79d56aee561a1d81c63f00eee5fb5fe29279560cdc55e91425133104c7fbe6 AS runtime
-# T-020 (D-024): обновления безопасности ОС поверх закреплённой базы (результаты сканирования —
-# docs/release/SUPPLY_CHAIN.md); затем возврат к непривилегированному пользователю образа (uid 101).
-USER root
+# T-020 (ревью PR #13 J2): официальный образ nginx стабильной ветки с исправлениями всех опубликованных
+# advisories (1.30.8). nginxinc/nginx-unprivileged с 1.30.7+ не выпущен; непривилегированный режим
+# воспроизведён явно: основная конфигурация nginx-main.conf (без `user`, pid и временные каталоги в /tmp)
+# и USER 101 (пользователь nginx образа). Порт 8080 задаёт nginx.conf.
+FROM nginx:1.30.8-alpine@sha256:8eb04fe3b385090e9aa02961f77398ad09b6bf33ab07f6669a5bb7acce22c0d3 AS runtime
+# T-020 (D-024): обновления безопасности ОС поверх закреплённой базы (docs/release/SUPPLY_CHAIN.md).
 RUN apk upgrade --no-cache
-USER 101
+COPY nginx-main.conf /etc/nginx/nginx.conf
 COPY nginx.conf /etc/nginx/conf.d/default.conf
 COPY --from=build /app/dist /usr/share/nginx/html
+USER 101
 EXPOSE 8080
