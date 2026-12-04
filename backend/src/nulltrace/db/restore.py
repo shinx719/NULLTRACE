@@ -32,15 +32,24 @@
 следующее восстановление), `check` — `.restore-check-*` (без блокировки, удаляются самой
 проверкой; `restore` их не трогает, поэтому параллельная проверка не теряет свой файл).
 
-При ошибке до шага 6 рабочая БД не изменяется, после шага 6 — возвращается к прежнему
-состоянию; сообщение об успехе не выводится, код выхода не 0. Временные файлы удаляются,
-копия для отката сохраняется. Сообщения не содержат данных из БД (только имена проверок,
-ревизии и типы ошибок).
+Коды выхода `main`: 0 — восстановлено; 1 — безопасный отказ (рабочая БД не изменялась или
+возвращена из копии для отката и проверена); 3 — **состояние не определено** (возврат не удался
+или не подтверждён). Сообщение об успехе выводится только при 0. Сообщения не содержат данных
+из БД (только имена проверок, ревизии и типы ошибок).
+
+Маркер `.restore-commit-pending` (рядом с рабочей БД) создаётся с синхронизацией на диск
+непосредственно перед шагом 6 и содержит `ROLLBACK=<имя> SHA256=<хэш>` (или `ROLLBACK=-`, если
+рабочей БД не было). Удаляется только после успешной проверки шага 7 или подтверждённого
+возврата. Если процесс завершён аварийно (SIGKILL) после начала шага 6 или возврат не удался,
+маркер остаётся: по нему `scripts/db-restore.sh` распознаёт неопределённое состояние, не
+запускает backend и выгружает копию для отката. Следующее успешное восстановление удаляет маркер.
 
 `NULLTRACE_RESTORE_FAULT` — внедрение отказов **только для изолированных тестов**:
 `before-commit` (аварийное завершение процесса перед шагом 6, без обработчиков),
 `post-commit-verify` (отказ проверки после шага 6 — проверка отката),
-`post-commit-error` (неожиданное исключение `sqlite3.OperationalError` после шага 6).
+`post-commit-error` (неожиданное исключение `sqlite3.OperationalError` после шага 6),
+`rollback-fail` (отказ проверки после шага 6 и сбой возврата — неопределённое состояние),
+`post-commit-kill` (аварийное завершение процесса после завершённой транзакции шага 6).
 """
 
 from __future__ import annotations
@@ -74,6 +83,8 @@ from nulltrace.db.models import Base
 
 STAGE_PREFIX = ".restore-stage-"
 CHECK_PREFIX = ".restore-check-"
+PENDING_MARKER = ".restore-commit-pending"
+EXIT_UNDETERMINED = 3
 ROLLBACK_PREFIX = "nulltrace-rollback-"
 FAULT_ENV = "NULLTRACE_RESTORE_FAULT"
 _SAFE_REVISION = re.compile(r"^[0-9A-Za-z_]{1,32}$")
@@ -81,6 +92,10 @@ _SAFE_REVISION = re.compile(r"^[0-9A-Za-z_]{1,32}$")
 
 class RestoreError(RuntimeError):
     """Восстановление отклонено или не выполнено; текст безопасен для вывода."""
+
+
+class RestoreUndeterminedError(RestoreError):
+    """Рабочая БД изменена, а возврат к прежнему состоянию не выполнен или не подтверждён."""
 
 
 @dataclass(frozen=True)
@@ -329,23 +344,57 @@ def _remove_stale_stages(directory: Path) -> None:
         stale.unlink(missing_ok=True)
 
 
+def _pending_path(working: Path) -> Path:
+    return working.with_name(PENDING_MARKER)
+
+
+def _write_pending(working: Path, rollback: Path | None, rollback_sha: str | None) -> None:
+    text = f"ROLLBACK={rollback.name} SHA256={rollback_sha}\n" if rollback else "ROLLBACK=-\n"
+    tmp = working.with_name(f"{PENDING_MARKER}.tmp")
+    with tmp.open("w", encoding="ascii") as fh:
+        fh.write(text)
+        fh.flush()
+        os.fsync(fh.fileno())
+    tmp.replace(_pending_path(working))
+
+
+def _clear_pending(working: Path) -> None:
+    _pending_path(working).unlink(missing_ok=True)
+
+
 def _roll_back(working: Path, rollback: Path | None, reason: str) -> RestoreError:
-    """Вернуть рабочую БД к состоянию до шага 6; результат — ошибка для вызывающего."""
+    """Вернуть рабочую БД к состоянию до шага 6.
+
+    Результат — ошибка для вызывающего: `RestoreError`, если прежнее состояние восстановлено и
+    проверено (маркер снимается), иначе `RestoreUndeterminedError` (маркер остаётся).
+    """
     if rollback is None:
-        _remove_db_files(working)
+        try:
+            _remove_db_files(working)
+        except OSError as exc:
+            return RestoreUndeterminedError(
+                f"{reason}; ОТКАТ НЕ ВЫПОЛНЕН ({type(exc).__name__}): рабочую БД, которой до "
+                "восстановления не было, удалить не удалось"
+            )
+        _clear_pending(working)
         return RestoreError(f"{reason}; рабочая БД удалена (до восстановления её не было)")
     try:
+        if _fault("rollback-fail"):
+            raise sqlite3.OperationalError("внедрённый сбой возврата (тест)")
         _copy_into(rollback, working)
         with _closing(_connect_ro(working)) as conn:
             ok = conn.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
             _revision_of(conn, "рабочая БД после отката")
     except Exception as exc:  # любой сбой отката — сообщить, копию для отката не удалять
-        return RestoreError(
+        return RestoreUndeterminedError(
             f"{reason}; ОТКАТ НЕ ВЫПОЛНЕН ({type(exc).__name__}) — "
             f"используйте копию {rollback.name}"
         )
     if not ok:
-        return RestoreError(f"{reason}; ОТКАТ НЕ ПОДТВЕРЖДЁН — используйте копию {rollback.name}")
+        return RestoreUndeterminedError(
+            f"{reason}; ОТКАТ НЕ ПОДТВЕРЖДЁН — используйте копию {rollback.name}"
+        )
+    _clear_pending(working)
     return RestoreError(f"{reason}; рабочая БД возвращена к прежнему состоянию")
 
 
@@ -370,13 +419,17 @@ def restore(source: Path, working: Path) -> RestoreResult:
         _remove_stale_stages(working.parent)
         result = prepare_stage(source, stage)
         rollback = _make_rollback(working) if working.exists() else None
+        rollback_sha = _sha256(rollback) if rollback else None
         if _fault("before-commit"):
             os._exit(137)  # имитация аварийного завершения (SIGKILL): без finally и очистки
+        _write_pending(working, rollback, rollback_sha)
         # Шаги 6–7: с начала замены любой отказ (не только RestoreError: sqlite3, SQLAlchemy,
         # Alembic, KeyboardInterrupt/SystemExit) приводит к откату (ревью PR #13 J1b).
         try:
             _copy_into(stage, working)
-            if _fault("post-commit-verify"):
+            if _fault("post-commit-kill"):
+                os._exit(137)  # SIGKILL после завершённой транзакции: маркер остаётся
+            if _fault("post-commit-verify") or _fault("rollback-fail"):
                 raise RestoreError("внедрённый отказ проверки после замены (тест)")
             if _fault("post-commit-error"):
                 raise sqlite3.OperationalError("внедрённое исключение после замены (тест)")
@@ -387,13 +440,14 @@ def restore(source: Path, working: Path) -> RestoreResult:
             reason = f"рабочая БД после замены: непредвиденная ошибка ({type(exc).__name__})"
             raise _roll_back(working, rollback, reason) from None
         except BaseException:
-            _roll_back(working, rollback, "прерывание после замены")
+            outcome = _roll_back(working, rollback, "прерывание после замены")
+            # Прерывание передаётся дальше, но неопределённое состояние не скрывается:
+            # сообщение в stderr, маркер остаётся, код выхода процесса не 0.
+            if isinstance(outcome, RestoreUndeterminedError):
+                print(f"СОСТОЯНИЕ НЕ ОПРЕДЕЛЕНО: {outcome}", file=sys.stderr)
             raise
-        return RestoreResult(
-            check=result,
-            rollback=rollback,
-            rollback_sha256=_sha256(rollback) if rollback else None,
-        )
+        _clear_pending(working)
+        return RestoreResult(check=result, rollback=rollback, rollback_sha256=rollback_sha)
     finally:
         _remove_db_files(stage)
         lock.release()
@@ -426,6 +480,10 @@ def main(argv: list[str] | None = None) -> int:
             )
             return 0
         restored = restore(args.source, working)
+    except RestoreUndeterminedError as exc:
+        print(f"ОТКАЗ: {exc}", file=sys.stderr)
+        print("СОСТОЯНИЕ НЕ ОПРЕДЕЛЕНО: рабочая БД могла быть изменена", file=sys.stderr)
+        return EXIT_UNDETERMINED
     except RestoreError as exc:
         print(f"ОТКАЗ: {exc}", file=sys.stderr)
         return 1

@@ -7,8 +7,10 @@
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import os
+import re
 import sqlite3
 import subprocess
 import sys
@@ -25,10 +27,13 @@ from nulltrace.core.process_lock import ControllerLock, lock_path_for_database
 from nulltrace.db.migrate import head_revision, upgrade
 from nulltrace.db.restore import (
     CHECK_PREFIX,
+    EXIT_UNDETERMINED,
     FAULT_ENV,
+    PENDING_MARKER,
     ROLLBACK_PREFIX,
     STAGE_PREFIX,
     RestoreError,
+    RestoreUndeterminedError,
     check_only,
     main,
     restore,
@@ -423,5 +428,104 @@ def test_failed_rollback_is_reported_not_hidden(
         real(src_path, dst)
 
     monkeypatch.setattr(restore_module, "_copy_into", copy_into)
-    with pytest.raises(RestoreError, match=f"ОТКАТ НЕ ВЫПОЛНЕН .*{ROLLBACK_PREFIX}"):
+    with pytest.raises(RestoreUndeterminedError, match=f"ОТКАТ НЕ ВЫПОЛНЕН .*{ROLLBACK_PREFIX}"):
         restore(_copy(tmp_path, "current"), working)
+    assert (working.parent / PENDING_MARKER).exists()
+
+
+def _marker(data_dir: Path) -> str | None:
+    path = data_dir / PENDING_MARKER
+    return path.read_text(encoding="ascii") if path.exists() else None
+
+
+def test_marker_cleared_on_success_and_safe_rollback(
+    tmp_path: Path, working: Path, data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    restore(_copy(tmp_path, "current"), working)
+    assert _marker(data_dir) is None
+    monkeypatch.setenv(FAULT_ENV, "post-commit-verify")
+    with pytest.raises(RestoreError) as info:
+        restore(_copy(tmp_path, "current"), working)
+    assert not isinstance(info.value, RestoreUndeterminedError)
+    assert _marker(data_dir) is None
+
+
+def test_failed_rollback_cli_exit_code_and_marker(
+    tmp_path: Path,
+    working: Path,
+    data_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Сбой возврата: код 3, «СОСТОЯНИЕ НЕ ОПРЕДЕЛЕНО», маркер с именем и SHA-256 копии отката."""
+    before = _snapshot(working)
+    monkeypatch.setenv("NULLTRACE_DATABASE_URL", sqlite_url_for(working))
+    monkeypatch.setenv(FAULT_ENV, "rollback-fail")
+    assert main(["restore", str(_copy(tmp_path, "current"))]) == EXIT_UNDETERMINED
+    out = capsys.readouterr()
+    assert "OK" not in out.out
+    assert "СОСТОЯНИЕ НЕ ОПРЕДЕЛЕНО" in out.err and "ОТКАТ НЕ ВЫПОЛНЕН" in out.err
+    marker = _marker(data_dir)
+    assert marker is not None
+    match = re.fullmatch(r"ROLLBACK=(nulltrace-rollback-\S+\.db) SHA256=([0-9a-f]{64})\n", marker)
+    assert match is not None
+    rollback = data_dir / match.group(1)
+    assert hashlib.sha256(rollback.read_bytes()).hexdigest() == match.group(2)
+    # Проверенная копия прежнего состояния доступна и содержит данные до восстановления.
+    assert _snapshot(rollback) == before
+    # Восстановление из неё возвращает прежние данные и снимает маркер.
+    monkeypatch.delenv(FAULT_ENV)
+    assert main(["restore", str(rollback)]) == 0
+    assert _snapshot(working) == before
+    assert _marker(data_dir) is None
+
+
+def test_interrupt_with_failed_rollback_is_reported(
+    tmp_path: Path,
+    working: Path,
+    data_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """J1b: в ветке BaseException результат возврата не игнорируется."""
+    _raise_after_commit(monkeypatch, KeyboardInterrupt())
+    real = restore_module._copy_into
+
+    def copy_into(src_path: Path, dst: Path) -> None:
+        if src_path.name.startswith(ROLLBACK_PREFIX):
+            raise sqlite3.OperationalError("disk full")
+        real(src_path, dst)
+
+    monkeypatch.setattr(restore_module, "_copy_into", copy_into)
+    with pytest.raises(KeyboardInterrupt):
+        restore(_copy(tmp_path, "current"), working)
+    assert "СОСТОЯНИЕ НЕ ОПРЕДЕЛЕНО" in capsys.readouterr().err
+    assert _marker(data_dir) is not None
+
+
+def test_kill_after_commit_leaves_marker_and_rollback(
+    tmp_path: Path, working: Path, data_dir: Path
+) -> None:
+    """SIGKILL после завершённой транзакции: прежнее состояние не гарантируется, но маркер и
+    проверенная копия для отката остаются."""
+    before = _snapshot(working)
+    env = {
+        **os.environ,
+        FAULT_ENV: "post-commit-kill",
+        "NULLTRACE_DATABASE_URL": sqlite_url_for(working),
+    }
+    proc = subprocess.run(  # noqa: S603 - фиксированная команда, интерпретатор теста
+        [sys.executable, "-m", "nulltrace.db.restore", "restore", str(_copy(tmp_path, "current"))],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    assert proc.returncode == 137
+    assert "OK" not in proc.stdout
+    assert _target_names(working) == ["Цель восстановления BACKUP-current"]  # замена состоялась
+    marker = _marker(data_dir)
+    assert marker is not None and marker.startswith(f"ROLLBACK={ROLLBACK_PREFIX}")
+    rollback = data_dir / marker.split()[0].removeprefix("ROLLBACK=")
+    assert _snapshot(rollback) == before

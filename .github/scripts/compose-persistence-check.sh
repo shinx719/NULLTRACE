@@ -11,7 +11,8 @@
 #   5) после завершения тестовые ресурсы (контейнеры, volume, сеть) действительно удалены;
 #   6) резервное копирование и восстановление (T-020, ревью PR #13 J1): корректная копия, старая схема,
 #      неизвестная и более новая ревизия, повреждённая копия, нарушение FK, ошибка миграции, виртуальная
-#      таблица и триггер, прерывание перед заменой, конкурентное восстановление, откат — с проверкой
+#      таблица, триггер, ослабленное CHECK, прерывание перед заменой, конкурентное восстановление, откат,
+#      неопределённое состояние (сбой возврата, SIGKILL после замены: код 3, стек не запускается) — с проверкой
 #      сохранности данных.
 #
 # Изоляция: уникальное имя проекта `nulltrace-test-<время>-<pid>-<случайное>` → собственные volume и сеть.
@@ -216,11 +217,10 @@ with session_scope(make_session_factory(engine)) as s:
 engine.dispose()
 PY
 }
-# Отпечаток содержимого рабочей БД (только чтение).
-db_digest() {
-  pyrun - <<'PY'
-import hashlib, sqlite3
-c = sqlite3.connect("file:/data/nulltrace.db?mode=ro", uri=True)
+# Отпечаток содержимого БД (только чтение): рабочей в volume (db_digest) или файла на хосте (host_digest).
+read -r -d '' DIGEST_PY <<'PY' || true
+import hashlib, sqlite3, sys
+c = sqlite3.connect(f"file:{sys.argv[1]}?mode=ro", uri=True)
 h = hashlib.sha256()
 for (t,) in c.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name"):
     h.update(t.encode())
@@ -228,7 +228,10 @@ for (t,) in c.execute("SELECT name FROM sqlite_master WHERE type='table' AND nam
         h.update(row.encode())
 print(h.hexdigest())
 PY
-}
+db_digest() { pyrun -c "${DIGEST_PY}" /data/nulltrace.db; }
+host_digest() { python3 -I -c "${DIGEST_PY}" "$1"; }
+pending_marker() { pyrun -c 'import os; p="/data/.restore-commit-pending"; print(open(p).read().strip() if os.path.exists(p) else "")'; }
+backend_running() { [ -n "$(dc ps --status running -q backend)" ]; }
 volume_files() { dc exec -T backend sh -c 'ls -A /data | grep -c -e backup -e restore -e rollback -e fixture || true'; }
 # Прежние аудиты открываются через API (backend снова запущен).
 audits_open() {
@@ -341,6 +344,38 @@ bash scripts/db-restore.sh "${rb_old}" "${WORK}/rollback-undo" >/dev/null 2>&1 |
 [ "$(count_target "${marker}")" = "1" ] && [ "$(count_target "Цель восстановления RESTORE-old")" = "0" ] \
   || fail "откат не вернул прежнее состояние"
 ok "6.6 откат из копии прежнего состояния вернул данные"
+
+# 6.7 Сбой возврата после замены (уровень обёртки, J1b): код 3, стек НЕ запускается, копия для отката
+#     выгружена (SHA-256) и остаётся в volume, маркер остаётся; восстановление из неё возвращает данные и стек.
+undetermined_case() {  # $1 — вид отказа, $2 — номер сценария
+  local fault="$1" n="$2" src before rc out rb
+  src="$(fixture current)"
+  before="$(db_digest)"
+  rc=0
+  out="$(NULLTRACE_RESTORE_FAULT="${fault}" bash scripts/db-restore.sh "${src}" "${WORK}/rollback-${fault}" 2>&1)" || rc=$?
+  [ "${rc}" -eq 3 ] || fail "${n} ${fault}: ожидался код 3, получен ${rc}: ${out}"
+  [[ "${out}" == *"СОСТОЯНИЕ РАБОЧЕЙ БД НЕ ОПРЕДЕЛЕНО"* && "${out}" == *"НЕ запущены"* ]] || fail "${n} ${fault}: нет инструкции: ${out}"
+  [[ "${out}" != *"OK: данные восстановлены"* && "${out}" != *"ВНИМАНИЕ: стек не запустился"* ]] || fail "${n} ${fault}: неверный вывод: ${out}"
+  ! backend_running || fail "${n} ${fault}: backend запущен автоматически при неопределённом состоянии"
+  rb="$(ls "${WORK}/rollback-${fault}"/nulltrace-rollback-*.db)" || fail "${n} ${fault}: копия для отката не выгружена"
+  [ "$(host_digest "${rb}")" = "${before}" ] || fail "${n} ${fault}: копия для отката не содержит прежнего состояния"
+  [[ "$(pending_marker)" == "ROLLBACK=$(basename "${rb}") SHA256="* ]] || fail "${n} ${fault}: маркер не указывает на копию"
+  pyrun -c "import os,sys; sys.exit(0 if os.path.exists('/data/$(basename "${rb}")') else 1)" || fail "${n} ${fault}: копии нет в volume"
+  # Действие оператора по инструкции: восстановление из выгруженной копии.
+  out="$(bash scripts/db-restore.sh "${rb}" "${WORK}/rollback-${fault}-recover" 2>&1)" || fail "${n} ${fault}: возврат оператором не выполнен: ${out}"
+  [ "$(db_digest)" = "${before}" ] || fail "${n} ${fault}: прежние данные не возвращены"
+  [ -z "$(pending_marker)" ] || fail "${n} ${fault}: маркер не снят после успешного восстановления"
+  backend_running && curl -fsS "${API}/health" >/dev/null || fail "${n} ${fault}: стек не запущен после возврата"
+  [ "$(audits_open | wc -w)" = "2" ] || fail "${n} ${fault}: прежние аудиты не открываются"
+  pyrun -c "import os; os.remove('/data/$(basename "${rb}")')"
+  [ "$(volume_files)" = "0" ] || fail "${n} ${fault}: временные файлы остались в volume"
+}
+undetermined_case rollback-fail 6.7
+ok "6.7 сбой возврата после замены: код 3, стек не запущен, копия для отката выгружена (SHA-256) и в volume; возврат по инструкции вернул данные"
+# 6.8 SIGKILL после завершённой транзакции замены: прежнее состояние не гарантируется — обёртка распознаёт
+#     маркер, стек не запускает, копия для отката доступна.
+undetermined_case post-commit-kill 6.8
+ok "6.8 аварийное завершение после замены: маркер распознан, стек не запущен, копия для отката доступна; возврат по инструкции вернул данные"
 rm -rf "${WORK}"
 
 echo "Проверка хранения и hardening (проект ${PROJECT}): ПРОЙДЕНА"
