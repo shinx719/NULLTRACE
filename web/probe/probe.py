@@ -10,7 +10,7 @@
     python3 probe.py http HOST PORT PATH          # HTTP <код> | ERROR
     python3 probe.py name HOST                    # RESOLVED <адрес> | NORESOLVE[_LOCAL] | неопред.
     python3 probe.py route                        # DEFAULT_ROUTE | NO_DEFAULT_ROUTE
-    python3 probe.py ipv6                         # IPV6_DISABLED | IPV6_ENABLED
+    python3 probe.py ipv6                         # IPV6_DISABLED | IPV6_ENABLED | IPV6_UNKNOWN
     python3 probe.py batch                        # проверки построчно из stdin → результаты
     python3 probe.py serve PORT MARKER            # «канарейка» на хосте: TCP, отвечает маркером
 
@@ -197,17 +197,47 @@ def route() -> str:
     return "NO_DEFAULT_ROUTE"
 
 
-def ipv6() -> str:
-    """IPv6 на интерфейсах участника выключен: нет адресов IPv6 ни на одном интерфейсе, кроме `lo`.
+def ipv6(proc: str = "/proc") -> str:
+    """IPv6 на интерфейсах участника выключен (D-025, ревью T-024 #2 L2a).
 
-    Иначе через IPv6 link-local был бы достижим адрес моста на хосте.
+    IPV6_DISABLED — у КАЖДОГО интерфейса, кроме `lo`, `disable_ipv6` = 1 и ни у одного из них нет
+    адресов IPv6. Отсутствия адресов недостаточно: при `disable_ipv6` = 0 адрес может появиться
+    позже или не появиться вовсе (`addr_gen_mode` без link-local). IPV6_ENABLED — хотя бы у одного
+    интерфейса `disable_ipv6` = 0 или есть адрес IPv6. IPV6_UNKNOWN — состояние подтвердить нельзя
+    (интерфейсы или `disable_ipv6` не прочитаны, значение не 0/1, интерфейсов кроме `lo` нет).
+    Читается только сетевое пространство имён участника; настройки не изменяются.
     """
     try:
-        with open("/proc/net/if_inet6", encoding="ascii") as fh:
-            ifaces = {line.split()[5] for line in fh if line.strip()}
+        with open(f"{proc}/net/dev", encoding="ascii") as fh:
+            names = [line.split(":", 1)[0].strip() for line in fh.readlines()[2:] if ":" in line]
+    except OSError:
+        return "IPV6_UNKNOWN"
+    ifaces = [n for n in names if n and n != "lo"]
+    if not ifaces:
+        return "IPV6_UNKNOWN"
+    try:
+        with open(f"{proc}/net/if_inet6", encoding="ascii") as fh:
+            with_addr = {line.split()[5] for line in fh if len(line.split()) >= 6}
     except FileNotFoundError:
-        return "IPV6_DISABLED"
-    return "IPV6_DISABLED" if ifaces <= {"lo"} else "IPV6_ENABLED"
+        with_addr = set()
+    except OSError:
+        return "IPV6_UNKNOWN"
+    enabled = bool(with_addr - {"lo"})
+    unknown = False
+    for name in ifaces:
+        try:
+            with open(f"{proc}/sys/net/ipv6/conf/{name}/disable_ipv6", encoding="ascii") as fh:
+                value = fh.read().strip()
+        except OSError:
+            unknown = True
+            continue
+        if value == "0":
+            enabled = True
+        elif value != "1":
+            unknown = True
+    if enabled:
+        return "IPV6_ENABLED"
+    return "IPV6_UNKNOWN" if unknown else "IPV6_DISABLED"
 
 
 def serve(port: int, marker: str) -> None:

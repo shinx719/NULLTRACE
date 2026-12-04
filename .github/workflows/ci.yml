@@ -253,6 +253,7 @@ jobs:
           set -euo pipefail
           python3 web/tools/test_stand_manifest.py
           python3 scripts/v02dev/test_compose_guard.py
+          python3 web/probe/test_probe.py
           for m in web/stands/*/manifest.json; do python3 -I web/tools/stand_manifest.py check "$m"; done
       # Отрицательные интеграционные тесты обёрток (временные синтетические ресурсы) и сквозной положительный
       # сценарий проекта nulltrace-v02dev: сборка, запуск на 127.0.0.1:28000/28080, резервная копия и откат.

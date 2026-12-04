@@ -346,6 +346,23 @@ cmd_selftest() {
   chmod u+w "${f}"; head -c 100 "${f}" > "${f}.cut"; mv -f "${f}.cut" "${f}"
   expect 1 "повреждённый файл подтверждения" cmd_verify catalog
   expect 0 "новая проверка" cmd_check catalog
+  # L2a: IPv6 включён, но адреса нет (addr_gen_mode=1 — без link-local). Только сетевое пространство имён
+  # временного участника; настройки хоста не изменяются.
+  ex="$(dc catalog ps -q executor-probe)"
+  if as_root nsenter -t "$(docker inspect -f '{{.State.Pid}}' "${ex}")" -n \
+      sh -c 'echo 1 > /proc/sys/net/ipv6/conf/eth0/addr_gen_mode && echo 0 > /proc/sys/net/ipv6/conf/eth0/disable_ipv6'; then
+    sleep 1
+    if docker exec "${ex}" grep -q 'eth0' /proc/net/if_inet6; then
+      echo "FAIL: у eth0 появился адрес IPv6 — случай «включён без адреса» не воспроизведён"; ST_FAILS=$((ST_FAILS + 1))
+    else
+      echo "OK:   IPv6 на eth0 включён, адресов IPv6 нет (disable_ipv6=0, addr_gen_mode=1)"
+    fi
+    expect 1 "IPv6 включён без адреса на интерфейсе участника (verify)" cmd_verify catalog
+  else
+    echo "FAIL: изменить IPv6-состояние участника не удалось (нужны root или sudo -n)"; ST_FAILS=$((ST_FAILS + 1))
+  fi
+  recreate executor-probe
+  expect 0 "новая проверка" cmd_check catalog
   ex="$(dc catalog ps -q executor-probe)"
   if as_root nsenter -t "$(docker inspect -f '{{.State.Pid}}' "${ex}")" -n \
       sh -c 'echo 0 > /proc/sys/net/ipv6/conf/eth0/disable_ipv6'; then

@@ -75,11 +75,19 @@ def under(path: str, base: str) -> bool:
 
 
 def canonical_base(root: str, rel: str) -> tuple[str, str | None]:
-    """Канонический КОРЕНЬ/rel и ошибка, если сам каталог — символическая ссылка."""
-    literal = os.path.join(root, rel)
+    """Канонический КОРЕНЬ/rel и ошибка, если каталог — ссылка или выходит за канонический корень.
+
+    Ссылки в родительских компонентах пути (например, КОРЕНЬ/lab → каталог вне worktree) разрешаются
+    realpath; результат обязан лежать внутри канонического корня (ревью T-024 #2 L1a).
+    """
+    real_root = os.path.realpath(root)
+    literal = os.path.join(real_root, rel)
     if os.path.islink(literal):
         return literal, f"каталог {rel} — символическая ссылка"
-    return os.path.realpath(literal), None
+    base = os.path.realpath(literal)
+    if not under(base, real_root):
+        return base, f"каталог {rel} вне корня разработки (символическая ссылка в пути)"
+    return base, None
 
 
 def problems(config: dict[str, Any], root: str | None = None) -> list[str]:

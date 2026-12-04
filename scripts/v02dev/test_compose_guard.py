@@ -11,7 +11,7 @@ import os
 import tempfile
 import unittest
 
-from compose_guard import arg_problems, path_problems, problems
+from compose_guard import arg_problems, canonical_base, path_problems, problems
 
 GOOD = {
     "name": "nulltrace-v02dev",
@@ -130,6 +130,39 @@ class CanonicalPathTest(unittest.TestCase):
         os.symlink(self.outside, web)
         cfg = self.cfg_secret(os.path.join(self.root, "lab/.secrets-v02dev/zap_api_key"))
         self.assertTrue(problems(cfg, self.root))
+
+    def test_secret_parent_component_symlink(self) -> None:
+        """L1a: КОРЕНЬ/web — ссылка наружу; сам КОРЕНЬ/web/.secrets-v02dev ссылкой не является."""
+        web = os.path.join(self.root, "web")
+        outside_web = os.path.join(self.outside, "web")
+        os.makedirs(os.path.join(outside_web, ".secrets-v02dev"))
+        with open(os.path.join(outside_web, ".secrets-v02dev", "zap_api_key"), "w") as fh:
+            fh.write("synthetic")
+        os.rmdir(os.path.join(web, ".secrets-v02dev"))
+        os.rmdir(web)
+        os.symlink(outside_web, web)
+        self.assertFalse(os.path.islink(os.path.join(web, ".secrets-v02dev")))
+        inside = self.cfg_secret(os.path.join(self.root, "lab/.secrets-v02dev/zap_api_key"))
+        via_parent = self.cfg_secret(os.path.join(web, ".secrets-v02dev/zap_api_key"))
+        self.assertTrue(problems(inside, self.root))  # каталог web/.secrets-v02dev вне корня
+        self.assertTrue(problems(via_parent, self.root))
+
+    def test_canonical_base_parent_symlink(self) -> None:
+        os.symlink(self.outside, os.path.join(self.root, "lab/escape"))
+        os.makedirs(os.path.join(self.outside, "deep"))
+        _, err = canonical_base(self.root, "lab/escape/deep")
+        self.assertIsNotNone(err)
+        _, ok = canonical_base(self.root, "lab/.secrets-v02dev")
+        self.assertIsNone(ok)
+        self.assertTrue(path_problems(self.root, "lab/escape/deep", "lab/escape/deep"))
+
+    def test_backup_base_parent_symlink(self) -> None:
+        """Корень worktree, заданный через ссылку, допустим: сравнение — с каноническим корнем."""
+        alias = os.path.join(os.path.dirname(self.root), "alias")
+        os.symlink(self.root, alias)
+        self.assertEqual(path_problems(alias, "backups-v02dev", "backups-v02dev"), [])
+        cfg = self.cfg_secret(os.path.join(alias, "lab/.secrets-v02dev/zap_api_key"))
+        self.assertEqual(problems(cfg, alias), [])
 
     def test_secret_traversal(self) -> None:
         path = os.path.join(self.root, "lab/.secrets-v02dev/../.secrets/zap_api_key")
