@@ -26,18 +26,22 @@
 - [x] Документация релиза: README, `CHANGELOG.md`, `RELEASE_NOTES_v0.1.0.md`, `OPERATIONS.md`,
       `KNOWN_LIMITATIONS.md`, D-024.
 - [x] Секреты: `git diff --cached` проверен перед коммитом; Gitleaks в CI; `lab/.secrets` вне Git.
-- [ ] CI 7/7 на HEAD PR (заполняется в описании PR после прогона).
+- [x] CI 7/7 на HEAD PR: `d348688`, run 47273771804.
 
 ## B. Порядок выпуска (§20, D-024 п. 2)
 
-- [ ] Ревью архитектора (ChatGPT), замечания закрыты.
-- [ ] Разрешение владельца на merge.
-- [ ] Squash merge с `--match-head-commit <проверенный HEAD>`.
-- [ ] Post-merge CI на коммите слияния — 7/7.
-- [ ] Git tree коммита слияния совпадает с tree проверенного HEAD (`git rev-parse <sha>^{tree}`).
-- [ ] С разрешения владельца: аннотированный тег `v0.1.0` на коммите слияния и GitHub Release с текстом
-      `docs/release/RELEASE_NOTES_v0.1.0.md`. Образы не публикуются.
-- [ ] После выпуска: `docs/TASKS.md` (T-020 → ACCEPTED/DONE по решению ревью), `docs/HANDOFF.md`.
+- [x] Ревью архитектора (ChatGPT), замечания закрыты: J1, J1a, J1b, J2, J3 CLOSED; T-020 и D-024 ACCEPTED (2026-12-04).
+- [x] Разрешение владельца на merge, тег и Release (2026-12-04).
+- [x] Squash merge с `--match-head-commit d348688b211eed82aac482387ec7c9dd49b0894a` → `9d12133367b0cb91e2501b36f167123c3bbe3155`.
+- [x] Post-merge CI на коммите слияния — run 47275530581, 7/7.
+- [x] Git tree коммита слияния совпадает с tree проверенного HEAD: `aa20a214f2500ff6e297740d313f2f0a7c9d26ce`.
+- [x] Предрелизная перепроверка CVE (свежая база Trivy 2026-12-04 01:13 UTC, образы из `9d12133`): новых HIGH/CRITICAL нет,
+      исправимых нет, те же 13 CVE Debian; nginx 1.30.8 — актуальная stable, новых advisories nginx.org нет.
+- [x] Аннотированный тег `v0.1.0` (`e188accc687e44661ee680decc53b3c2f9fbe748`) на коммите слияния `9d12133` и
+      GitHub Release https://github.com/shinx719/NULLTRACE/releases/tag/v0.1.0 (2026-12-04) с текстом
+      `docs/release/RELEASE_NOTES_v0.1.0.md`. Образы не публиковались.
+- [x] После выпуска: `docs/TASKS.md`, `docs/DECISIONS.md`, `docs/REQUIREMENTS.md`, `docs/HANDOFF.md`,
+      `KNOWN_LIMITATIONS.md` — отдельный документационный PR.
 
 ## C. Повторная проверка перед следующим выпуском
 
