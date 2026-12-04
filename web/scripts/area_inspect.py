@@ -10,16 +10,21 @@ T-024; архитектура v0.2.0 §6.2–6.3. Читает состояни�
   сети хоста.
 
 Отпечаток развёртывания (для area_attestation) — идентификатор, время создания и параметры сети;
-для каждого участника — роль, идентификатор контейнера, идентификатор образа и время старта; плюс
-digest манифеста стенда. Любой перезапуск или пересоздание участника, изменение сети, образа или
-манифеста меняют отпечаток.
+адреса моста на хосте; для каждого участника — роль, идентификатор контейнера, идентификатор образа,
+время старта, параметры каждого сетевого подключения (EndpointID, MAC, IP, псевдонимы и др.) и
+значимые для изоляции параметры HostConfig и монтирования; плюс digest манифеста стенда.
+
+verify — проверка ТЕКУЩЕГО состояния, а не доказательство непрерывной изоляции: совпадение
+отпечатка, отсутствие структурных нарушений, срок, целостность файла и отсутствие событий Docker
+участников и сети после начала проверки (журнал событий демона ограничен и теряется при его
+перезапуске). Живые проверки маршрута и IPv6 внутри участников выполняет area-check.sh verify.
 
     python3 area_inspect.py inspect PROJECT AREA MANIFEST_DIGEST
         JSON; код 0 — без нарушений, 1 — нарушения, 2 — область не найдена / Docker недоступен
-    python3 area_inspect.py attest PROJECT AREA MANIFEST_DIGEST ФАЙЛ СРОК_С СВОДКА ОТПЕЧАТОК
+    python3 area_inspect.py attest PROJECT AREA MANIFEST_DIGEST ФАЙЛ СРОК_С СВОДКА ОТПЕЧАТОК НАЧАЛО
         записать подтверждение (только если отпечаток не изменился с начала проверки)
     python3 area_inspect.py verify PROJECT AREA MANIFEST_DIGEST ФАЙЛ
-        VALID | INVALID (недействительное подтверждение удаляется)
+        VALID | INVALID (недействительное подтверждение удаляется); код 0 | 1
 """
 
 from __future__ import annotations
@@ -73,6 +78,61 @@ def bridge_addresses(bridge: str) -> list[str] | None:
     except (OSError, subprocess.SubprocessError):
         return None
     return [line.split()[3] for line in out.splitlines() if len(line.split()) > 3]
+
+
+ENDPOINT_KEYS = (
+    "NetworkID",
+    "EndpointID",
+    "MacAddress",
+    "IPAddress",
+    "IPPrefixLen",
+    "Gateway",
+    "GlobalIPv6Address",
+    "GlobalIPv6PrefixLen",
+    "IPv6Gateway",
+    "Aliases",
+    "DNSNames",
+    "Links",
+    "DriverOpts",
+)
+HOST_CONFIG_KEYS = (
+    "NetworkMode",
+    "Privileged",
+    "ReadonlyRootfs",
+    "CapAdd",
+    "CapDrop",
+    "SecurityOpt",
+    "PortBindings",
+    "PublishAllPorts",
+    "Sysctls",
+    "Dns",
+    "ExtraHosts",
+    "PidMode",
+    "IpcMode",
+    "Devices",
+)
+
+
+def endpoints_of(ns: dict[str, Any]) -> dict[str, Any]:
+    """Сетевые подключения участника: каждое отключение/подключение меняет EndpointID."""
+    out: dict[str, Any] = {}
+    for name, ep in sorted((ns.get("Networks") or {}).items()):
+        ep = ep or {}
+        item = {k: ep.get(k) for k in ENDPOINT_KEYS}
+        for k in ("Aliases", "DNSNames", "Links"):
+            item[k] = sorted(item[k] or [])
+        out[name] = item
+    return out
+
+
+def host_config_of(c: dict[str, Any]) -> dict[str, Any]:
+    hc = c.get("HostConfig") or {}
+    item = {k: hc.get(k) for k in HOST_CONFIG_KEYS}
+    item["Mounts"] = sorted(
+        (m.get("Type"), m.get("Source"), m.get("Destination"), bool(m.get("RW")))
+        for m in c.get("Mounts") or []
+    )
+    return item
 
 
 def inspect(project: str, area: str, manifest_digest: str) -> dict[str, Any]:
@@ -166,6 +226,8 @@ def inspect(project: str, area: str, manifest_digest: str) -> dict[str, Any]:
                     "container_id": c["Id"],
                     "image_id": c["Image"],
                     "started_at": c["State"].get("StartedAt"),
+                    "endpoints": endpoints_of(ns),
+                    "host_config": host_config_of(c),
                 }
             )
 
@@ -182,8 +244,19 @@ def inspect(project: str, area: str, manifest_digest: str) -> dict[str, Any]:
             "enable_ipv6": net.get("EnableIPv6"),
             "options": dict(sorted(opts.items())),
         },
+        "bridge": {"name": bridge, "addresses": sorted(addrs or [])},
         "participants": [
-            {k: p[k] for k in ("role", "container_id", "image_id", "started_at")}
+            {
+                k: p[k]
+                for k in (
+                    "role",
+                    "container_id",
+                    "image_id",
+                    "started_at",
+                    "endpoints",
+                    "host_config",
+                )
+            }
             for p in participants
         ],
     }
@@ -206,6 +279,7 @@ def attest(
     max_age_s: int,
     summary: str,
     expected: str,
+    events_since: str,
 ) -> int:
     """Записать area_attestation.
 
@@ -227,7 +301,9 @@ def attest(
         "network_checks": summary,
         "fingerprint": result["fingerprint"],
         "fingerprint_digest": result["fingerprint_digest"],
+        "events_since": float(events_since),
     }
+    doc["attestation_digest"] = self_digest(doc)
     tmp = f"{out}.tmp"
     with open(tmp, "w", encoding="utf-8") as fh:
         json.dump(doc, fh, ensure_ascii=False, indent=2, sort_keys=True)
@@ -235,6 +311,66 @@ def attest(
     os.replace(tmp, out)
     print(result["fingerprint_digest"])
     return 0
+
+
+def self_digest(doc: dict[str, Any]) -> str:
+    """Контроль целостности файла: обнаруживает повреждение и правку, но не подделку (см. T-024)."""
+    body = {k: v for k, v in doc.items() if k != "attestation_digest"}
+    canon = json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
+    return "sha256:" + hashlib.sha256(canon).hexdigest()
+
+
+# События Docker, не меняющие состояние участника: собственные проверки (exec), healthcheck, чтение.
+IGNORED_ACTIONS = ("exec_create", "exec_start", "exec_die", "health_status", "top", "archive-path")
+
+
+def events_after(since: float, net_id: str, ids: set[str]) -> list[str]:
+    """События участников и сети области после начала проверки (в т. ч. ослабление с возвратом).
+
+    Журнал событий Docker хранится в памяти демона ограниченно и теряется при его перезапуске:
+    отсутствие событий — не доказательство непрерывной изоляции.
+    """
+    try:
+        out = subprocess.run(
+            [
+                "docker",
+                "events",
+                "--format",
+                "{{json .}}",
+                "--since",
+                f"{since:.6f}",
+                "--until",
+                f"{datetime.datetime.now(datetime.UTC).timestamp():.6f}",
+                "--filter",
+                "type=container",
+                "--filter",
+                "type=network",
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        ).stdout
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise UnavailableError("docker events") from exc
+    found: list[str] = []
+    for line in out.splitlines():
+        try:
+            ev = json.loads(line)
+        except ValueError as exc:
+            raise UnavailableError("docker events: формат") from exc
+        actor = ev.get("Actor") or {}
+        action = str(ev.get("Action") or ev.get("status") or "")
+        if action.startswith(IGNORED_ACTIONS):
+            continue
+        attrs = actor.get("Attributes") or {}
+        if ev.get("Type") == "container" and actor.get("ID") in ids:
+            found.append(f"container {action.split(':')[0]}")
+        elif ev.get("Type") == "network" and (
+            actor.get("ID") == net_id or attrs.get("container") in ids
+        ):
+            found.append(f"network {action}")
+    return found
 
 
 def verify(project: str, area: str, manifest_digest: str, path: str) -> int:
@@ -255,12 +391,14 @@ def verify(project: str, area: str, manifest_digest: str, path: str) -> int:
     except FileNotFoundError:
         print("INVALID: подтверждения нет")
         return 1
-    except ValueError:
+    except (ValueError, UnicodeDecodeError):
         return invalid("файл подтверждения повреждён")
+    if not isinstance(doc, dict) or doc.get("attestation_digest") != self_digest(doc):
+        return invalid("файл подтверждения повреждён или изменён")
     try:
         result = inspect(project, area, manifest_digest)
     except UnavailableError:
-        return invalid("область недоступна")
+        return invalid("состояние Docker получить невозможно")
     if result["problems"]:
         return invalid("структурные нарушения области")
     if doc.get("manifest_digest") != manifest_digest:
@@ -273,6 +411,18 @@ def verify(project: str, area: str, manifest_digest: str, path: str) -> int:
         return invalid("срок действия не определён")
     if datetime.datetime.now(datetime.UTC) >= expires:
         return invalid("срок действия истёк")
+    fp = result["fingerprint"]
+    ids = {p["container_id"] for p in fp["participants"]}
+    try:
+        events = events_after(float(doc["events_since"]), fp["network"]["id"], ids)
+    except (KeyError, TypeError, ValueError):
+        return invalid("время начала проверки не определено")
+    except UnavailableError:
+        return invalid("журнал событий Docker недоступен")
+    if events:
+        return invalid(
+            f"после проверки были изменения участников или сети ({', '.join(events[:3])})"
+        )
     print(f"VALID: {result['fingerprint_digest']}")
     return 0
 
@@ -283,8 +433,10 @@ def main(argv: list[str]) -> int:
             result = inspect(*argv[1:])
             print(json.dumps(result, ensure_ascii=False))
             return 1 if result["problems"] else 0
-        if len(argv) == 8 and argv[0] == "attest":
-            return attest(argv[1], argv[2], argv[3], argv[4], int(argv[5]), argv[6], argv[7])
+        if len(argv) == 9 and argv[0] == "attest":
+            return attest(
+                argv[1], argv[2], argv[3], argv[4], int(argv[5]), argv[6], argv[7], argv[8]
+            )
         if len(argv) == 5 and argv[0] == "verify":
             return verify(*argv[1:])
     except UnavailableError as exc:

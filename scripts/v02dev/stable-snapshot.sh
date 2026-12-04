@@ -38,7 +38,7 @@ docker network ls --no-trunc --filter "label=com.docker.compose.project=${PROJEC
 echo "## containers"
 docker ps -a --no-trunc --filter "label=com.docker.compose.project=${PROJECT}" \
   --format '{{.Names}} {{.ID}} {{.Image}}' | sort | while read -r name id image; do
-  echo "${name} ${id} ${image} image_id=$(docker inspect -f '{{.Image}}' "${id}")"
+  echo "${name} ${id} ${image} $(docker inspect -f 'image_id={{.Image}} started_at={{.State.StartedAt}} status={{.State.Status}} restarts={{.RestartCount}}' "${id}")"
 done
 
 echo "## secrets"

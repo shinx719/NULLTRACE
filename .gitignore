@@ -56,6 +56,8 @@ lab/.secrets-v02dev/
 web/.secrets-v02dev/
 web/.attest-v02dev/
 backups-v02dev/
+# Проверенная итоговая конфигурация Compose обёрток v02dev (временный файл, 0600).
+.compose-v02dev-checked.*
 
 # Playwright (T-018): результаты прогонов не коммитятся
 frontend/test-results/

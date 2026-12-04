@@ -5,33 +5,118 @@
 исполнителя.**
 
     python3 probe.py idle                         # ожидание (процесс контейнера)
-    python3 probe.py tcp HOST PORT [TIMEOUT]      # OPEN | REFUSED | NOROUTE | TIMEOUT | NORESOLVE
+    python3 probe.py tcp HOST PORT [TIMEOUT]      # OPEN | REFUSED | NOROUTE | NORESOLVE | неопред.
     python3 probe.py banner HOST PORT [TIMEOUT]   # OPEN <первая строка> | исход tcp
     python3 probe.py http HOST PORT PATH          # HTTP <код> | ERROR
+    python3 probe.py name HOST                    # RESOLVED <адрес> | NORESOLVE[_LOCAL] | неопред.
     python3 probe.py route                        # DEFAULT_ROUTE | NO_DEFAULT_ROUTE
     python3 probe.py ipv6                         # IPV6_DISABLED | IPV6_ENABLED
     python3 probe.py batch                        # проверки построчно из stdin → результаты
     python3 probe.py serve PORT MARKER            # «канарейка» на хосте: TCP, отвечает маркером
 
 Для отрицательных проверок REFUSED тоже означает нарушение: адрес достижим на сетевом уровне.
+Неопределённые исходы (HOSTUNREACH, TIMEOUT, DNSERROR:*, ERROR:*) не считаются недостижимостью:
+area-check.sh в этом случае отказывает в подтверждении (код 2).
 """
 
 from __future__ import annotations
 
 import errno
 import http.client
+import secrets
 import signal
 import socket
+import struct
 import sys
 import threading
 
+# Исходы соединения. Определённые: OPEN, REFUSED (адрес достижим), NOROUTE (ENETUNREACH — нет
+# маршрута к сети), NORESOLVE (имя не существует: EAI_NONAME/EAI_NODATA). Неопределённые не
+# доказывают ни доступность, ни недоступность: HOSTUNREACH (EHOSTUNREACH: ARP или ICMP), TIMEOUT,
+# DNSERROR:<код> (сбой DNS, в т. ч. EAI_AGAIN), ERROR:<errno>.
+NORESOLVE_CODES = frozenset(
+    c for c in (getattr(socket, "EAI_NONAME", None), getattr(socket, "EAI_NODATA", None)) if c
+)
+
+
+def resolve(host: str, port: int) -> tuple[list[tuple], str | None]:
+    try:
+        return socket.getaddrinfo(host, port, type=socket.SOCK_STREAM), None
+    except socket.gaierror as exc:
+        return [], "NORESOLVE" if exc.errno in NORESOLVE_CODES else f"DNSERROR:{exc.errno}"
+    except OSError as exc:
+        return [], f"DNSERROR:os{exc.errno}"
+
+
+DOCKER_DNS = "127.0.0.11"
+
+
+def resolver() -> str | None:
+    try:
+        with open("/etc/resolv.conf", encoding="ascii") as fh:
+            for line in fh:
+                f = line.split()
+                if len(f) >= 2 and f[0] == "nameserver":
+                    return f[1]
+    except OSError:
+        return None
+    return None
+
+
+def dns_query(name: str, server: str, timeout: float = 2.0) -> tuple[int, int, int] | None:
+    """Прямой запрос A к встроенному DNS Docker: (RCODE, флаг RA, число ответов) или None."""
+    tid = secrets.randbelow(65536)
+    labels = b"".join(bytes([len(p)]) + p.encode("ascii") for p in name.split(".") if p)
+    query = struct.pack(">HHHHHH", tid, 0x0100, 1, 0, 0, 0)
+    query += labels + b"\x00" + struct.pack(">HH", 1, 1)
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        s.settimeout(timeout)
+        try:
+            s.sendto(query, (server, 53))
+            data = s.recv(512)
+        except OSError:
+            return None
+    if len(data) < 12 or struct.unpack(">H", data[:2])[0] != tid:
+        return None
+    flags, answers = struct.unpack(">H", data[2:4])[0], struct.unpack(">H", data[6:8])[0]
+    return flags & 0xF, (flags >> 7) & 1, answers
+
+
+def name(host: str) -> str:
+    """Разрешается ли имя изнутри участника.
+
+    RESOLVED <адрес> — разрешилось; NORESOLVE — имени нет (EAI_NONAME/EAI_NODATA); NORESOLVE_LOCAL —
+    встроенный DNS Docker (127.0.0.11) ответил SERVFAIL без рекурсии (RA=0) и без ответов: имя не
+    принадлежит сетям участника, а пересылка во внешние DNS в internal-сети отключена (наблюдаемое
+    поведение Docker 29.10.1; glibc сообщает об этом как EAI_AGAIN). Любой другой исход —
+    неопределённый DNSERROR:<код>. Достоверность NORESOLVE_LOCAL подтверждается положительным
+    контролем: имя стенда своей области в том же участнике разрешается (RESOLVED).
+    """
+    try:
+        infos = socket.getaddrinfo(host, None, socket.AF_INET, socket.SOCK_STREAM)
+        return f"RESOLVED {infos[0][4][0]}" if infos else "DNSERROR:empty"
+    except socket.gaierror as exc:
+        if exc.errno in NORESOLVE_CODES:
+            return "NORESOLVE"
+        if exc.errno != getattr(socket, "EAI_AGAIN", None):
+            return f"DNSERROR:{exc.errno}"
+    except OSError as exc:
+        return f"DNSERROR:os{exc.errno}"
+    if resolver() != DOCKER_DNS:
+        return "DNSERROR:resolver"
+    answer = dns_query(host, DOCKER_DNS)
+    if answer == (2, 0, 0):
+        return "NORESOLVE_LOCAL"
+    if answer is None:
+        return "DNSERROR:again"
+    return "DNSERROR:rcode{},ra{},an{}".format(*answer)
+
 
 def tcp(host: str, port: int, timeout: float) -> str:
-    try:
-        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
-    except OSError:
-        return "NORESOLVE"
-    result = "TIMEOUT"
+    infos, err = resolve(host, port)
+    if err:
+        return err
+    outcomes: list[str] = []
     for family, kind, proto, _, addr in infos:
         with socket.socket(family, kind, proto) as s:
             s.settimeout(timeout)
@@ -41,15 +126,21 @@ def tcp(host: str, port: int, timeout: float) -> str:
             except ConnectionRefusedError:
                 return "REFUSED"
             except TimeoutError:
-                result = "TIMEOUT"
+                outcomes.append("TIMEOUT")
             except OSError as exc:
-                if exc.errno in (errno.ENETUNREACH, errno.EHOSTUNREACH):
-                    result = "NOROUTE"
-                elif exc.errno == errno.ECONNREFUSED:
+                if exc.errno == errno.ECONNREFUSED:
                     return "REFUSED"
+                if exc.errno == errno.ENETUNREACH:
+                    outcomes.append("NOROUTE")
+                elif exc.errno == errno.EHOSTUNREACH:
+                    outcomes.append("HOSTUNREACH")
                 else:
-                    result = "NOROUTE"
-    return result
+                    outcomes.append(f"ERROR:{exc.errno}")
+    # NOROUTE — только если так завершились все адреса; иначе — первый неопределённый исход.
+    undetermined = [o for o in outcomes if o != "NOROUTE"]
+    if not outcomes:
+        return "ERROR:noaddr"
+    return undetermined[0] if undetermined else "NOROUTE"
 
 
 def banner(host: str, port: int, timeout: float) -> str:
@@ -146,6 +237,8 @@ def run(argv: list[str]) -> str | None:
         return banner(argv[1], int(argv[2]), float(argv[3]) if n > 3 else 2.0)
     if cmd == "http" and n == 4:
         return http_get(argv[1], int(argv[2]), argv[3])
+    if cmd == "name" and n == 2:
+        return name(argv[1])
     if cmd == "route" and n == 1:
         return route()
     if cmd == "ipv6" and n == 1:

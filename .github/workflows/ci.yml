@@ -231,7 +231,7 @@ jobs:
   assessment-areas:
     name: assessment-areas (v02dev isolation, web-stand/1, area-check — T-024)
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -254,18 +254,19 @@ jobs:
           python3 web/tools/test_stand_manifest.py
           python3 scripts/v02dev/test_compose_guard.py
           for m in web/stands/*/manifest.json; do python3 -I web/tools/stand_manifest.py check "$m"; done
-      - name: v02dev guard refuses stable configuration
-        run: |
-          set -euo pipefail
-          if docker compose -f compose.yaml config --format json | python3 -I scripts/v02dev/compose_guard.py; then
-            echo "FAIL: guard accepted compose.yaml without v02dev overrides"; exit 1; fi
-          bash scripts/v02dev/dc.sh config --images
+      # Отрицательные интеграционные тесты обёрток (временные синтетические ресурсы) и сквозной положительный
+      # сценарий проекта nulltrace-v02dev: сборка, запуск на 127.0.0.1:28000/28080, резервная копия и откат.
+      - name: v02dev wrappers — negative integration tests + e2e (dc.sh, db-backup/restore)
+        run: bash scripts/v02dev/wrappers-selftest.sh --e2e
       - run: bash web/scripts/area-check.sh build
-      - name: Assessment areas — boundaries, weakenings, attestation lifecycle (selftest)
+      - name: Assessment areas — boundaries, weakenings, attestation lifecycle, refusals (selftest)
         run: bash web/scripts/area-check.sh selftest
-      - name: v0.1.0 finding — host reachability from internal vs isolated (synthetic canary)
-        run: bash web/scripts/finding-host-access.sh
+      - name: Assessment areas — selftest interrupted by INT/TERM leaves no resources
+        run: bash web/scripts/area-check.sh selftest-interrupt
+      - name: v0.1.0 finding — expected observations asserted (synthetic canary)
+        run: bash web/scripts/finding-host-access.sh --assert
       - if: always()
         run: |
-          for a in catalog helpdesk; do bash web/scripts/area-check.sh down "$a"; done
+          bash web/scripts/area-check.sh cleanup || true
+          bash scripts/v02dev/dc.sh down --volumes --remove-orphans || true
           bash web/scripts/generate-stand-secrets.sh --remove
