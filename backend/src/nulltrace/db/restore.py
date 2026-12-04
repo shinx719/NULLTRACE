@@ -17,12 +17,20 @@
 3. Копия переносится SQLite Online Backup API во **временную** БД в том же каталоге; к временной
    БД применяются недостающие миграции Alembic (рабочая БД не мигрируется).
 4. Временная БД проверяется повторно: целостность, внешние ключи, ревизия = head, схема
-   совпадает с моделями (`compare_metadata`).
+   совпадает с моделями (`compare_metadata`: таблицы, колонки, типы, NOT NULL, индексы,
+   UNIQUE, внешние ключи) и CHECK-ограничения совпадают с эталонной пустой БД, созданной
+   миграциями до head (`compare_metadata` CHECK-ограничения не сравнивает).
 5. Текущая рабочая БД копируется (Online Backup API — с учётом журнала) в
    `nulltrace-rollback-<время>.db`; копия для отката проверяется (`integrity_check`, ревизия).
 6. Содержимое временной БД переносится в рабочую одним шагом Online Backup API — одна
    транзакция SQLite (файлы -journal/-wal/-shm вручную не удаляются, их обрабатывает SQLite).
-7. Рабочая БД проверяется как в п. 4. При отказе — содержимое возвращается из копии для отката.
+7. Рабочая БД проверяется как в п. 4. При любом отказе после начала шага 6 (в том числе при
+   неожиданных исключениях SQLite, SQLAlchemy, Alembic и прерывании процесса через
+   `KeyboardInterrupt`/`SystemExit`) содержимое возвращается из копии для отката.
+
+Временные БД: `restore` — `.restore-stage-*` (под блокировкой; оставшиеся после аварии удаляет
+следующее восстановление), `check` — `.restore-check-*` (без блокировки, удаляются самой
+проверкой; `restore` их не трогает, поэтому параллельная проверка не теряет свой файл).
 
 При ошибке до шага 6 рабочая БД не изменяется, после шага 6 — возвращается к прежнему
 состоянию; сообщение об успехе не выводится, код выхода не 0. Временные файлы удаляются,
@@ -31,7 +39,8 @@
 
 `NULLTRACE_RESTORE_FAULT` — внедрение отказов **только для изолированных тестов**:
 `before-commit` (аварийное завершение процесса перед шагом 6, без обработчиков),
-`post-commit-verify` (отказ проверки после шага 6 — проверка отката).
+`post-commit-verify` (отказ проверки после шага 6 — проверка отката),
+`post-commit-error` (неожиданное исключение `sqlite3.OperationalError` после шага 6).
 """
 
 from __future__ import annotations
@@ -43,15 +52,18 @@ import os
 import re
 import sqlite3
 import sys
+import tempfile
 import uuid
 from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from functools import cache
 from pathlib import Path
 
 from alembic.autogenerate import compare_metadata
 from alembic.runtime.migration import MigrationContext
 from alembic.script import ScriptDirectory
+from sqlalchemy import inspect
 
 from nulltrace.config import load_settings, sqlite_url_for
 from nulltrace.core.process_lock import ControllerLock, ControllerLockError, lock_path_for_database
@@ -61,6 +73,7 @@ from nulltrace.db.migrate import alembic_config, upgrade
 from nulltrace.db.models import Base
 
 STAGE_PREFIX = ".restore-stage-"
+CHECK_PREFIX = ".restore-check-"
 ROLLBACK_PREFIX = "nulltrace-rollback-"
 FAULT_ENV = "NULLTRACE_RESTORE_FAULT"
 _SAFE_REVISION = re.compile(r"^[0-9A-Za-z_]{1,32}$")
@@ -186,6 +199,34 @@ def check_source(source: Path) -> CheckResult:
     return CheckResult(source_revision=revision, head_revision=head)
 
 
+_Checks = dict[str, list[tuple[str, str]]]
+
+
+def _check_constraints(path: Path) -> _Checks:
+    """CHECK-ограничения по таблицам (имя, текст без различий в пробелах)."""
+    engine = make_engine(sqlite_url_for(path))
+    try:
+        insp = inspect(engine)
+        return {
+            table: sorted(
+                (str(c.get("name")), " ".join(str(c["sqltext"]).split()))
+                for c in insp.get_check_constraints(table)
+            )
+            for table in insp.get_table_names()
+        }
+    finally:
+        engine.dispose()
+
+
+@cache
+def _reference_checks() -> _Checks:
+    """Эталон: пустая БД, созданная миграциями этой версии до head (во временном каталоге)."""
+    with tempfile.TemporaryDirectory(prefix="nulltrace-restore-ref-") as tmp:
+        reference = Path(tmp) / "reference.db"
+        upgrade(sqlite_url_for(reference))
+        return _check_constraints(reference)
+
+
 def _verify_migrated(path: Path, head: str, what: str) -> None:
     with _closing(_connect_ro(path)) as conn:
         _check_schema_objects(conn, what)
@@ -203,6 +244,15 @@ def _verify_migrated(path: Path, head: str, what: str) -> None:
     if diff:
         raise RestoreError(
             f"{what}: схема не совпадает с моделями NULLTRACE (различий: {len(diff)})"
+        )
+    checks, reference = _check_constraints(path), _reference_checks()
+    if checks != reference:
+        differ = sorted(
+            t for t in checks.keys() | reference.keys() if checks.get(t) != reference.get(t)
+        )
+        raise RestoreError(
+            f"{what}: CHECK-ограничения не совпадают с эталоном схемы head "
+            f"(таблиц с различиями: {len(differ)})"
         )
 
 
@@ -272,9 +322,31 @@ def _remove_db_files(path: Path) -> None:
 
 
 def _remove_stale_stages(directory: Path) -> None:
-    # Вызывается только под блокировкой контроллера: чужих активных временных БД быть не может.
+    # Только временные БД восстановления и только под блокировкой контроллера: активной чужой
+    # `.restore-stage-*` быть не может. Файлы проверки (`.restore-check-*`) создаются без
+    # блокировки и могут принадлежать идущей проверке — их не трогаем (ревью PR #13 J1a).
     for stale in directory.glob(f"{STAGE_PREFIX}*"):
         stale.unlink(missing_ok=True)
+
+
+def _roll_back(working: Path, rollback: Path | None, reason: str) -> RestoreError:
+    """Вернуть рабочую БД к состоянию до шага 6; результат — ошибка для вызывающего."""
+    if rollback is None:
+        _remove_db_files(working)
+        return RestoreError(f"{reason}; рабочая БД удалена (до восстановления её не было)")
+    try:
+        _copy_into(rollback, working)
+        with _closing(_connect_ro(working)) as conn:
+            ok = conn.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
+            _revision_of(conn, "рабочая БД после отката")
+    except Exception as exc:  # любой сбой отката — сообщить, копию для отката не удалять
+        return RestoreError(
+            f"{reason}; ОТКАТ НЕ ВЫПОЛНЕН ({type(exc).__name__}) — "
+            f"используйте копию {rollback.name}"
+        )
+    if not ok:
+        return RestoreError(f"{reason}; ОТКАТ НЕ ПОДТВЕРЖДЁН — используйте копию {rollback.name}")
+    return RestoreError(f"{reason}; рабочая БД возвращена к прежнему состоянию")
 
 
 def _ensure_distinct(source: Path, working: Path) -> None:
@@ -300,24 +372,23 @@ def restore(source: Path, working: Path) -> RestoreResult:
         rollback = _make_rollback(working) if working.exists() else None
         if _fault("before-commit"):
             os._exit(137)  # имитация аварийного завершения (SIGKILL): без finally и очистки
-        _copy_into(stage, working)
+        # Шаги 6–7: с начала замены любой отказ (не только RestoreError: sqlite3, SQLAlchemy,
+        # Alembic, KeyboardInterrupt/SystemExit) приводит к откату (ревью PR #13 J1b).
         try:
+            _copy_into(stage, working)
             if _fault("post-commit-verify"):
                 raise RestoreError("внедрённый отказ проверки после замены (тест)")
+            if _fault("post-commit-error"):
+                raise sqlite3.OperationalError("внедрённое исключение после замены (тест)")
             _verify_migrated(working, result.head_revision, "рабочая БД после замены")
         except RestoreError as exc:
-            if rollback is None:
-                _remove_db_files(working)
-                raise RestoreError(
-                    f"{exc}; рабочая БД удалена (до восстановления её не было)"
-                ) from None
-            _copy_into(rollback, working)
-            with _closing(_connect_ro(working)) as conn:
-                if conn.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
-                    raise RestoreError(
-                        f"{exc}; ОТКАТ НЕ ПОДТВЕРЖДЁН — используйте копию {rollback.name}"
-                    ) from None
-            raise RestoreError(f"{exc}; рабочая БД возвращена к прежнему состоянию") from None
+            raise _roll_back(working, rollback, str(exc)) from None
+        except Exception as exc:
+            reason = f"рабочая БД после замены: непредвиденная ошибка ({type(exc).__name__})"
+            raise _roll_back(working, rollback, reason) from None
+        except BaseException:
+            _roll_back(working, rollback, "прерывание после замены")
+            raise
         return RestoreResult(
             check=result,
             rollback=rollback,
@@ -331,7 +402,7 @@ def restore(source: Path, working: Path) -> RestoreResult:
 def check_only(source: Path, working: Path) -> CheckResult:
     """Шаги 2–4 без блокировки и без изменения рабочей БД."""
     _ensure_distinct(source, working)
-    stage = working.with_name(f"{STAGE_PREFIX}check-{uuid.uuid4().hex}.db")
+    stage = working.with_name(f"{CHECK_PREFIX}{uuid.uuid4().hex}.db")
     try:
         return prepare_stage(source, stage)
     finally:

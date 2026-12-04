@@ -16,11 +16,15 @@ from pathlib import Path
 from types import ModuleType
 
 import pytest
+from alembic.util.exc import CommandError
+from sqlalchemy.exc import OperationalError as SAOperationalError
 
+import nulltrace.db.restore as restore_module
 from nulltrace.config import sqlite_url_for
 from nulltrace.core.process_lock import ControllerLock, lock_path_for_database
 from nulltrace.db.migrate import head_revision, upgrade
 from nulltrace.db.restore import (
+    CHECK_PREFIX,
     FAULT_ENV,
     ROLLBACK_PREFIX,
     STAGE_PREFIX,
@@ -94,7 +98,9 @@ def _copy(tmp_path: Path, kind: str) -> Path:
 
 
 def _leftovers(data_dir: Path) -> list[str]:
-    return sorted(p.name for p in data_dir.iterdir() if p.name.startswith(STAGE_PREFIX))
+    return sorted(
+        p.name for p in data_dir.iterdir() if p.name.startswith((STAGE_PREFIX, CHECK_PREFIX))
+    )
 
 
 def test_restore_current_schema(tmp_path: Path, working: Path, data_dir: Path) -> None:
@@ -136,6 +142,7 @@ def test_restore_older_supported_schema_is_migrated(tmp_path: Path, working: Pat
         ("migfail", "миграция копии 0002"),
         ("vtab", "виртуальная таблица в схеме"),
         ("trigger", "недопустимый объект схемы"),
+        ("check", "CHECK-ограничения не совпадают с эталоном"),
     ],
 )
 def test_rejected_backup_leaves_working_db_intact(
@@ -271,3 +278,150 @@ def test_fixture_kinds_are_what_they_claim(tmp_path: Path) -> None:
     upgrade(url)
     with pytest.raises(Exception):  # noqa: B017 - любая ошибка миграции
         upgrade(sqlite_url_for(_copy(tmp_path, "migfail")))
+
+
+def test_restore_keeps_active_check_stage(tmp_path: Path, working: Path, data_dir: Path) -> None:
+    """J1a: временная БД идущей проверки (без блокировки) не удаляется восстановлением."""
+    active_check = data_dir / f"{CHECK_PREFIX}{'0' * 32}.db"
+    fixtures.build("current", active_check, "CHECK-IN-PROGRESS")
+    stale_stage = data_dir / f"{STAGE_PREFIX}{'1' * 32}.db"
+    stale_stage.write_bytes(b"stale")
+    restore(_copy(tmp_path, "current"), working)
+    assert active_check.exists()
+    assert _target_names(active_check) == ["Цель восстановления CHECK-IN-PROGRESS"]
+    assert not stale_stage.exists()
+
+
+def test_check_only_uses_own_namespace(
+    tmp_path: Path, working: Path, data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: list[str] = []
+    real = restore_module.prepare_stage
+
+    def spy(source: Path, stage: Path) -> object:
+        seen.append(stage.name)
+        return real(source, stage)
+
+    monkeypatch.setattr(restore_module, "prepare_stage", spy)
+    check_only(_copy(tmp_path, "current"), working)
+    assert len(seen) == 1 and seen[0].startswith(CHECK_PREFIX)
+    assert not seen[0].startswith(STAGE_PREFIX)
+    assert _leftovers(data_dir) == []
+
+
+def _raise_after_commit(monkeypatch: pytest.MonkeyPatch, exc: BaseException) -> None:
+    real = restore_module._verify_migrated
+
+    def verify(path: Path, head: str, what: str) -> None:
+        if what.startswith("рабочая БД после замены"):
+            # Замена уже выполнена — убеждаемся, что рабочая БД действительно изменилась.
+            assert _target_names(path) == ["Цель восстановления BACKUP-current"]
+            raise exc
+        real(path, head, what)
+
+    monkeypatch.setattr(restore_module, "_verify_migrated", verify)
+
+
+@pytest.mark.parametrize(
+    "exc",
+    [
+        sqlite3.OperationalError("disk I/O error"),
+        sqlite3.DatabaseError("database disk image is malformed"),
+        SAOperationalError("SELECT 1", {}, Exception("locked")),
+        CommandError("Can't locate revision"),
+        ValueError("неожиданное"),
+    ],
+    ids=["sqlite-operational", "sqlite-database", "sqlalchemy", "alembic", "other"],
+)
+def test_unexpected_post_commit_error_rolls_back(
+    tmp_path: Path,
+    working: Path,
+    data_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    exc: Exception,
+) -> None:
+    """J1b: непредвиденное исключение после замены — откат, прежние данные целы."""
+    before = _snapshot(working)
+    _raise_after_commit(monkeypatch, exc)
+    with pytest.raises(RestoreError) as info:
+        restore(_copy(tmp_path, "current"), working)
+    assert "непредвиденная ошибка" in str(info.value)
+    assert "возвращена к прежнему состоянию" in str(info.value)
+    assert _snapshot(working) == before
+    assert _leftovers(data_dir) == []
+    # Копия для отката сохраняется для оператора.
+    assert len(list(data_dir.glob(f"{ROLLBACK_PREFIX}*"))) == 1
+
+
+def test_interrupt_after_commit_rolls_back_and_propagates(
+    tmp_path: Path, working: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    before = _snapshot(working)
+    _raise_after_commit(monkeypatch, KeyboardInterrupt())
+    with pytest.raises(KeyboardInterrupt):
+        restore(_copy(tmp_path, "current"), working)
+    assert _snapshot(working) == before
+
+
+def test_error_during_commit_rolls_back(
+    tmp_path: Path, working: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Сбой на шаге замены после записи (например, ошибка ввода-вывода) — откат."""
+    before = _snapshot(working)
+    real = restore_module._copy_into
+    calls: list[str] = []
+
+    def copy_into(src_path: Path, dst: Path) -> None:
+        calls.append(src_path.name)
+        real(src_path, dst)
+        if len(calls) == 1:
+            raise sqlite3.OperationalError("disk I/O error")
+
+    monkeypatch.setattr(restore_module, "_copy_into", copy_into)
+    with pytest.raises(RestoreError, match="возвращена к прежнему состоянию"):
+        restore(_copy(tmp_path, "current"), working)
+    assert calls[1].startswith(ROLLBACK_PREFIX)
+    assert _snapshot(working) == before
+
+
+def test_post_commit_error_fault_via_cli(
+    tmp_path: Path,
+    working: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    before = _snapshot(working)
+    monkeypatch.setenv("NULLTRACE_DATABASE_URL", sqlite_url_for(working))
+    monkeypatch.setenv(FAULT_ENV, "post-commit-error")
+    assert main(["restore", str(_copy(tmp_path, "current"))]) == 1
+    out = capsys.readouterr()
+    assert "OK" not in out.out
+    assert "OperationalError" in out.err and "возвращена к прежнему состоянию" in out.err
+    assert _snapshot(working) == before
+
+
+def test_unexpected_error_into_empty_volume_leaves_no_db(
+    tmp_path: Path, data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    working = data_dir / "nulltrace.db"
+    _raise_after_commit(monkeypatch, sqlite3.OperationalError("disk I/O error"))
+    with pytest.raises(RestoreError, match="до восстановления её не было"):
+        restore(_copy(tmp_path, "current"), working)
+    assert not working.exists()
+
+
+def test_failed_rollback_is_reported_not_hidden(
+    tmp_path: Path, working: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Если и откат не удался — явное сообщение с именем копии для отката, без «OK»."""
+    _raise_after_commit(monkeypatch, sqlite3.OperationalError("disk I/O error"))
+    real = restore_module._copy_into
+
+    def copy_into(src_path: Path, dst: Path) -> None:
+        if src_path.name.startswith(ROLLBACK_PREFIX):
+            raise sqlite3.OperationalError("disk full")
+        real(src_path, dst)
+
+    monkeypatch.setattr(restore_module, "_copy_into", copy_into)
+    with pytest.raises(RestoreError, match=f"ОТКАТ НЕ ВЫПОЛНЕН .*{ROLLBACK_PREFIX}"):
+        restore(_copy(tmp_path, "current"), working)

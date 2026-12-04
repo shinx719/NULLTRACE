@@ -7,7 +7,8 @@
 
     python restore_fixtures.py <вид> <путь.db> [маркер]
 
-Виды: current, old, unknown, newer, corrupt, fk, migfail, vtab, trigger.
+Виды: current, old, unknown, newer, corrupt, fk, migfail, vtab, trigger,
+check (ослабленное CHECK-ограничение).
 """
 
 from __future__ import annotations
@@ -20,7 +21,18 @@ from pathlib import Path
 from nulltrace.config import sqlite_url_for
 from nulltrace.db.migrate import upgrade
 
-KINDS = ("current", "old", "unknown", "newer", "corrupt", "fk", "migfail", "vtab", "trigger")
+KINDS = (
+    "current",
+    "old",
+    "unknown",
+    "newer",
+    "corrupt",
+    "fk",
+    "migfail",
+    "vtab",
+    "trigger",
+    "check",
+)
 OLD_REVISION = "0002"
 TS = "2026-12-04 10:00:00.000000"
 TS_END = "2026-12-04 10:01:00.000000"
@@ -96,6 +108,17 @@ def build(kind: str, path: Path, marker: str = "RESTORE-FIXTURE") -> None:
             conn.execute("INSERT INTO note_search (body) VALUES ('вымышленный текст')")
         elif kind == "trigger":
             conn.execute("CREATE TRIGGER audit_touch AFTER UPDATE ON audit BEGIN SELECT 1; END")
+        elif kind == "check":
+            # Ослабленное CHECK-ограничение (длина имени цели до 100 000 вместо 200) при тех же
+            # таблицах, колонках, индексах и ключах: compare_metadata такую разницу не видит.
+            conn.execute("PRAGMA writable_schema = ON")
+            changed = conn.execute(
+                "UPDATE sqlite_master SET sql = replace(sql, 'BETWEEN 1 AND 200', "
+                "'BETWEEN 1 AND 100000') WHERE type = 'table' AND name = 'target'"
+            ).rowcount
+            conn.execute("PRAGMA writable_schema = OFF")
+            if changed != 1:
+                raise RuntimeError("CHECK-ограничение длины имени цели не найдено")
         elif kind == "fk":
             conn.execute("PRAGMA foreign_keys = OFF")
             _audit(conn, uuid.uuid4().hex, "BLACK_BOX")

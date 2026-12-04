@@ -282,7 +282,7 @@ curl -fsS "${API}/health" >/dev/null || fail "backend не отвечает по
 ok "6.1 копия текущей схемы восстановлена; более поздняя запись отсутствует; копия для отката выгружена (SHA-256) и содержит прежнее состояние"
 
 # 6.2 Отказы: рабочая БД не меняется (отпечаток), успеха нет, прежние аудиты открываются через API.
-for kind in unknown newer corrupt fk migfail vtab trigger; do
+for kind in unknown newer corrupt fk migfail vtab trigger check; do
   src="$(fixture "${kind}")"
   before="$(db_digest)"
   ids_before="$(audits_open)" || fail "${kind}: аудиты не открываются до проверки"
