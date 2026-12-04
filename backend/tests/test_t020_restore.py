@@ -529,3 +529,57 @@ def test_kill_after_commit_leaves_marker_and_rollback(
     assert marker is not None and marker.startswith(f"ROLLBACK={ROLLBACK_PREFIX}")
     rollback = data_dir / marker.split()[0].removeprefix("ROLLBACK=")
     assert _snapshot(rollback) == before
+
+
+def _leave_undetermined(tmp_path: Path, working: Path, monkeypatch: pytest.MonkeyPatch) -> str:
+    """Первая попытка со сбоем возврата: маркер указывает на исходную копию для отката."""
+    monkeypatch.setenv(FAULT_ENV, "rollback-fail")
+    with pytest.raises(RestoreUndeterminedError):
+        restore(_copy(tmp_path, "current"), working)
+    monkeypatch.delenv(FAULT_ENV)
+    marker = _marker(working.parent)
+    assert marker is not None
+    return marker
+
+
+def test_retry_with_safe_own_rollback_keeps_original_marker(
+    tmp_path: Path, working: Path, data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """J1b: повторная попытка с отказом постпроверки и успешным собственным возвратом —
+    неопределённое состояние не снимается, ссылка на исходную копию не теряется."""
+    before = _snapshot(working)
+    original = _leave_undetermined(tmp_path, working, monkeypatch)
+    monkeypatch.setenv(FAULT_ENV, "post-commit-verify")
+    with pytest.raises(RestoreUndeterminedError, match="возвращена к состоянию до этой попытки"):
+        restore(_copy(tmp_path, "old"), working)
+    monkeypatch.delenv(FAULT_ENV)
+    assert _marker(data_dir) == original
+    rollback = data_dir / original.split()[0].removeprefix("ROLLBACK=")
+    assert _snapshot(rollback) == before
+    # Полностью успешное восстановление из исходной копии снимает маркер.
+    restore(rollback, working)
+    assert _marker(data_dir) is None
+    assert _snapshot(working) == before
+
+
+def test_retry_refused_before_commit_stays_undetermined(
+    tmp_path: Path,
+    working: Path,
+    data_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    original = _leave_undetermined(tmp_path, working, monkeypatch)
+    monkeypatch.setenv("NULLTRACE_DATABASE_URL", sqlite_url_for(working))
+    assert main(["restore", str(_copy(tmp_path, "corrupt"))]) == EXIT_UNDETERMINED
+    assert "неопределённом состоянии предыдущего восстановления" in capsys.readouterr().err
+    assert _marker(data_dir) == original
+
+
+def test_retry_success_clears_marker(
+    tmp_path: Path, working: Path, data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _leave_undetermined(tmp_path, working, monkeypatch)
+    restore(_copy(tmp_path, "old"), working)
+    assert _marker(data_dir) is None
+    assert _target_names(working) == ["Цель восстановления BACKUP-old"]

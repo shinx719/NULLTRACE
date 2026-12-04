@@ -42,7 +42,18 @@
 рабочей БД не было). Удаляется только после успешной проверки шага 7 или подтверждённого
 возврата. Если процесс завершён аварийно (SIGKILL) после начала шага 6 или возврат не удался,
 маркер остаётся: по нему `scripts/db-restore.sh` распознаёт неопределённое состояние, не
-запускает backend и выгружает копию для отката. Следующее успешное восстановление удаляет маркер.
+запускает backend и выгружает копию для отката.
+
+Повторная попытка при существующем маркере: маркер не перезаписывается (ссылка на исходную
+проверенную копию сохраняется) и снимается только после полностью успешного восстановления
+(в том числе из исходной копии — возврат к подтверждённому состоянию). Неудачная повторная
+попытка — всегда код 3, даже если её собственный возврат успешен: он возвращает лишь прежнее
+неопределённое состояние.
+
+Гарантии при сбое: файл маркера и копия для отката синхронизируются (`fsync`) вместе с записью
+каталога (POSIX) до начала замены. При аварийном завершении процесса маркер и копия гарантированно
+на месте. При сбое питания или ВМ гарантия зависит от того, выполняет ли файловая система и
+виртуальный диск (Docker Desktop/WSL2) запросы `fsync`; это не проверялось.
 
 `NULLTRACE_RESTORE_FAULT` — внедрение отказов **только для изолированных тестов**:
 `before-commit` (аварийное завершение процесса перед шагом 6, без обработчиков),
@@ -348,6 +359,31 @@ def _pending_path(working: Path) -> Path:
     return working.with_name(PENDING_MARKER)
 
 
+def _fsync_file(path: Path, *, directory: bool = False) -> None:
+    # Каталог (POSIX) — только для чтения; файл — для записи (на Windows fsync требует запись).
+    fd = os.open(path, os.O_RDONLY if directory else os.O_RDWR)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _fsync_dir(directory: Path) -> None:
+    """Синхронизировать запись каталога (создание, rename, удаление) — только POSIX.
+
+    На Windows каталог открыть для fsync нельзя; NULLTRACE восстанавливается в контейнере Linux.
+    """
+    if os.name == "posix":
+        _fsync_file(directory, directory=True)
+
+
+def _read_pending(working: Path) -> str | None:
+    path = _pending_path(working)
+    if not path.exists():
+        return None
+    return path.read_text(encoding="ascii", errors="replace").strip() or "ROLLBACK=?"
+
+
 def _write_pending(working: Path, rollback: Path | None, rollback_sha: str | None) -> None:
     text = f"ROLLBACK={rollback.name} SHA256={rollback_sha}\n" if rollback else "ROLLBACK=-\n"
     tmp = working.with_name(f"{PENDING_MARKER}.tmp")
@@ -356,18 +392,39 @@ def _write_pending(working: Path, rollback: Path | None, rollback_sha: str | Non
         fh.flush()
         os.fsync(fh.fileno())
     tmp.replace(_pending_path(working))
+    # fsync файла не гарантирует сохранность записи каталога после rename — синхронизируем каталог.
+    _fsync_dir(working.parent)
 
 
 def _clear_pending(working: Path) -> None:
     _pending_path(working).unlink(missing_ok=True)
+    _fsync_dir(working.parent)
 
 
-def _roll_back(working: Path, rollback: Path | None, reason: str) -> RestoreError:
-    """Вернуть рабочую БД к состоянию до шага 6.
+def _roll_back(
+    working: Path,
+    rollback: Path | None,
+    reason: str,
+    prior: str | None = None,
+    *,
+    keep_marker: bool = False,
+) -> RestoreError:
+    """Вернуть рабочую БД к состоянию до шага 6 этой попытки.
 
     Результат — ошибка для вызывающего: `RestoreError`, если прежнее состояние восстановлено и
-    проверено (маркер снимается), иначе `RestoreUndeterminedError` (маркер остаётся).
+    проверено (маркер снимается), иначе `RestoreUndeterminedError` (маркер остаётся). Если до
+    попытки уже был маркер (`prior`: предыдущее восстановление оставило неопределённое
+    состояние), успешный возврат этой попытки возвращает именно неопределённое состояние —
+    маркер не снимается, результат — `RestoreUndeterminedError`.
     """
+    if prior is not None:
+        outcome = _roll_back(working, rollback, reason, keep_marker=True)
+        if isinstance(outcome, RestoreUndeterminedError):
+            return outcome
+        return RestoreUndeterminedError(
+            f"{reason}; рабочая БД возвращена к состоянию до этой попытки, но оно не подтверждено "
+            f"(маркер предыдущего восстановления сохранён: {_shown_marker(prior)})"
+        )
     if rollback is None:
         try:
             _remove_db_files(working)
@@ -376,7 +433,8 @@ def _roll_back(working: Path, rollback: Path | None, reason: str) -> RestoreErro
                 f"{reason}; ОТКАТ НЕ ВЫПОЛНЕН ({type(exc).__name__}): рабочую БД, которой до "
                 "восстановления не было, удалить не удалось"
             )
-        _clear_pending(working)
+        if not keep_marker:
+            _clear_pending(working)
         return RestoreError(f"{reason}; рабочая БД удалена (до восстановления её не было)")
     try:
         if _fault("rollback-fail"):
@@ -394,8 +452,17 @@ def _roll_back(working: Path, rollback: Path | None, reason: str) -> RestoreErro
         return RestoreUndeterminedError(
             f"{reason}; ОТКАТ НЕ ПОДТВЕРЖДЁН — используйте копию {rollback.name}"
         )
-    _clear_pending(working)
+    if not keep_marker:
+        _clear_pending(working)
     return RestoreError(f"{reason}; рабочая БД возвращена к прежнему состоянию")
+
+
+def _shown_marker(marker: str) -> str:
+    return (
+        marker
+        if re.fullmatch(r"ROLLBACK=[0-9A-Za-z._-]{1,80}( SHA256=[0-9a-f]{64})?", marker)
+        else "?"
+    )
 
 
 def _ensure_distinct(source: Path, working: Path) -> None:
@@ -415,42 +482,64 @@ def restore(source: Path, working: Path) -> RestoreResult:
             "остановите backend"
         ) from None
     stage = working.with_name(f"{STAGE_PREFIX}{uuid.uuid4().hex}.db")
+    # Маркер предыдущей попытки (ревью PR #13, J1b): рабочая БД уже в неопределённом состоянии,
+    # маркер указывает на исходную проверенную копию для отката. Он не перезаписывается и
+    # снимается только после полностью успешного восстановления.
+    prior = _read_pending(working)
     try:
-        _remove_stale_stages(working.parent)
-        result = prepare_stage(source, stage)
-        rollback = _make_rollback(working) if working.exists() else None
-        rollback_sha = _sha256(rollback) if rollback else None
-        if _fault("before-commit"):
-            os._exit(137)  # имитация аварийного завершения (SIGKILL): без finally и очистки
-        _write_pending(working, rollback, rollback_sha)
-        # Шаги 6–7: с начала замены любой отказ (не только RestoreError: sqlite3, SQLAlchemy,
-        # Alembic, KeyboardInterrupt/SystemExit) приводит к откату (ревью PR #13 J1b).
-        try:
-            _copy_into(stage, working)
-            if _fault("post-commit-kill"):
-                os._exit(137)  # SIGKILL после завершённой транзакции: маркер остаётся
-            if _fault("post-commit-verify") or _fault("rollback-fail"):
-                raise RestoreError("внедрённый отказ проверки после замены (тест)")
-            if _fault("post-commit-error"):
-                raise sqlite3.OperationalError("внедрённое исключение после замены (тест)")
-            _verify_migrated(working, result.head_revision, "рабочая БД после замены")
-        except RestoreError as exc:
-            raise _roll_back(working, rollback, str(exc)) from None
-        except Exception as exc:
-            reason = f"рабочая БД после замены: непредвиденная ошибка ({type(exc).__name__})"
-            raise _roll_back(working, rollback, reason) from None
-        except BaseException:
-            outcome = _roll_back(working, rollback, "прерывание после замены")
-            # Прерывание передаётся дальше, но неопределённое состояние не скрывается:
-            # сообщение в stderr, маркер остаётся, код выхода процесса не 0.
-            if isinstance(outcome, RestoreUndeterminedError):
-                print(f"СОСТОЯНИЕ НЕ ОПРЕДЕЛЕНО: {outcome}", file=sys.stderr)
+        return _restore_locked(source, working, stage, prior)
+    except RestoreUndeterminedError:
+        raise
+    except RestoreError as exc:
+        if prior is None:
             raise
-        _clear_pending(working)
-        return RestoreResult(check=result, rollback=rollback, rollback_sha256=rollback_sha)
+        raise RestoreUndeterminedError(
+            f"{exc}; рабочая БД остаётся в неопределённом состоянии предыдущего восстановления "
+            f"(маркер сохранён: {_shown_marker(prior)})"
+        ) from None
     finally:
         _remove_db_files(stage)
         lock.release()
+
+
+def _restore_locked(source: Path, working: Path, stage: Path, prior: str | None) -> RestoreResult:
+    """Шаги 2–7 под блокировкой (вызывает `restore`)."""
+    _remove_stale_stages(working.parent)
+    result = prepare_stage(source, stage)
+    rollback = _make_rollback(working) if working.exists() else None
+    rollback_sha = _sha256(rollback) if rollback else None
+    if rollback is not None:
+        _fsync_file(rollback)
+        _fsync_dir(working.parent)
+    if _fault("before-commit"):
+        os._exit(137)  # имитация аварийного завершения (SIGKILL): без finally и очистки
+    if prior is None:
+        _write_pending(working, rollback, rollback_sha)
+    # Шаги 6–7: с начала замены любой отказ (не только RestoreError: sqlite3, SQLAlchemy,
+    # Alembic, KeyboardInterrupt/SystemExit) приводит к откату (ревью PR #13 J1b).
+    try:
+        _copy_into(stage, working)
+        if _fault("post-commit-kill"):
+            os._exit(137)  # SIGKILL после завершённой транзакции: маркер остаётся
+        if _fault("post-commit-verify") or _fault("rollback-fail"):
+            raise RestoreError("внедрённый отказ проверки после замены (тест)")
+        if _fault("post-commit-error"):
+            raise sqlite3.OperationalError("внедрённое исключение после замены (тест)")
+        _verify_migrated(working, result.head_revision, "рабочая БД после замены")
+    except RestoreError as exc:
+        raise _roll_back(working, rollback, str(exc), prior) from None
+    except Exception as exc:
+        reason = f"рабочая БД после замены: непредвиденная ошибка ({type(exc).__name__})"
+        raise _roll_back(working, rollback, reason, prior) from None
+    except BaseException:
+        outcome = _roll_back(working, rollback, "прерывание после замены", prior)
+        # Прерывание передаётся дальше, но неопределённое состояние не скрывается:
+        # сообщение в stderr, маркер остаётся, код выхода процесса не 0.
+        if isinstance(outcome, RestoreUndeterminedError):
+            print(f"СОСТОЯНИЕ НЕ ОПРЕДЕЛЕНО: {outcome}", file=sys.stderr)
+        raise
+    _clear_pending(working)
+    return RestoreResult(check=result, rollback=rollback, rollback_sha256=rollback_sha)
 
 
 def check_only(source: Path, working: Path) -> CheckResult:
