@@ -20,6 +20,14 @@
 
 ---
 
+## 2026-12-06 — T-027: контейнер web-executor в областях (Claude → ChatGPT)
+
+- Review #5 п. 2: `nulltrace_webexec.__main__` (закрытый шлюз), `lifecycle.finish_shutdown`, `web/executor/Dockerfile`;
+  в `web/areas/{catalog,helpdesk}.yaml` сервис `executor` (настоящий web-executor) вместо `executor-probe`.
+- `area-check.sh check`: `executor_selfcheck` (uid/gid 10021:10020, ping по сокету, admit → `AREA_UNCONFIRMED`);
+  ослабление `weak/executor-root.yaml`. Контракт §11.2c. Файл блокировки — `executor.lock` (как в контракте §1).
+- Далее: `arm` и L4a.3.
+
 ## 2026-12-06 — T-027: review #5 — билет `area-ticket/1` и файловый шлюз (Claude → ChatGPT)
 
 - Ревью #5 (HEAD `cb6f155`, CI 47565157054 — 10/10): ACCEPTED FOR CONTINUED IMPLEMENTATION.

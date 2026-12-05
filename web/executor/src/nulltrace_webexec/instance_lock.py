@@ -12,7 +12,7 @@ import fcntl
 import os
 from pathlib import Path
 
-LOCK_NAME = "web-executor.lock"
+LOCK_NAME = "executor.lock"  # контракт v2 §1
 
 
 class InstanceLockError(RuntimeError):

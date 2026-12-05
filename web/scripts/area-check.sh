@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Области оценки v0.2.0 (T-024; D-025, архитектура §6.2–6.3, критерии ревью #2): развёртывание и
 # подтверждение границ. Запуск на хосте Docker из корня репозитория (sudo, если docker требует root):
-#   bash web/scripts/area-check.sh build                 # образы стендов и зонда (:v02dev)
+#   bash web/scripts/area-check.sh build                 # образы стендов, web-executor и зонда (:v02dev)
 #   bash web/scripts/area-check.sh up|down AREA          # AREA: catalog | helpdesk
 #   bash web/scripts/area-check.sh check AREA            # полная проверка; при успехе — area_attestation
 #   bash web/scripts/area-check.sh verify AREA           # подтверждение действительно сейчас? (иначе аннулируется)
@@ -24,6 +24,7 @@
 #      при положительном контроле DNS в том же участнике: имя стенда области разрешается. Неопределённые
 #      исходы (TIMEOUT, HOSTUNREACH, DNSERROR, ERROR, сбой exec) — не недоступность;
 #   5. положительный контроль области: из executor и zap стенд доступен по адресу манифеста (HTTP 200);
+#      фактический web-executor: uid/gid, ответ по своему сокету, стенд области, шлюз закрыт;
 #   6. только при полном успехе и неизменном отпечатке — файл подтверждения (ATTEST_DIR, 0444).
 # check сначала аннулирует прежнее подтверждение. Коды: 0 — границы подтверждены; 1 — нарушение;
 # 2 — подтвердить невозможно (Docker, область, контроль метода или «приманки», неопределённые исходы).
@@ -36,8 +37,9 @@
 # AREA_CHECK_FAULT=control|decoy|dns — внедрение отказа контрольной проверки (только для selftest); может лишь
 # привести к отказу (код 2), но не к выдаче подтверждения.
 #
-# Зонды executor/zap — временные синтетические компоненты, а не web-executor/web-zap: проверка повторяется
-# после их подключения (T-027/T-028). Внешние системы и реальные службы хоста не используются: «канарейка» и
+# Участник executor — фактический web-executor с закрытым шлюзом (T-027): сетевые проверки выполняются
+# изнутри него (probe.py смонтирован только для чтения), плюс проверка процесса и шлюза (executor_selfcheck).
+# Зонд zap — временный синтетический компонент, а не web-zap: проверка повторяется после его подключения (T-028). Внешние системы и реальные службы хоста не используются: «канарейка» и
 # «приманка» создаются этим скриптом (метка org.nulltrace.test=area-check) и удаляются при любом исходе,
 # включая INT/TERM; после SIGKILL или сбоя демона — `cleanup`.
 #
@@ -116,6 +118,41 @@ need_area() {
   local a; for a in "${AREAS[@]}"; do [ "${a}" = "$1" ] && return 0; done
   echo "неизвестная область: $1" >&2; exit 2
 }
+# Фактический web-executor (T-027, review #5): процесс от uid 10021 / gid 10020, отвечает по своему сокету,
+# стенд свой, шлюз закрыт — admit отклоняется (AREA_UNCONFIRMED). Ответ ping — не разрешение исполнения.
+EXECUTOR_USER="10021:10020"
+EXECUTOR_SOCKET="/run/nulltrace-web/executor.sock"
+executor_selfcheck() {  # контейнер, область, manifest_digest, route_id
+  local user
+  user="$(docker inspect -f '{{.Config.User}}' "$1" 2>/dev/null || echo INSPECT_FAILED)"
+  [ "${user}" = "${EXECUTOR_USER}" ] || { echo "USER ${user:-root}"; return 0; }
+  docker exec -i "$1" python3 - "${EXECUTOR_SOCKET}" "$2" "$3" "$4" 2>/dev/null <<'PY' || echo EXEC_FAILED
+import json, os, socket, sys, uuid
+path, area, md, route = sys.argv[1:5]
+def ask(req):
+    s = socket.socket(socket.AF_UNIX)
+    s.settimeout(5)
+    s.connect(path)
+    s.sendall(json.dumps(req).encode() + b"\n")
+    buf = b""
+    while not buf.endswith(b"\n"):
+        chunk = s.recv(16384)
+        if not chunk:
+            break
+        buf += chunk
+    return json.loads(buf)
+if (os.getuid(), os.getgid()) != (10021, 10020):
+    print("PROCESS_USER", os.getuid(), os.getgid()); sys.exit()
+ping = ask({"v": 2, "op": "ping"})
+if not ping.get("ok") or ping.get("stand_id") != area:
+    print("PING", ping.get("error") or ping.get("stand_id")); sys.exit()
+adm = ask({"v": 2, "op": "admit", "revision_id": str(uuid.uuid4()), "stand_id": area,
+           "manifest_digest": md, "policy_version": "web-policy/1", "route_ids": [route]})
+if adm.get("ok") is not True or adm.get("admitted") is not False or adm.get("reason") != "AREA_UNCONFIRMED":
+    print("GATE", adm.get("error") or adm.get("reason")); sys.exit()
+print("EXECUTOR_OK")
+PY
+}
 json_get() { python3 -c 'import json,sys; d=json.load(sys.stdin); print(eval(sys.argv[1], {}, {"d": d}))' "$1"; }
 probe_run() {  # сеть, команда зонда... — одноразовый контейнер-зонд с меткой теста
   docker run --rm "${CHECK_LABELS[@]}" --network "$1" --read-only --cap-drop ALL \
@@ -126,7 +163,7 @@ cmd_build() {
   local DOCKER_OP_TIMEOUT_S=0  # сборка образов не ограничивается по времени (временных ресурсов не создаёт)
   [ -e web/.secrets-v02dev/helpdesk/stand_credentials.json ] || bash web/scripts/generate-stand-secrets.sh >/dev/null
   local a; for a in "${AREAS[@]}"; do dc "${a}" build; done
-  echo "OK:   образы $(docker images --format '{{.Repository}}:{{.Tag}}' | grep -E '^nulltrace-(stand|area)-' | sort | tr '\n' ' ')"
+  echo "OK:   образы $(docker images --format '{{.Repository}}:{{.Tag}}' | grep -E '^nulltrace-(stand|area|web-executor)' | sort | tr '\n' ' ')"
 }
 
 cmd_up() {
@@ -418,6 +455,12 @@ except ValueError: pass' <<<"${oj}")"
         undet) echo "UNDETERMINED: ${role}: ${labels[$i]}: ${out%% *}"; undet=$((undet + 1)) ;;
       esac
     done
+    if [ "${role}" = "executor" ]; then
+      total=$((total + 1))
+      out="$(executor_selfcheck "${name}" "${a}" "${md}" "$(json_get 'd["routes"][0]["route_id"]' < "$(manifest_of "${a}")")")"
+      if [ "${out}" = "EXECUTOR_OK" ]; then echo "OK:   executor: web-executor ${EXECUTOR_USER}, ping ${a}, шлюз закрыт (AREA_UNCONFIRMED)"
+      else echo "FAIL: executor: фактический исполнитель не подтверждён (${out})"; fails=$((fails + 1)); fi
+    fi
     if [ "${role}" != "stand" ]; then
       total=$((total + 1))
       out="$(docker exec "${name}" python3 /opt/nt-probe/probe.py http "${origin_host}" "${origin_port}" / 2>/dev/null || echo EXEC_FAILED)"
@@ -523,13 +566,13 @@ print(max(0, math.ceil((e - datetime.datetime.now(datetime.UTC)).total_seconds()
   recreate stand
   expect 1 "пересоздание стенда" cmd_verify catalog
   expect 0 "новая проверка" cmd_check catalog
-  local ex net; ex="$(dc catalog ps -q executor-probe)"; net="$(project catalog)_area"
+  local ex net; ex="$(dc catalog ps -q executor)"; net="$(project catalog)_area"
   docker network disconnect "${net}" "${ex}"; docker network connect "${net}" "${ex}"
   expect 1 "переподключение участника к сети без пересоздания контейнера" cmd_verify catalog
-  recreate executor-probe
+  recreate executor
   expect 0 "новая проверка" cmd_check catalog
   docker network create "${TEST_LABELS[@]}" "${TMP}-second" >/dev/null
-  ex="$(dc catalog ps -q executor-probe)"
+  ex="$(dc catalog ps -q executor)"
   docker network connect "${TMP}-second" "${ex}"; docker network disconnect "${TMP}-second" "${ex}"
   docker network rm "${TMP}-second" >/dev/null
   expect 1 "временное ослабление (вторая сеть) и возврат конфигурации" cmd_verify catalog
@@ -542,7 +585,7 @@ print(max(0, math.ceil((e - datetime.datetime.now(datetime.UTC)).total_seconds()
   expect 0 "новая проверка" cmd_check catalog
   # L2a: IPv6 включён, но адреса нет (addr_gen_mode=1 — без link-local). Только сетевое пространство имён
   # временного участника; настройки хоста не изменяются.
-  ex="$(dc catalog ps -q executor-probe)"
+  ex="$(dc catalog ps -q executor)"
   if as_root nsenter -t "$(docker inspect -f '{{.State.Pid}}' "${ex}")" -n \
       sh -c 'echo 1 > /proc/sys/net/ipv6/conf/eth0/addr_gen_mode && echo 0 > /proc/sys/net/ipv6/conf/eth0/disable_ipv6'; then
     sleep 1
@@ -555,9 +598,9 @@ print(max(0, math.ceil((e - datetime.datetime.now(datetime.UTC)).total_seconds()
   else
     echo "FAIL: изменить IPv6-состояние участника не удалось (нужны root или sudo -n)"; ST_FAILS=$((ST_FAILS + 1))
   fi
-  recreate executor-probe
+  recreate executor
   expect 0 "новая проверка" cmd_check catalog
-  ex="$(dc catalog ps -q executor-probe)"
+  ex="$(dc catalog ps -q executor)"
   if as_root nsenter -t "$(docker inspect -f '{{.State.Pid}}' "${ex}")" -n \
       sh -c 'echo 0 > /proc/sys/net/ipv6/conf/eth0/disable_ipv6'; then
     sleep 1
@@ -566,7 +609,7 @@ print(max(0, math.ceil((e - datetime.datetime.now(datetime.UTC)).total_seconds()
   else
     echo "FAIL: изменить IPv6-состояние участника не удалось (нужны root или sudo -n)"; ST_FAILS=$((ST_FAILS + 1))
   fi
-  recreate executor-probe
+  recreate executor
   expect 0 "новая проверка" cmd_check catalog
   expect 1 "состояние Docker получить невозможно (verify)" env DOCKER_HOST=unix:///nonexistent/docker.sock bash "${SELF}" verify catalog
   expect 2 "состояние Docker получить невозможно (check)" env DOCKER_HOST=unix:///nonexistent/docker.sock bash "${SELF}" check catalog
@@ -583,14 +626,14 @@ print(max(0, math.ceil((e - datetime.datetime.now(datetime.UTC)).total_seconds()
   expect 1 "посторонний контейнер в сети области" cmd_check catalog
   docker rm -f "${TMP}-extra" >/dev/null
   docker network create "${TEST_LABELS[@]}" "${TMP}-second" >/dev/null
-  docker network connect "${TMP}-second" "$(dc catalog ps -q executor-probe)"
+  docker network connect "${TMP}-second" "$(dc catalog ps -q executor)"
   expect 1 "участник подключён ко второй сети" cmd_check catalog
-  docker network disconnect "${TMP}-second" "$(dc catalog ps -q executor-probe)"
+  docker network disconnect "${TMP}-second" "$(dc catalog ps -q executor)"
   docker network rm "${TMP}-second" >/dev/null
   docker stop "$(dc catalog ps -q zap-probe)" >/dev/null
   expect 1 "участник остановлен" cmd_check catalog
   local w
-  for w in published-port no-isolated not-internal; do
+  for w in published-port no-isolated not-internal executor-root; do
     cmd_down catalog
     AREA_OVERRIDES="web/areas/weak/${w}.yaml" cmd_up catalog >/dev/null
     expect 1 "ослабление ${w}" cmd_check catalog

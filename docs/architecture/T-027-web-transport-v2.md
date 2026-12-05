@@ -218,7 +218,7 @@ web-executor доступа к Docker не получают. Механизм T-
 ## 9. Объём T-027
 
 Входит: протокол v2 (сервер и клиент), `admit`, проверки §4, билет области §7 (`arm`) и проверки исполнителя,
-гарантии §6, `ExecutorRouter` §8, web-executor в области вместо зонда `executor-probe`, шаги `BLACK_BOX` с лимитами
+гарантии §6, `ExecutorRouter` §8, web-executor в области вместо зонда `executor-probe` (сервис `executor`, §11.2c), шаги `BLACK_BOX` с лимитами
 §6.6 архитектуры (тайм-аут 5 с, пауза ≥ 0,25 с, чтение ≤ 64 КиБ), негативные стенды `scope-escape`/редирект/DNS,
 повтор проверок изоляции T-024 с web-executor. Не входит: web-zap и наблюдения (T-028), нормализация (T-029),
 GRAY_BOX (T-030), UI (T-031). Итог `COMPLETED` до T-028/T-029 — `FAILED/EXECUTOR_ERROR` (как в T-026). Для
@@ -288,6 +288,18 @@ T-027 — `null` (web-zap не подключается), `issued_at`/`expires_a
 старше 900 с и не истекло, с тем же отпечатком; допуск расхождения часов — 5 с; локальная проверка
 `/proc/net/route` и `disable_ipv6`. Пока проверка задания по манифесту не подключена (перенос manifest/plan),
 исполнитель запускается с `ClosedGate`.
+
+**11.2c. Контейнер исполнителя (review #5 п. 2).** `python -m nulltrace_webexec` (скрипт `nulltrace-web-executor`):
+блокировка экземпляра `executor.lock` → движок с `ClosedGate` (admit/submit — `AREA_UNCONFIRMED`; исполнение не
+подключено) → сервер на `/run/nulltrace-web/executor.sock`; SIGTERM/SIGINT — приём заданий прекращается, ожидание
+прогона `stop_grace_s`; блокировка снимается только при подтверждённой остановке (`lifecycle.finish_shutdown`, истечение
+срока — не доказательство). Образ `nulltrace-web-executor:v02dev` (`web/executor/Dockerfile`, контекст `web/`, список
+файлов — `Dockerfile.dockerignore`): uid 10021, gid 10020, каталог сокета 2770. В областях `catalog`/`helpdesk` сервис
+`executor` (роль `executor`) заменил зонд: hardening области (read-only, `cap_drop: ALL`, no-new-privileges), только
+сеть области, портов нет, Docker socket нет, volume `web-socket` (подключение backend — далее). Имя сервиса не
+`web-executor`: имена служб NULLTRACE не должны разрешаться в области. `area-check.sh check` проверяет фактический
+исполнитель: пользователь контейнера и процесса 10021:10020, `ping` по своему сокету со `stand_id` области,
+`admit` → `AREA_UNCONFIRMED` (шлюз закрыт); ослабление `weak/executor-root.yaml` (root) — нарушение.
 
 **11.3. Очистка `area-check.sh` (L4a.2).** Подтверждение области публикуется только после подтверждённой очистки
 временных ресурсов этой проверки; восстановление (`cleanup`) снимает файл неподтверждённой очистки, только если
