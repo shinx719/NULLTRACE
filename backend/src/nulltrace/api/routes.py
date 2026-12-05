@@ -29,7 +29,7 @@ from nulltrace.api.schemas import (
 )
 from nulltrace.audits.results import ResultsService
 from nulltrace.audits.service import AuditService
-from nulltrace.db.models import Audit, AuditMode, Confidence, Severity
+from nulltrace.db.models import Audit, AuditMode, Confidence, Severity, TargetType
 from nulltrace.lab.registry import list_profiles
 
 ERRORS: dict[int | str, dict[str, object]] = {
@@ -99,7 +99,13 @@ def list_targets(service: Service, limit: Limit = DEFAULT_LIMIT, offset: Offset 
     "/targets", response_model=TargetOut, status_code=status.HTTP_201_CREATED, tags=["targets"]
 )
 def create_target(body: TargetCreate, service: Service) -> TargetOut:
-    return TargetOut.model_validate(service.create_target(body.name, body.lab_profile_id))
+    if body.target_type is TargetType.WEB_APPLICATION:
+        # Схема гарантирует stand_id, route_ids и declaration = true для веб-цели.
+        target, _revision = service.scope.register_web_target(
+            body.name, body.stand_id or "", body.route_ids or []
+        )
+        return TargetOut.model_validate(target)
+    return TargetOut.model_validate(service.create_target(body.name, body.lab_profile_id or ""))
 
 
 @router.get("/targets/{target_id}", response_model=TargetOut, tags=["targets"])
@@ -131,7 +137,9 @@ def list_audits(service: Service, limit: Limit = DEFAULT_LIMIT, offset: Offset =
     "/audits", response_model=AuditOut, status_code=status.HTTP_201_CREATED, tags=["audits"]
 )
 def create_audit(body: AuditCreate, service: Service) -> AuditOut:
-    return _audit_out(service, service.create_audit(body.target_id, body.mode))
+    return _audit_out(
+        service, service.create_audit(body.target_id, body.mode, body.auth_profile_id)
+    )
 
 
 @router.get("/audits/{audit_id}", response_model=AuditOut, tags=["audits"])

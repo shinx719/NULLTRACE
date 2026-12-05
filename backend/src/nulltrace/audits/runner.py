@@ -54,6 +54,7 @@ from nulltrace.db.engine import session_scope
 from nulltrace.db.models import Audit, AuditStatus, Endpoint, Finding, FindingOccurrence
 from nulltrace.db.types import finish_time_expr, utcnow
 from nulltrace.lab.registry import get_profile
+from nulltrace.web.executor import UnavailableWebExecutor, WebAuditExecutor, WebExecutionJob
 
 log = logging.getLogger("nulltrace.audits.runner")
 
@@ -62,6 +63,7 @@ class StopReason(enum.StrEnum):
     CANCEL = "CANCEL"
     TIMEOUT = "TIMEOUT"
     SHUTDOWN = "SHUTDOWN"
+    SCOPE_REVOKED = "SCOPE_REVOKED"  # область веб-цели отозвана (REQ-110, T-026)
 
 
 class CancelOutcome(enum.StrEnum):
@@ -111,6 +113,8 @@ def decide_final_state(
         return Finalization(AuditStatus.FAILED, ErrorCode.AUDIT_TIMEOUT)
     if reason is StopReason.SHUTDOWN:
         return Finalization(AuditStatus.FAILED, ErrorCode.AUDIT_INTERRUPTED)
+    if reason is StopReason.SCOPE_REVOKED:
+        return Finalization(AuditStatus.FAILED, ErrorCode.SCOPE_REVOKED)
     if crashed or result is None:
         return Finalization(AuditStatus.FAILED, ErrorCode.EXECUTOR_ERROR)
     if result.outcome is ExecutionOutcome.COMPLETED:
@@ -129,8 +133,12 @@ class AuditRunner:
         clock: Callable[[], datetime] = utcnow,
         finalize_attempts: int = 3,
         retry_delay_s: float = 0.2,
+        web_executor: WebAuditExecutor | None = None,
     ) -> None:
         self.executor = executor
+        # Веб-исполнитель (T-026: только контракт и тестовый исполнитель; реальный — T-027).
+        # Веб-задание никогда не передаётся лабораторному исполнителю.
+        self.web_executor: WebAuditExecutor = web_executor or UnavailableWebExecutor()
         self._factory = factory
         self._timeout_s = timeout_s
         self._clock = clock
@@ -192,7 +200,7 @@ class AuditRunner:
 
     # --- запуск, отмена, завершение ------------------------------------------------------------
 
-    def launch(self, job: ExecutionJob) -> None:
+    def launch(self, job: ExecutionJob | WebExecutionJob) -> None:
         """Запустить супервизор. Если поток супервизора не создан, исполнитель точно не запущен."""
         with self._lock:
             run = self._active
@@ -214,6 +222,25 @@ class AuditRunner:
             if run.done or run.finalizing or run.reason is not None:
                 return CancelOutcome.TOO_LATE
             run.reason = StopReason.CANCEL
+            run.stop.set()
+            return CancelOutcome.ACCEPTED
+
+    def request_revoke(self, audit_id: uuid.UUID) -> CancelOutcome:
+        """Остановка по отзыву области (REQ-110): итог FAILED/SCOPE_REVOKED после подтверждения.
+
+        Действует и на зарезервированный, но ещё не запущенный слот: исполнитель получит уже
+        выставленный запрос остановки. Если причина остановки уже выбрана (отмена, тайм-аут,
+        shutdown) или идёт финализация — TOO_LATE, прежняя причина сохраняется.
+        """
+        with self._lock:
+            run = self._active
+            if run is None or run.audit_id != audit_id:
+                return CancelOutcome.NOT_ACTIVE
+            if run.reason is StopReason.SCOPE_REVOKED:
+                return CancelOutcome.ACCEPTED
+            if run.done or run.finalizing or run.reason is not None:
+                return CancelOutcome.TOO_LATE
+            run.reason = StopReason.SCOPE_REVOKED
             run.stop.set()
             return CancelOutcome.ACCEPTED
 
@@ -246,12 +273,15 @@ class AuditRunner:
         """Точка инъекции ошибок создания потоков в тестах."""
         thread.start()
 
-    def _supervise(self, run: _ActiveRun, job: ExecutionJob) -> None:
+    def _supervise(self, run: _ActiveRun, job: ExecutionJob | WebExecutionJob) -> None:
         outcome: dict[str, object] = {}
 
         def work() -> None:
             try:
-                outcome["result"] = self.executor.execute(job, run.stop)
+                if isinstance(job, WebExecutionJob):
+                    outcome["result"] = self.web_executor.execute(job, run.stop)
+                else:
+                    outcome["result"] = self.executor.execute(job, run.stop)
             except Exception as exc:  # исполнитель не должен ронять супервизор
                 outcome["crashed"] = True
                 log.warning("audit %s: executor raised %s", job.audit_id, type(exc).__name__)
@@ -299,10 +329,18 @@ class AuditRunner:
             if isinstance(result, ExecutionResult) and fin.status is AuditStatus.COMPLETED
             else None
         )
+        if isinstance(job, WebExecutionJob) and fin.status is AuditStatus.COMPLETED:
+            # Приём результатов веб-аудита (сверка с планом, нормализация v2) — T-028/T-029.
+            # До этого успешный итог веб-задания не принимается: отказ без результатов.
+            fin, observations = Finalization(AuditStatus.FAILED, ErrorCode.EXECUTOR_ERROR), None
         hook = self.before_finalize
         if hook is not None:
             hook(job.audit_id)
-        allowed = registered_endpoints(job.lab_profile_id, job.mode.value)
+        allowed = (
+            frozenset()
+            if isinstance(job, WebExecutionJob)
+            else registered_endpoints(job.lab_profile_id, job.mode.value)
+        )
         self._complete(job.audit_id, fin, engine_version, observations, allowed)
 
     def _complete(

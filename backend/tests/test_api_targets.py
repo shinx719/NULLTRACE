@@ -7,7 +7,8 @@ from fastapi.testclient import TestClient
 
 from tests.api_helpers import BASE_URL, PROFILE, assert_error, build_app, new_target
 
-TARGET_KEYS = {"id", "name", "lab_profile_id", "enabled", "created_at"}
+# Поля v0.1.0 + `target_type`, `stand_id` (T-026, аддитивно; у учебной цели — TRAINING_LAB и null).
+TARGET_KEYS = {"id", "name", "lab_profile_id", "enabled", "created_at", "target_type", "stand_id"}
 
 
 @pytest.fixture

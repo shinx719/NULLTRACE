@@ -26,9 +26,22 @@ from nulltrace.audits.executor import ExecutionJob
 from nulltrace.audits.runner import AuditRunner, CancelOutcome
 from nulltrace.core.errors import AppError, ErrorCode
 from nulltrace.db.engine import session_scope
-from nulltrace.db.models import Audit, AuditMode, AuditStatus, Target
+from nulltrace.db.models import (
+    Audit,
+    AuditMode,
+    AuditPlan,
+    AuditStatus,
+    AuthenticationProfile,
+    ScopePolicyRevision,
+    ScopeStatus,
+    Target,
+    TargetType,
+)
 from nulltrace.db.types import finish_time_expr, utcnow
 from nulltrace.lab.policy import require_registered_profile, require_runnable
+from nulltrace.web.executor import WebExecutionJob, WebJobStep
+from nulltrace.web.manifest import ManifestRegistry
+from nulltrace.web.scope import ScopeService
 
 log = logging.getLogger("nulltrace.audits.service")
 
@@ -58,9 +71,16 @@ def _rowcount(session: Session, stmt: Update) -> int:
 
 
 class AuditService:
-    def __init__(self, factory: sessionmaker[Session], runner: AuditRunner) -> None:
+    def __init__(
+        self,
+        factory: sessionmaker[Session],
+        runner: AuditRunner,
+        manifests: ManifestRegistry | None = None,
+    ) -> None:
         self._factory = factory
         self._runner = runner
+        # Контроль области веб-целей (T-026). Без каталога манифестов веб-стендов нет.
+        self.scope = ScopeService(factory, manifests or ManifestRegistry(), runner)
         # True только пока приложение держит блокировку управляющего процесса и выполнило
         # recovery (lifespan). Без этого запуск аудитов запрещён (A1).
         self.controller_ready = False
@@ -147,10 +167,22 @@ class AuditService:
 
     # --- аудиты: переходы ----------------------------------------------------------------------
 
-    def create_audit(self, target_id: uuid.UUID, mode: AuditMode) -> Audit:
+    def create_audit(
+        self, target_id: uuid.UUID, mode: AuditMode, auth_profile_id: uuid.UUID | None = None
+    ) -> Audit:
         with session_scope(self._factory) as s:
             target = s.get(Target, target_id)
             if target is None:
+                raise AppError(ErrorCode.NOT_FOUND)
+            target_type = target.target_type
+        if target_type is TargetType.WEB_APPLICATION:
+            # Веб-аудит создаётся только вместе с неизменяемым планом по APPROVED-ревизии.
+            return self.scope.create_web_audit(target_id, mode, auth_profile_id)
+        if auth_profile_id is not None:
+            raise AppError(ErrorCode.AUTH_PROFILE_INVALID)
+        with session_scope(self._factory) as s:
+            target = s.get(Target, target_id)
+            if target is None:  # pragma: no cover - цели не удаляются
                 raise AppError(ErrorCode.NOT_FOUND)
             require_runnable(target.lab_profile_id, target.enabled)
             audit = Audit(target_id=target.id, mode=mode, status=AuditStatus.QUEUED)
@@ -187,8 +219,15 @@ class AuditService:
             target = s.get(Target, audit.target_id)
             if target is None:  # pragma: no cover - исключено внешним ключом
                 raise AppError(ErrorCode.NOT_FOUND)
-            profile = require_runnable(target.lab_profile_id, target.enabled)
+            if target.target_type is TargetType.WEB_APPLICATION:
+                web_job = self._prepare_web_job(s, audit, target)
+            else:
+                web_job = None
+                profile = require_runnable(target.lab_profile_id, target.enabled)
             mode = audit.mode
+
+        if web_job is not None:
+            return self._start_web(audit_id, web_job)
 
         executor = self._runner.executor
         if not executor.available():
@@ -228,18 +267,96 @@ class AuditService:
             raise AppError(ErrorCode.INTERNAL_ERROR) from None
         return self.get_audit(audit_id)
 
+    def _prepare_web_job(self, s: Session, audit: Audit, target: Target) -> WebExecutionJob:
+        """Проверки до запуска веб-аудита: цель, план, APPROVED-ревизия, digest манифеста."""
+        if not target.enabled:
+            raise AppError(ErrorCode.TARGET_DISABLED)
+        plan = s.get(AuditPlan, audit.id)
+        if plan is None:  # pragma: no cover - план создаётся вместе с веб-аудитом
+            raise AppError(ErrorCode.INTERNAL_ERROR)
+        revision = s.get(ScopePolicyRevision, plan.revision_id)
+        if revision is None or revision.status is not ScopeStatus.APPROVED:
+            raise AppError(ErrorCode.SCOPE_NOT_APPROVED)
+        manifest = self.scope.registry.get(target.stand_id or "")
+        if manifest is None or manifest.digest != plan.manifest_digest:
+            raise AppError(ErrorCode.MANIFEST_MISMATCH)
+        slot: str | None = None
+        if plan.auth_profile_id is not None:
+            profile = s.get(AuthenticationProfile, plan.auth_profile_id)
+            if profile is None:  # pragma: no cover - исключено внешним ключом
+                raise AppError(ErrorCode.INTERNAL_ERROR)
+            slot = profile.secret_slot
+        return WebExecutionJob(
+            audit_id=audit.id,
+            mode=audit.mode,
+            stand_id=manifest.stand_id,
+            manifest_digest=plan.manifest_digest,
+            plan_digest=plan.plan_digest,
+            policy_version=plan.policy_version,
+            steps=tuple(
+                WebJobStep(
+                    st.ordinal,
+                    st.role,
+                    st.route_id,
+                    st.method.value,
+                    st.path_template,
+                    st.expected_status,
+                )
+                for st in plan.steps
+            ),
+            secret_slot=slot,
+        )
+
+    def _start_web(self, audit_id: uuid.UUID, job: WebExecutionJob) -> Audit:
+        """Запуск веб-аудита только через веб-исполнитель (лабораторному план не передаётся)."""
+        executor = self._runner.web_executor
+        if not executor.available():
+            raise AppError(ErrorCode.EXECUTOR_UNAVAILABLE)
+        self._runner.reserve(audit_id)
+        try:
+            changed = self._transition_to_running(
+                audit_id, executor.engine_version[:64], job.policy_version, web=True
+            )
+        except IntegrityError:
+            self._runner.release_unstarted(audit_id)
+            raise AppError(ErrorCode.AUDIT_ALREADY_RUNNING) from None
+        except Exception as exc:
+            log.warning("audit %s: start transition uncertain: %s", audit_id, type(exc).__name__)
+            self._resolve_uncertain_start(audit_id)
+            raise AppError(ErrorCode.INTERNAL_ERROR) from None
+        if changed != 1:
+            self._runner.release_unstarted(audit_id)
+            raise self._explain_failed_start(audit_id)
+        try:
+            self._runner.launch(job)
+        except Exception as exc:
+            log.warning("audit %s: supervisor start failed: %s", audit_id, type(exc).__name__)
+            self._fail_unlaunched(audit_id)
+            raise AppError(ErrorCode.INTERNAL_ERROR) from None
+        return self.get_audit(audit_id)
+
     def _transition_to_running(
-        self, audit_id: uuid.UUID, engine_version: str, scenario_version: str
+        self, audit_id: uuid.UUID, engine_version: str, scenario_version: str, *, web: bool = False
     ) -> int:
+        conditions = [
+            Audit.id == audit_id,
+            Audit.status == AuditStatus.QUEUED,
+            Audit.target_id.in_(select(Target.id).where(Target.enabled.is_(True))),
+        ]
+        if web:
+            # Ревизия плана должна быть APPROVED в момент перехода (отзыв сериализуется с ним).
+            conditions.append(
+                Audit.id.in_(
+                    select(AuditPlan.audit_id)
+                    .join(ScopePolicyRevision, ScopePolicyRevision.id == AuditPlan.revision_id)
+                    .where(ScopePolicyRevision.status == ScopeStatus.APPROVED)
+                )
+            )
         with session_scope(self._factory) as s:
             return _rowcount(
                 s,
                 update(Audit)
-                .where(
-                    Audit.id == audit_id,
-                    Audit.status == AuditStatus.QUEUED,
-                    Audit.target_id.in_(select(Target.id).where(Target.enabled.is_(True))),
-                )
+                .where(*conditions)
                 .values(
                     status=AuditStatus.RUNNING,
                     started_at=utcnow(),
@@ -275,6 +392,12 @@ class AuditService:
                 return AppError(ErrorCode.NOT_FOUND)
             if audit.status is not AuditStatus.QUEUED:
                 return AppError(ErrorCode.INVALID_STATE_TRANSITION)
+            target = s.get(Target, audit.target_id)
+            if target is not None and not target.enabled:
+                return AppError(ErrorCode.TARGET_DISABLED)
+            plan = s.get(AuditPlan, audit_id)
+            if plan is not None:
+                return AppError(ErrorCode.SCOPE_NOT_APPROVED)
             return AppError(ErrorCode.TARGET_DISABLED)
 
     def cancel_audit(self, audit_id: uuid.UUID) -> tuple[Audit, bool]:
@@ -336,14 +459,23 @@ class AuditService:
         новые запуски (внешний исполнитель — T-014). QUEUED не затрагиваются.
         """
         with session_scope(self._factory) as s:
-            running_ids = list(
-                s.scalars(select(Audit.id).where(Audit.status == AuditStatus.RUNNING))
+            running = list(
+                s.execute(
+                    select(Audit.id, Target.target_type)
+                    .join(Target, Target.id == Audit.target_id)
+                    .where(Audit.status == AuditStatus.RUNNING)
+                ).all()
             )
         interrupted = unconfirmed = 0
-        for audit_id in running_ids:
+        for audit_id, target_type in running:
             if self._runner.active_audit_id() == audit_id:
                 continue
-            if not self._runner.executor.confirm_not_running(audit_id):
+            executor = (
+                self._runner.web_executor
+                if target_type is TargetType.WEB_APPLICATION
+                else self._runner.executor
+            )
+            if not executor.confirm_not_running(audit_id):
                 unconfirmed += 1
                 log.warning("audit %s: RUNNING after restart, stop not confirmed", audit_id)
                 continue

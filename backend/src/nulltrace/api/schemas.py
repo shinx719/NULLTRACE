@@ -7,13 +7,23 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 from nulltrace.analysis.comparison_schemas import DiffGroup
 from nulltrace.analysis.schemas import ResponseClass
-from nulltrace.db.models import AuditMode, AuditStatus, Confidence, HttpMethod, Severity
+from nulltrace.db.models import (
+    AuditMode,
+    AuditStatus,
+    AuthKind,
+    Confidence,
+    HttpMethod,
+    PlanStepRole,
+    ScopeStatus,
+    Severity,
+    TargetType,
+)
 
 # Имя цели: 1–200 символов, без управляющих символов, пробелы по краям обрезаются.
 TargetName = Annotated[
@@ -26,6 +36,17 @@ LabProfileId = Annotated[
     str, StringConstraints(min_length=1, max_length=64, pattern=r"^[a-z0-9][a-z0-9_-]{0,63}$")
 ]
 
+# Идентификаторы манифеста `web-stand/1` (стенд, маршрут): только выбор из манифеста, не адреса.
+ManifestId = Annotated[
+    str, StringConstraints(min_length=1, max_length=32, pattern=r"^[a-z0-9][a-z0-9-]{0,31}$")
+]
+RouteIds = Annotated[list[ManifestId], Field(min_length=1, max_length=200)]
+
+DECLARATION_NOTE = (
+    "Декларация пользователя (наличие разрешения) зафиксирована как факт и не является "
+    "доказательством разрешения; технические границы задаёт оператор (манифест и область оценки)."
+)
+
 MAX_LIMIT = 200
 DEFAULT_LIMIT = 50
 MAX_OFFSET = 100_000
@@ -36,8 +57,39 @@ class StrictInput(BaseModel):
 
 
 class TargetCreate(StrictInput):
+    """Цель. Без `target_type` — `TRAINING_LAB`, как в v0.1.0 (`name`, `lab_profile_id`).
+
+    `WEB_APPLICATION` (T-026): `name`, `stand_id`, `route_ids` (выбор из манифеста оператора) и
+    `declaration = true`. URL, хосты, пути и значения параметров API не принимает (REQ-105).
+    """
+
     name: TargetName
-    lab_profile_id: LabProfileId
+    target_type: TargetType = TargetType.TRAINING_LAB
+    lab_profile_id: LabProfileId | None = None
+    stand_id: ManifestId | None = None
+    route_ids: RouteIds | None = None
+    declaration: bool | None = None
+
+    @model_validator(mode="after")
+    def _by_type(self) -> TargetCreate:
+        if self.target_type is TargetType.TRAINING_LAB:
+            if self.lab_profile_id is None:
+                raise ValueError("для TRAINING_LAB нужен lab_profile_id")
+            if (self.stand_id, self.route_ids, self.declaration) != (None, None, None):
+                raise ValueError("stand_id, route_ids и declaration — только для WEB_APPLICATION")
+        else:
+            if self.lab_profile_id is not None:
+                raise ValueError("lab_profile_id — только для TRAINING_LAB")
+            if self.stand_id is None or self.route_ids is None:
+                raise ValueError("для WEB_APPLICATION нужны stand_id и route_ids")
+            if self.declaration is not True:
+                raise ValueError("для WEB_APPLICATION нужна декларация (declaration = true)")
+        return self
+
+
+class RevisionCreate(StrictInput):
+    route_ids: RouteIds
+    declaration: Literal[True]
 
 
 class TargetUpdate(StrictInput):
@@ -56,6 +108,8 @@ class TargetUpdate(StrictInput):
 class AuditCreate(StrictInput):
     target_id: uuid.UUID
     mode: AuditMode
+    # Только для веб-цели в режиме GRAY_BOX (T-026); для BLACK_BOX и учебных целей запрещён.
+    auth_profile_id: uuid.UUID | None = None
 
 
 class LabProfileOut(BaseModel):
@@ -70,13 +124,99 @@ class LabProfileOut(BaseModel):
 
 
 class TargetOut(BaseModel):
+    """Поля v0.1.0 сохраняются; `target_type` и `stand_id` добавлены (T-026). У веб-цели
+    `lab_profile_id` = null, у учебной `stand_id` = null."""
+
     model_config = ConfigDict(from_attributes=True)
 
     id: uuid.UUID
     name: str
-    lab_profile_id: str
+    lab_profile_id: str | None
     enabled: bool
     created_at: datetime
+    target_type: TargetType
+    stand_id: str | None
+
+
+class ScopeRouteOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    route_id: str
+    method: HttpMethod
+    path_template: str
+
+
+class RevisionOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    target_id: uuid.UUID
+    revision_no: int
+    status: ScopeStatus
+    manifest_digest: str
+    declaration: bool
+    declaration_note: str = DECLARATION_NOTE
+    declared_at: datetime
+    approved_at: datetime | None
+    revoked_at: datetime | None
+    revocation_code: str | None
+    routes: list[ScopeRouteOut]
+
+
+class RevokeOut(BaseModel):
+    revision: RevisionOut
+    stop_requested: int  # RUNNING-аудитам ревизии запрошена остановка; итог — после подтверждения
+
+
+class AuthProfileOut(BaseModel):
+    """Профиль аутентификации: только имя слота секрета, значений нет (REQ-112)."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    target_id: uuid.UUID
+    manifest_digest: str
+    auth_kind: AuthKind
+    secret_slot: str
+    created_at: datetime
+
+
+class WebStandOut(BaseModel):
+    """Стенд из манифеста оператора: без источника, значений параметров и секретов."""
+
+    stand_id: str
+    display_name: str
+    manifest_digest: str
+    routes: list[ScopeRouteOut]
+    auth_supported: bool
+
+
+class PlanStepOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    ordinal: int
+    role: PlanStepRole
+    route_id: str | None
+    method: HttpMethod
+    path_template: str
+    expected_status: int | None
+
+
+class AuditPlanOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    audit_id: uuid.UUID
+    target_id: uuid.UUID
+    mode: AuditMode
+    revision_id: uuid.UUID
+    auth_profile_id: uuid.UUID | None
+    manifest_digest: str
+    policy_version: str
+    plan_digest: str
+    route_set_digest: str
+    auth_context_digest: str | None
+    created_at: datetime
+    steps: list[PlanStepOut]
 
 
 class AuditOut(BaseModel):

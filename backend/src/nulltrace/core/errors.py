@@ -33,6 +33,19 @@ class ErrorCode(enum.StrEnum):
     REPORT_TOO_LARGE = "REPORT_TOO_LARGE"  # отчёт превышает лимит формата (T-019, D-023)
     REPORT_BUSY = "REPORT_BUSY"  # превышено число одновременных генераций отчётов
     INTERNAL_ERROR = "INTERNAL_ERROR"
+    # Контроль области веб-целей (T-026, D-025)
+    UNKNOWN_STAND = "UNKNOWN_STAND"  # стенда нет в манифестах оператора
+    UNKNOWN_ROUTE = "UNKNOWN_ROUTE"  # маршрута нет в манифесте стенда
+    ROUTE_LIMIT_EXCEEDED = "ROUTE_LIMIT_EXCEEDED"  # больше 200 маршрутов (web-policy/1)
+    NOT_WEB_TARGET = "NOT_WEB_TARGET"  # операция области для учебной цели
+    REVISION_STATE_CONFLICT = "REVISION_STATE_CONFLICT"  # недопустимый переход ревизии
+    SCOPE_ALREADY_APPROVED = "SCOPE_ALREADY_APPROVED"  # у цели уже есть APPROVED-ревизия
+    SCOPE_NOT_APPROVED = "SCOPE_NOT_APPROVED"  # нет утверждённой ревизии (REQ-103)
+    MANIFEST_MISMATCH = "MANIFEST_MISMATCH"  # digest манифеста изменился
+    ADMISSION_REJECTED = "ADMISSION_REJECTED"  # исполнитель не допустил ревизию
+    AUTH_NOT_SUPPORTED = "AUTH_NOT_SUPPORTED"  # GRAY_BOX для стенда без аутентификации
+    AUTH_PROFILE_REQUIRED = "AUTH_PROFILE_REQUIRED"  # GRAY_BOX без профиля
+    AUTH_PROFILE_INVALID = "AUTH_PROFILE_INVALID"  # профиль не той цели/манифеста или при BLACK_BOX
     # Коды завершения аудита (Audit.error_code)
     AUDIT_TIMEOUT = "AUDIT_TIMEOUT"
     AUDIT_INTERRUPTED = "AUDIT_INTERRUPTED"
@@ -42,6 +55,7 @@ class ErrorCode(enum.StrEnum):
     LAB_TARGET_UNREACHABLE = "LAB_TARGET_UNREACHABLE"
     ANALYSIS_FAILED = "ANALYSIS_FAILED"  # движок анализа не дал достоверного результата (T-015)
     LIMIT_EXCEEDED = "LIMIT_EXCEEDED"  # превышен лимит данных аудита (REQ-046, T-015)
+    SCOPE_REVOKED = "SCOPE_REVOKED"  # область отозвана во время аудита (REQ-110, T-026)
 
 
 ERROR_STATUS: dict[ErrorCode, HTTPStatus] = {
@@ -66,6 +80,18 @@ ERROR_STATUS: dict[ErrorCode, HTTPStatus] = {
     ErrorCode.REPORT_TOO_LARGE: HTTPStatus.UNPROCESSABLE_ENTITY,
     ErrorCode.REPORT_BUSY: HTTPStatus.TOO_MANY_REQUESTS,
     ErrorCode.INTERNAL_ERROR: HTTPStatus.INTERNAL_SERVER_ERROR,
+    ErrorCode.UNKNOWN_STAND: HTTPStatus.UNPROCESSABLE_ENTITY,
+    ErrorCode.UNKNOWN_ROUTE: HTTPStatus.UNPROCESSABLE_ENTITY,
+    ErrorCode.ROUTE_LIMIT_EXCEEDED: HTTPStatus.UNPROCESSABLE_ENTITY,
+    ErrorCode.NOT_WEB_TARGET: HTTPStatus.CONFLICT,
+    ErrorCode.REVISION_STATE_CONFLICT: HTTPStatus.CONFLICT,
+    ErrorCode.SCOPE_ALREADY_APPROVED: HTTPStatus.CONFLICT,
+    ErrorCode.SCOPE_NOT_APPROVED: HTTPStatus.CONFLICT,
+    ErrorCode.MANIFEST_MISMATCH: HTTPStatus.CONFLICT,
+    ErrorCode.ADMISSION_REJECTED: HTTPStatus.CONFLICT,
+    ErrorCode.AUTH_NOT_SUPPORTED: HTTPStatus.UNPROCESSABLE_ENTITY,
+    ErrorCode.AUTH_PROFILE_REQUIRED: HTTPStatus.UNPROCESSABLE_ENTITY,
+    ErrorCode.AUTH_PROFILE_INVALID: HTTPStatus.UNPROCESSABLE_ENTITY,
 }
 
 ERROR_MESSAGE: dict[ErrorCode, str] = {
@@ -99,9 +125,28 @@ ERROR_MESSAGE: dict[ErrorCode, str] = {
     ),
     ErrorCode.REPORT_BUSY: "Формируется слишком много отчётов одновременно; повторите позже.",
     ErrorCode.INTERNAL_ERROR: "Внутренняя ошибка.",
+    ErrorCode.UNKNOWN_STAND: "Стенд не найден в манифестах оператора.",
+    ErrorCode.UNKNOWN_ROUTE: "Маршрут не найден в манифесте стенда.",
+    ErrorCode.ROUTE_LIMIT_EXCEEDED: "Превышено допустимое число маршрутов в области (200).",
+    ErrorCode.NOT_WEB_TARGET: "Операция доступна только для веб-целей.",
+    ErrorCode.REVISION_STATE_CONFLICT: "Недопустимый переход состояния ревизии области.",
+    ErrorCode.SCOPE_ALREADY_APPROVED: (
+        "У цели уже есть утверждённая ревизия области; сначала отзовите её."
+    ),
+    ErrorCode.SCOPE_NOT_APPROVED: "У цели нет утверждённой ревизии области.",
+    ErrorCode.MANIFEST_MISMATCH: (
+        "Манифест стенда изменился после создания ревизии; нужна новая ревизия области."
+    ),
+    ErrorCode.ADMISSION_REJECTED: "Исполнитель не допустил ревизию области.",
+    ErrorCode.AUTH_NOT_SUPPORTED: "Стенд не поддерживает тестовую сессию (GRAY_BOX).",
+    ErrorCode.AUTH_PROFILE_REQUIRED: "Для режима GRAY_BOX нужен профиль аутентификации.",
+    ErrorCode.AUTH_PROFILE_INVALID: (
+        "Профиль аутентификации не подходит: другой цели или манифеста, либо задан для BLACK_BOX."
+    ),
 }
 
-# Коды, допустимые в Audit.error_code (результат выполнения).
+# Коды, которые исполнитель может вернуть как результат выполнения. SCOPE_REVOKED сюда не входит:
+# его выставляет только runner после подтверждённой остановки по отзыву области (REQ-110).
 AUDIT_RESULT_CODES = frozenset(
     {
         ErrorCode.AUDIT_TIMEOUT,

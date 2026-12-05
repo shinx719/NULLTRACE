@@ -535,8 +535,13 @@ class ScopePolicyRevision(Base):
     revoked_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
     revocation_code: Mapped[str | None] = mapped_column(String(64))
 
+    # Маршруты ревизии — множество; порядок выдачи детерминирован (по route_id). Порядок шагов
+    # плана и запроса допуска задаёт манифест (T-026).
     routes: Mapped[list[ScopeRoute]] = relationship(
-        back_populates="revision", cascade="all, delete-orphan", passive_deletes=True
+        back_populates="revision",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+        order_by="ScopeRoute.route_id",
     )
 
 

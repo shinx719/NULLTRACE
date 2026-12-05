@@ -56,6 +56,15 @@ EXPECTED_API_ROUTES = {
     # T-019: отчёты (D-023)
     ("GET", "/v1/audits/{audit_id}/report"),
     ("GET", "/v1/comparisons/{comparison_id}/report"),
+    # T-026: контроль области веб-целей (D-025, архитектура v0.2.0 §4.3)
+    ("GET", "/v1/web-stands"),
+    ("GET", "/v1/targets/{target_id}/revisions"),
+    ("POST", "/v1/targets/{target_id}/revisions"),
+    ("GET", "/v1/targets/{target_id}/revisions/{revision_id}"),
+    ("POST", "/v1/targets/{target_id}/revisions/{revision_id}/approve"),
+    ("POST", "/v1/targets/{target_id}/revisions/{revision_id}/revoke"),
+    ("GET", "/v1/targets/{target_id}/auth-profiles"),
+    ("GET", "/v1/audits/{audit_id}/plan"),
 }
 EXPECTED_SERVICE_PATHS = {"/openapi.json", "/docs", "/docs/oauth2-redirect", "/redoc"}
 

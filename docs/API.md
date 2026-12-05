@@ -20,11 +20,11 @@
 |---|---|---|---|
 | GET | `/v1/lab-profiles` | 200 | Зарегистрированные учебные профили: `id`, `name`, `description`, `scenario_version`, `supported_modes`, `available` (без адресов, секретов и путей) — T-014 |
 | GET | `/v1/targets?limit=&offset=` | 200 | Список целей |
-| POST | `/v1/targets` | 201 | Создать цель: `{"name", "lab_profile_id"}` |
+| POST | `/v1/targets` | 201 | Создать цель: учебная `{"name", "lab_profile_id"}` (как в v0.1.0) или веб-цель `{"name", "target_type": "WEB_APPLICATION", "stand_id", "route_ids", "declaration": true}` — T-026 |
 | GET | `/v1/targets/{id}` | 200 | Цель |
 | PATCH | `/v1/targets/{id}` | 200 | Изменить `name` и/или `enabled`. Профиль цели неизменен |
 | GET | `/v1/audits?limit=&offset=` | 200 | Список аудитов |
-| POST | `/v1/audits` | 201 | Создать аудит в статусе `QUEUED`: `{"target_id", "mode"}` |
+| POST | `/v1/audits` | 201 | Создать аудит в статусе `QUEUED`: `{"target_id", "mode"}`; для веб-цели в режиме `GRAY_BOX` — ещё `auth_profile_id` (T-026) |
 | GET | `/v1/audits/{id}` | 200 | Аудит |
 | POST | `/v1/audits/{id}/start` | 202 | Запуск: `QUEUED → RUNNING` |
 | POST | `/v1/audits/{id}/cancel` | 200 / 202 | Отмена: `QUEUED` → `CANCELLED` (200); для `RUNNING` — запрос остановки (202, `cancel_requested: true`), статус станет `CANCELLED` после подтверждения исполнителем. Если исполнитель уже вернул результат, остановка уже запрошена по тайм-ауту или при завершении приложения либо начата финализация — 409 `INVALID_STATE_TRANSITION` |
@@ -38,6 +38,14 @@
 | GET | `/v1/comparisons/{id}/findings?group=&severity=&changed=&limit=&offset=` | 200 | Элементы сравнения находок — T-017 |
 | GET | `/v1/audits/{id}/report?format=&download=` | 200 | Отчёт по завершённому аудиту: HTML, PDF или JSON — T-019 |
 | GET | `/v1/comparisons/{id}/report?format=&download=` | 200 | Отчёт по сравнению: HTML, PDF или JSON — T-019 |
+| GET | `/v1/web-stands` | 200 | Стенды из манифестов оператора: `stand_id`, `display_name`, `manifest_digest`, маршруты (`route_id`, метод, шаблон пути), `auth_supported`. Без источника, значений параметров и секретов — T-026 |
+| GET | `/v1/targets/{id}/revisions` | 200 | Ревизии области веб-цели (новые сначала) — T-026 |
+| POST | `/v1/targets/{id}/revisions` | 201 | Новая ревизия `DRAFT`: `{"route_ids", "declaration": true}` — T-026 |
+| GET | `/v1/targets/{id}/revisions/{rev}` | 200 | Ревизия — T-026 |
+| POST | `/v1/targets/{id}/revisions/{rev}/approve` | 200 | `DRAFT → APPROVED` после допуска веб-исполнителем — T-026 |
+| POST | `/v1/targets/{id}/revisions/{rev}/revoke` | 200 | `APPROVED → REVOKED`; ответ `{revision, stop_requested}` — T-026 |
+| GET | `/v1/targets/{id}/auth-profiles` | 200 | Профили аутентификации веб-цели: только имя слота — T-026 |
+| GET | `/v1/audits/{id}/plan` | 200 | Неизменяемый план веб-аудита (`AuditPlan` и шаги); у учебного аудита — 404 — T-026 |
 | GET | `/health` | 200 | Проверка работоспособности |
 
 DELETE не реализован. Служебные маршруты FastAPI: `/openapi.json`, `/docs`, `/docs/oauth2-redirect`, `/redoc`.
@@ -52,7 +60,8 @@ DELETE не реализован. Служебные маршруты FastAPI: `
 
 ## Ответы
 
-Цель: `id, name, lab_profile_id, enabled, created_at`.
+Цель: `id, name, target_type, lab_profile_id, stand_id, enabled, created_at` (`target_type` и `stand_id`
+добавлены в T-026; у учебной цели `stand_id = null`, у веб-цели `lab_profile_id = null`).
 Аудит: `id, target_id, mode, status, created_at, started_at, finished_at, engine_version, scenario_version,
 error_code, cancel_requested`. Все даты — UTC (ISO 8601). Списки: `{items, total, limit, offset}`.
 
@@ -73,13 +82,14 @@ error_code, cancel_requested`. Все даты — UTC (ISO 8601). Списки:
 | 403 | `FORBIDDEN_HOST`, `FORBIDDEN_ORIGIN` |
 | 404 | `NOT_FOUND` |
 | 405 | `METHOD_NOT_ALLOWED` |
-| 409 | `TARGET_NAME_CONFLICT`, `TARGET_DISABLED`, `LAB_PROFILE_UNAVAILABLE`, `INVALID_STATE_TRANSITION`, `AUDIT_ALREADY_RUNNING`, `RESULTS_NOT_AVAILABLE`, `AUDITS_INCOMPATIBLE`, `COMPARISON_VERSION_UNSUPPORTED` |
+| 409 | `TARGET_NAME_CONFLICT`, `TARGET_DISABLED`, `LAB_PROFILE_UNAVAILABLE`, `INVALID_STATE_TRANSITION`, `AUDIT_ALREADY_RUNNING`, `RESULTS_NOT_AVAILABLE`, `AUDITS_INCOMPATIBLE`, `COMPARISON_VERSION_UNSUPPORTED`, `NOT_WEB_TARGET`, `REVISION_STATE_CONFLICT`, `SCOPE_ALREADY_APPROVED`, `SCOPE_NOT_APPROVED`, `MANIFEST_MISMATCH`, `ADMISSION_REJECTED` |
 | 413 | `PAYLOAD_TOO_LARGE` |
-| 422 | `VALIDATION_ERROR`, `UNKNOWN_LAB_PROFILE` |
+| 422 | `VALIDATION_ERROR`, `UNKNOWN_LAB_PROFILE`, `UNKNOWN_STAND`, `UNKNOWN_ROUTE`, `ROUTE_LIMIT_EXCEEDED`, `AUTH_NOT_SUPPORTED`, `AUTH_PROFILE_REQUIRED`, `AUTH_PROFILE_INVALID` |
 | 500 | `INTERNAL_ERROR` |
 | 503 | `EXECUTOR_UNAVAILABLE`, `CONTROLLER_NOT_READY`, `CONTROLLER_BLOCKED` |
 
-Коды завершения аудита (`Audit.error_code`): `AUDIT_TIMEOUT`, `AUDIT_INTERRUPTED`, `EXECUTOR_ERROR`, `EXECUTOR_START_FAILED`.
+Коды завершения аудита (`Audit.error_code`): `AUDIT_TIMEOUT`, `AUDIT_INTERRUPTED`, `EXECUTOR_ERROR`, `EXECUTOR_START_FAILED`,
+`SCOPE_REVOKED` (T-026; ставит только backend после подтверждённой остановки, исполнитель вернуть его не может).
 
 ## Защита API
 
@@ -313,3 +323,33 @@ GET /v1/audits/{id}/report?format=docx
 восстановление выполнено. Иначе — 503 `CONTROLLER_NOT_READY`. Если итог аудита не удалось надёжно записать
 или неизвестно, был ли запущен исполнитель, управляющий процесс блокируется: 503 `CONTROLLER_BLOCKED`
 до перезапуска backend (см. `ARCHITECTURE.md` §7).
+
+## Веб-цели и область аудита (T-026, D-025)
+
+Реализован backend-контроль области; реального веб-исполнителя нет до T-027, поэтому в рабочей
+конфигурации утверждение ревизии и запуск веб-аудита возвращают `503 EXECUTOR_UNAVAILABLE`.
+
+- **Манифесты.** Оператор кладёт манифесты `web-stand/1` в каталог `NULLTRACE_WEB_MANIFESTS_DIR`
+  (не больше 32 файлов `*.json`, по 256 КиБ). Загрузка «всё или ничего»: ошибка любого манифеста
+  останавливает запуск backend. Без переменной веб-стендов нет (`/v1/web-stands` — пустой список).
+- **API не принимает URL.** Цель задаётся только `stand_id` и `route_ids` из манифеста; поля `url`,
+  `origin`, `host`, шаблоны путей и значения параметров отклоняются (422, введённые значения не
+  возвращаются и не журналируются). Маршрутов в ревизии — от 1 до 200, без повторов.
+- **Декларация.** `declaration: true` обязательна; это заявление пользователя, а не доказательство
+  права на проверку (`declaration_note` в ответе).
+- **Ревизии.** `DRAFT → APPROVED → REVOKED`; `REVOKED → APPROVED` невозможен. У цели не больше одной
+  `APPROVED`-ревизии. Утверждение требует допуска веб-исполнителем (стенд, digest манифеста, маршруты);
+  отказ — `409 ADMISSION_REJECTED`, недоступность — `503`, ревизия остаётся `DRAFT`. Маршруты ревизии
+  выдаются в порядке `route_id`.
+- **Аудит веб-цели** создаётся только при `APPROVED`-ревизии (`409 SCOPE_NOT_APPROVED`) и совпадении
+  digest манифеста (`409 MANIFEST_MISMATCH`). Вместе с аудитом в одной транзакции создаётся неизменяемый
+  план: `BLACK_BOX` — маршруты в порядке манифеста; `GRAY_BOX` — `AUTH_LOGIN`, `AUTH_VERIFY`, маршруты,
+  `AUTH_LOGOUT`, `AUTH_POST_LOGOUT_VERIFY` (нужен `auth_profile_id` этой цели; у стенда без
+  аутентификации — `422 AUTH_NOT_SUPPORTED`).
+- **Запуск** проверяет `APPROVED`-ревизию плана в той же транзакции, что и переход `QUEUED → RUNNING`.
+  Веб-задание передаётся только веб-исполнителю, никогда — лабораторному.
+- **Отзыв** (REQ-110): `RUNNING`-аудитам ревизии запрашивается остановка (`stop_requested`); итог
+  `FAILED / SCOPE_REVOKED` записывается только после подтверждения остановки исполнителем, результатов нет.
+  Аудиты `QUEUED` по отозванной ревизии не запускаются.
+- Приём результатов веб-аудита — T-028/T-029: до этого итог `COMPLETED` веб-исполнителя записывается как
+  `FAILED / EXECUTOR_ERROR`.

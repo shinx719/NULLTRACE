@@ -31,6 +31,7 @@ from nulltrace.api.comparison_routes import router as comparison_router
 from nulltrace.api.errors import install_error_handlers
 from nulltrace.api.report_routes import router as report_router
 from nulltrace.api.routes import router as v1_router
+from nulltrace.api.scope_routes import router as scope_router
 from nulltrace.api.security import ApiGuardMiddleware
 from nulltrace.audits.executor import AuditExecutor, UnavailableExecutor
 from nulltrace.audits.results import ResultsService
@@ -44,6 +45,8 @@ from nulltrace.db.engine import make_engine, make_session_factory
 from nulltrace.db.location import canonical_sqlite_url, resolve_sqlite_database
 from nulltrace.lab.runner_client import LabRunnerExecutor, RunnerClient, UnixSocketTransport
 from nulltrace.reports.service import ReportService
+from nulltrace.web.executor import WebAuditExecutor
+from nulltrace.web.manifest import ManifestRegistry
 
 log = logging.getLogger("nulltrace")
 
@@ -60,15 +63,30 @@ def _default_executor(settings: Settings) -> AuditExecutor:
     return UnavailableExecutor()
 
 
-def create_app(settings: Settings | None = None, executor: AuditExecutor | None = None) -> FastAPI:
+def create_app(
+    settings: Settings | None = None,
+    executor: AuditExecutor | None = None,
+    web_executor: WebAuditExecutor | None = None,
+) -> FastAPI:
     settings = settings or load_settings()
     # B1: один канонический путь к файлу БД для движка и для блокировки. Неподдерживаемый URL
     # (память, URI-режим, параметры) отклоняется здесь, при старте.
     database_path = resolve_sqlite_database(settings.database_url)
     engine = make_engine(canonical_sqlite_url(database_path))  # соединение открывается лениво
     factory = make_session_factory(engine)
-    runner = AuditRunner(executor or _default_executor(settings), factory, settings.audit_timeout_s)
-    service = AuditService(factory, runner)
+    runner = AuditRunner(
+        executor or _default_executor(settings),
+        factory,
+        settings.audit_timeout_s,
+        web_executor=web_executor,  # T-026: только тестовый; по умолчанию недоступен (T-027)
+    )
+    # Манифесты стендов загружаются при старте (всё-или-ничего): ошибка — отказ запуска.
+    manifests = (
+        ManifestRegistry.from_directory(settings.web_manifests_dir)
+        if settings.web_manifests_dir is not None
+        else ManifestRegistry()
+    )
+    service = AuditService(factory, runner, manifests)
     controller_lock = ControllerLock(lock_path_for_database(settings.database_url))
 
     @asynccontextmanager
@@ -117,6 +135,7 @@ def create_app(settings: Settings | None = None, executor: AuditExecutor | None 
         return HealthResponse(status="ok", service="nulltrace-backend", version=__version__)
 
     app.include_router(v1_router)
+    app.include_router(scope_router)
     app.include_router(comparison_router)
     app.include_router(report_router)
     return app
