@@ -18,6 +18,12 @@ EXPECTED_TABLES = {
     "finding",
     "finding_occurrence",
     "comparison",
+    # T-025 (миграция 0004, D-025): веб-цели — области, профили аутентификации, планы аудита.
+    "scope_policy_revision",
+    "scope_route",
+    "authentication_profile",
+    "audit_plan",
+    "audit_plan_step",
     "alembic_version",
 }
 

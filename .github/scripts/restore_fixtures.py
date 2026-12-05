@@ -7,8 +7,8 @@
 
     python restore_fixtures.py <вид> <путь.db> [маркер]
 
-Виды: current, old, unknown, newer, corrupt, fk, migfail, vtab, trigger,
-check (ослабленное CHECK-ограничение).
+Виды: current, old, v010 (схема выпуска v0.1.0, ревизия 0003), unknown, newer, corrupt, fk, migfail,
+vtab, trigger, check (ослабленное CHECK-ограничение).
 """
 
 from __future__ import annotations
@@ -24,6 +24,7 @@ from nulltrace.db.migrate import upgrade
 KINDS = (
     "current",
     "old",
+    "v010",
     "unknown",
     "newer",
     "corrupt",
@@ -34,6 +35,10 @@ KINDS = (
     "check",
 )
 OLD_REVISION = "0002"
+V010_REVISION = "0003"  # схема выпуска v0.1.0 (тег v0.1.0)
+# Ревизия «из будущей версии»: неизвестна ни одной выпущенной версии (с 0004 прежнее значение
+# '0004' стало известной ревизией — T-025).
+NEWER_REVISION = "9999"
 TS = "2026-12-04 10:00:00.000000"
 TS_END = "2026-12-04 10:01:00.000000"
 
@@ -87,6 +92,10 @@ def build(kind: str, path: Path, marker: str = "RESTORE-FIXTURE") -> None:
         raise ValueError(f"неизвестный вид: {kind}")
     path.unlink(missing_ok=True)
     url = sqlite_url_for(path)
+    if kind == "v010":
+        upgrade(url, V010_REVISION)
+        _seed(path, marker)
+        return
     if kind in ("old", "migfail"):
         upgrade(url, OLD_REVISION)
         # До 0003 дубликат пары допустим; миграция 0003 (уникальный индекс) на нём падает.
@@ -101,7 +110,7 @@ def build(kind: str, path: Path, marker: str = "RESTORE-FIXTURE") -> None:
         elif kind == "newer":
             # Копия «из будущей версии»: лишняя таблица и ревизия-потомок текущего head.
             conn.execute("CREATE TABLE future_feature (id INTEGER PRIMARY KEY)")
-            conn.execute("UPDATE alembic_version SET version_num = '0004'")
+            conn.execute("UPDATE alembic_version SET version_num = ?", (NEWER_REVISION,))
         elif kind == "vtab":
             # Виртуальная таблица FTS5 (модуль с уязвимостями без исправления в Debian 13).
             conn.execute("CREATE VIRTUAL TABLE note_search USING fts5(body)")

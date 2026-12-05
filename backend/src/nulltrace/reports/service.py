@@ -173,6 +173,9 @@ def _audit_info(a: Audit) -> AuditInfo:
 
 
 def _target_info(t: Target) -> TargetInfo:
+    # Отчёты v1 — только для целей TRAINING_LAB; отчёты по веб-аудитам — nulltrace-report/2 (T-029).
+    if t.lab_profile_id is None:
+        raise AppError(ErrorCode.INTERNAL_ERROR)
     return TargetInfo(id=t.id, name=t.name, lab_profile_id=t.lab_profile_id)
 
 
