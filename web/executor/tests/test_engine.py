@@ -353,7 +353,7 @@ def test_instances_differ_after_restart_and_old_job_is_not_resent() -> None:
         (RunReport(p.State.FAILED, p.ResultError.AREA_CHANGED, 2, 1), "FAILED", "AREA_CHANGED", 1),
         (RunReport(p.State.FAILED, None, 2, 1), "FAILED", "INTERNAL", 0),  # FAILED без кода
         (RunReport(p.State.FAILED, p.ResultError.STEP_FAILED, 2, -1), "FAILED", "INTERNAL", 0),
-        (RunReport(p.State.STOPPED, None, 2, 1), "FAILED", "INTERNAL", 0),  # не итог Runner
+        (RunReport(p.State.STOPPED, None, 2, 1), "FAILED", "INTERNAL", 0),  # без запроса stop
         (RunReport(p.State.COMPLETED, None, True, True), "FAILED", "INTERNAL", 0),  # bool
     ],
 )
@@ -565,3 +565,69 @@ def test_busy_does_not_consume_ticket_and_known_audit_needs_no_ticket() -> None:
     gate.reason = p.ErrorCode.AREA_UNCONFIRMED  # билета нет
     assert submit(engine, job).fields["duplicate"]  # известный audit_id без билета
     finish(engine, runner)
+
+
+class SteppingRunner:
+    """Выполняет шаги плана по одному; при остановке — STOPPED с фактическим числом шагов."""
+
+    def __init__(self, stop_after: int, report_state: p.State = p.State.STOPPED) -> None:
+        self.stop_after = stop_after
+        self.reached = threading.Event()
+        self.report_state = report_state
+
+    def __call__(
+        self, job: p.Job, stop: threading.Event, progress: Callable[[int, int], None]
+    ) -> RunReport:
+        total = len(job.route_ids)
+        done = 0
+        for _ in job.route_ids:
+            if stop.is_set():
+                break
+            done += 1
+            progress(done, total)
+            if done == self.stop_after:
+                self.reached.set()
+                stop.wait(TIMEOUT)  # ждёт запроса остановки
+        if stop.is_set():
+            error = p.ResultError.STEP_FAILED if self.report_state is p.State.FAILED else None
+            return RunReport(self.report_state, error, total, done)
+        return RunReport(p.State.COMPLETED, None, total, done)
+
+
+def test_stop_after_some_routes_reports_actual_counters() -> None:
+    """Review #5: штатная досрочная остановка — STOPPED с фактическими счётчиками."""
+    runner = SteppingRunner(stop_after=2)
+    cfg = EngineConfig("catalog", ("web-policy/1",), "web-executor-0.2.0", 10)
+    engine = WebEngine(cfg, FakeGate(), runner)
+    job = make_job(route_ids=("a", "b", "c", "d"))
+    submit(engine, job)
+    assert runner.reached.wait(TIMEOUT)
+    assert op(engine, "status", job.audit_id).fields["state"] == "RUNNING"
+    op(engine, "stop", job.audit_id)
+    assert engine.wait_idle(TIMEOUT)
+    result = op(engine, "result", job.audit_id).fields
+    assert result == {
+        "audit_id": str(job.audit_id),
+        "state": "STOPPED",
+        "outcome": "STOPPED",
+        "error_code": None,
+        "steps_total": 4,
+        "steps_done": 2,
+    }
+
+
+def test_failure_during_stop_is_not_hidden() -> None:
+    runner = SteppingRunner(stop_after=1, report_state=p.State.FAILED)
+    cfg = EngineConfig("catalog", ("web-policy/1",), "web-executor-0.2.0", 10)
+    engine = WebEngine(cfg, FakeGate(), runner)
+    job = make_job(route_ids=("a", "b"))
+    submit(engine, job)
+    assert runner.reached.wait(TIMEOUT)
+    op(engine, "stop", job.audit_id)
+    assert engine.wait_idle(TIMEOUT)
+    result = op(engine, "result", job.audit_id).fields
+    assert (result["outcome"], result["error_code"], result["steps_done"]) == (
+        "FAILED",
+        "STEP_FAILED",
+        1,
+    )

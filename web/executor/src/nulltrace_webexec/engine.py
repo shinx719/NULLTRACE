@@ -39,7 +39,7 @@ log = logging.getLogger("nulltrace_webexec.engine")
 
 @dataclass(frozen=True, slots=True)
 class RunReport:
-    """Итог `Runner`: `COMPLETED` или `FAILED` (остановку учитывает движок)."""
+    """Итог `Runner`: `COMPLETED`, `FAILED` или `STOPPED` (только после запрошенной остановки)."""
 
     state: State
     error: ResultError | None
@@ -118,8 +118,14 @@ class EngineConfig:
 
 
 class WebEngine:
-    def __init__(self, config: EngineConfig, gate: Gate, runner: Runner) -> None:
-        self.instance = uuid.uuid4()
+    def __init__(
+        self,
+        config: EngineConfig,
+        gate: Gate,
+        runner: Runner,
+        instance: uuid.UUID | None = None,
+    ) -> None:
+        self.instance = instance or uuid.uuid4()  # новый при каждом запуске процесса (C1)
         self._config = config
         self._gate = gate
         self._runner = runner
@@ -325,7 +331,7 @@ class WebEngine:
     def _finalize(record: Record, report: RunReport | None, stopped: bool) -> None:
         """Конечное состояние (под `_lock`). Некорректный итог — FAILED/INTERNAL, без нормализации
         счётчиков в успешный исход (V2-07); остановка не скрывает FAILED."""
-        if report is not None and _valid_report(report, record.steps_total):
+        if report is not None and _valid_report(report, record.steps_total, stopped):
             state, error, done = report.state, report.error, report.steps_done
         else:
             state, error, done = State.FAILED, ResultError.INTERNAL, record.steps_done
@@ -345,10 +351,13 @@ def _count(done: object, total: object) -> bool:
     return type(done) is int and type(total) is int and 0 <= done <= total
 
 
-def _valid_report(report: RunReport, expected: int) -> bool:
-    """Итог допустим: COMPLETED — все шаги, без кода; FAILED — с кодом; счётчики — по плану."""
+def _valid_report(report: RunReport, expected: int, stopped: bool) -> bool:
+    """Итог допустим: COMPLETED — все шаги, без кода; FAILED — с кодом; STOPPED — только после
+    запрошенной остановки, без кода, с фактическим числом шагов; счётчики — по плану (review #5)."""
     if report.steps_total != expected or not _count(report.steps_done, report.steps_total):
         return False
     if report.state is State.COMPLETED:
         return report.error is None and report.steps_done == report.steps_total >= 1
+    if report.state is State.STOPPED:
+        return stopped and report.error is None
     return report.state is State.FAILED and isinstance(report.error, ResultError)

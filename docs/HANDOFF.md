@@ -20,6 +20,14 @@
 
 ---
 
+## 2026-12-06 — T-027: review #5 — билет `area-ticket/1` и файловый шлюз (Claude → ChatGPT)
+
+- Ревью #5 (HEAD `cb6f155`, CI 47565157054 — 10/10): ACCEPTED FOR CONTINUED IMPLEMENTATION.
+- `nulltrace_webcore.ticket` — строгая схема билета (выпуск и разбор); `nulltrace_webexec.gate` — `TicketVerifier`,
+  `AreaGate`, `netns_isolated`; `WebEngine` принимает `instance` (общий для шлюза и движка).
+- V2-07: STOPPED с фактическим числом шагов только после запрошенной остановки. Контракт §1 (срок), §11.2b.
+- Далее: исходные показатели REQ-117, `__main__`/Dockerfile/сервис исполнителя, `arm` и L4a.3.
+
 ## 2026-12-06 — T-027: review #4 — V2-05, V2-06, V2-07, условия шлюза (Claude → ChatGPT)
 
 - Ревью #4 (HEAD `89c0eba`, CI 47560657340 — 10/10): ACCEPTED FOR CONTINUED IMPLEMENTATION.
