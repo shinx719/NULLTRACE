@@ -74,7 +74,18 @@ def _scalar(sql: str) -> int:
 
 
 def _require_fk_off() -> None:
-    if not context.is_offline_mode() and _scalar("PRAGMA foreign_keys") != 0:
+    """Только online-режим `nulltrace.db.migrate` с выключенными внешними ключами.
+
+    Offline-режим Alembic (генерация SQL, `--sql`) не входит в контракт NULLTRACE: в нём нельзя
+    проверить число скопированных строк, `foreign_key_check` перед фиксацией и запрет понижения
+    при наличии веб-данных (ревью T-025 #1, п. 6) — миграция 0004 в нём отказывает.
+    """
+    if context.is_offline_mode():
+        raise RuntimeError(
+            "миграция 0004 не поддерживает offline-режим (генерацию SQL): обязательные проверки "
+            "данных и внешних ключей в нём невозможны; используйте nulltrace.db.migrate"
+        )
+    if _scalar("PRAGMA foreign_keys") != 0:
         raise RuntimeError(
             "миграция 0004 пересоздаёт таблицу target: внешние ключи должны быть выключены "
             "(nulltrace.db.migrations.env)"
@@ -99,15 +110,13 @@ def _target_type(final_name: str | None = None) -> sa.Enum:
 
 
 def _check_rows(expected: int, table: str) -> None:
-    if context.is_offline_mode():
-        return
     copied = _scalar(f'SELECT count(*) FROM "{table}"')  # noqa: S608 - имя из констант
     if copied != expected:
         raise RuntimeError(f"миграция 0004: скопировано строк target {copied} из {expected}")
 
 
 def _rebuild_target_new() -> None:
-    before = 0 if context.is_offline_mode() else _scalar("SELECT count(*) FROM target")
+    before = _scalar("SELECT count(*) FROM target")
     op.create_table(
         TMP_TARGET,
         sa.Column("id", sa.Uuid(), nullable=False),
@@ -177,7 +186,8 @@ def _create_web_tables() -> None:
             "target_type = 'WEB_APPLICATION'", name=op.f("ck_scope_policy_revision_web_target_only")
         ),
         sa.CheckConstraint(
-            "revision_no >= 1", name=op.f("ck_scope_policy_revision_revision_no_positive")
+            "typeof(revision_no) = 'integer' AND revision_no >= 1",
+            name=op.f("ck_scope_policy_revision_revision_no_positive"),
         ),
         sa.CheckConstraint(
             DIGEST.format(c="manifest_digest"),
@@ -355,7 +365,10 @@ def _create_web_tables() -> None:
         sa.Column("method", _enum("method", *METHODS), nullable=False),
         sa.Column("path_template", sa.String(length=2048), nullable=False),
         sa.Column("expected_status", sa.Integer(), nullable=True),
-        sa.CheckConstraint("ordinal >= 1", name=op.f("ck_audit_plan_step_ordinal_positive")),
+        sa.CheckConstraint(
+            "typeof(ordinal) = 'integer' AND ordinal >= 1",
+            name=op.f("ck_audit_plan_step_ordinal_positive"),
+        ),
         sa.CheckConstraint(
             f"route_id IS NULL OR ({MANIFEST_ID.format(c='route_id')})",
             name=op.f("ck_audit_plan_step_route_id_format"),
@@ -367,7 +380,8 @@ def _create_web_tables() -> None:
         sa.CheckConstraint(
             "(role = 'ROUTE' AND route_id IS NOT NULL AND expected_status IS NULL"
             " AND method IN ('GET', 'HEAD'))"
-            " OR (role <> 'ROUTE' AND route_id IS NULL AND expected_status BETWEEN 100 AND 599"
+            " OR (role <> 'ROUTE' AND route_id IS NULL AND expected_status IS NOT NULL"
+            " AND typeof(expected_status) = 'integer' AND expected_status BETWEEN 100 AND 599"
             " AND method IN ('GET', 'HEAD', 'POST'))",
             name=op.f("ck_audit_plan_step_role_consistency"),
         ),
@@ -397,14 +411,13 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     _require_fk_off()
-    if not context.is_offline_mode():
-        web = _scalar("SELECT count(*) FROM target WHERE target_type <> 'TRAINING_LAB'")
-        plans = _scalar("SELECT count(*) FROM audit_plan")
-        if web or plans:
-            raise RuntimeError(
-                "понижение 0004 → 0003 невозможно: в БД есть веб-цели или планы аудита; "
-                "используйте резервную копию, сделанную до обновления"
-            )
+    web = _scalar("SELECT count(*) FROM target WHERE target_type <> 'TRAINING_LAB'")
+    plans = _scalar("SELECT count(*) FROM audit_plan")
+    if web or plans:
+        raise RuntimeError(
+            "понижение 0004 → 0003 невозможно: в БД есть веб-цели или планы аудита; "
+            "используйте резервную копию, сделанную до обновления"
+        )
     op.drop_index("uq_audit_plan_step_route", table_name="audit_plan_step")
     op.drop_table("audit_plan_step")
     op.drop_index("ix_audit_plan_auth_profile_id", table_name="audit_plan")
@@ -416,7 +429,7 @@ def downgrade() -> None:
     op.drop_table("scope_policy_revision")
     op.drop_index("uq_audit_id_target_id_mode", table_name="audit")
 
-    before = 0 if context.is_offline_mode() else _scalar("SELECT count(*) FROM target")
+    before = _scalar("SELECT count(*) FROM target")
     op.create_table(
         "_target_0003",
         sa.Column("id", sa.Uuid(), nullable=False),

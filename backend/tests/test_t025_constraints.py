@@ -413,23 +413,12 @@ def test_plan_step_role_consistency(db: sqlite3.Connection) -> None:
         {"expected_status": 200},
         {"route_id": "Bad_Route"},
         {"path": "/catalog?x=1"},
-        {"role": "AUTH_LOGIN", "method": "POST", "path": "/login"},  # без expected_status
         {"role": "AUTH_LOGIN", "method": "POST", "path": "/login", "expected_status": 302},
-        {
-            "role": "AUTH_LOGIN",
-            "route_id": None,
-            "method": "DELETE",
-            "path": "/login",
-            "expected_status": 302,
-        },
-        {"role": "AUTH_VERIFY", "route_id": None, "expected_status": 99},
         {"role": "UNKNOWN", "route_id": None, "expected_status": 200},
     ]
     for n, kwargs in enumerate(bad, start=10):
         with pytest.raises(sqlite3.IntegrityError):
             _step(db, audit, n, **kwargs)  # type: ignore[arg-type]
-    with pytest.raises(sqlite3.IntegrityError):
-        _step(db, audit, 0)
     _step(db, audit, 1, "AUTH_LOGIN", None, "POST", "/login", 302)
     _step(db, audit, 2, "AUTH_VERIFY", None, "GET", "/account", 200)
     _step(db, audit, 3)
@@ -440,6 +429,113 @@ def test_plan_step_role_consistency(db: sqlite3.Connection) -> None:
         _step(db, audit, 7)
     with pytest.raises(sqlite3.IntegrityError):  # повтор порядкового номера
         _step(db, audit, 3, route_id="catalog-other")
+
+
+# Ревью T-025 #1, M1: каждый отрицательный случай отличается от корректной строки одним полем и
+# отклоняется именно ожидаемым CHECK (имя ограничения в сообщении SQLite). NULL в CHECK SQLite
+# считается выполненным условием, дробные значения столбца INTEGER сохраняются как REAL.
+
+AUTH_STEP: dict[str, object] = {
+    "ordinal": 1,
+    "role": "AUTH_VERIFY",
+    "route_id": None,
+    "method": "GET",
+    "path_template": "/account",
+    "expected_status": 200,
+}
+ROUTE_STEP: dict[str, object] = {
+    "ordinal": 1,
+    "role": "ROUTE",
+    "route_id": "catalog-list",
+    "method": "GET",
+    "path_template": "/catalog",
+    "expected_status": None,
+}
+ROLE = "ck_audit_plan_step_role_consistency"
+ORDINAL = "ck_audit_plan_step_ordinal_positive"
+
+
+@pytest.fixture
+def plan_audit(db: sqlite3.Connection) -> str:
+    tid = _web_target(db)
+    audit = _audit(db, tid)
+    _plan(db, audit, tid, _revision(db, tid))
+    return audit
+
+
+def _insert_step(conn: sqlite3.Connection, audit_id: str, row: dict[str, object]) -> None:
+    conn.execute(
+        "INSERT INTO audit_plan_step (audit_id, ordinal, role, route_id, method, path_template,"
+        " expected_status) VALUES (:audit_id, :ordinal, :role, :route_id, :method,"
+        " :path_template, :expected_status)",
+        {"audit_id": audit_id, **row},
+    )
+
+
+def _accepted_then_removed(conn: sqlite3.Connection, audit_id: str, row: dict[str, object]) -> None:
+    """Базовая строка корректна: вставка проходит (затем удаляется, чтобы не мешать)."""
+    _insert_step(conn, audit_id, row)
+    conn.execute("DELETE FROM audit_plan_step WHERE audit_id = ?", (audit_id,))
+
+
+@pytest.mark.parametrize(
+    ("base", "change", "constraint"),
+    [
+        (AUTH_STEP, {"expected_status": None}, ROLE),
+        (AUTH_STEP, {"expected_status": 200.5}, ROLE),
+        (AUTH_STEP, {"expected_status": "abc"}, ROLE),
+        (AUTH_STEP, {"expected_status": 99}, ROLE),
+        (AUTH_STEP, {"expected_status": 600}, ROLE),
+        (AUTH_STEP, {"route_id": "catalog-list"}, ROLE),
+        (AUTH_STEP, {"method": "DELETE"}, ROLE),
+        ({**AUTH_STEP, "role": "AUTH_LOGIN", "method": "POST"}, {"expected_status": None}, ROLE),
+        (ROUTE_STEP, {"expected_status": 200}, ROLE),
+        (ROUTE_STEP, {"route_id": None}, ROLE),
+        (ROUTE_STEP, {"method": "POST"}, ROLE),
+        (ROUTE_STEP, {"ordinal": 1.5}, ORDINAL),
+        (ROUTE_STEP, {"ordinal": 0}, ORDINAL),
+        (ROUTE_STEP, {"ordinal": -1}, ORDINAL),
+        (ROUTE_STEP, {"ordinal": "x"}, ORDINAL),
+    ],
+)
+def test_plan_step_single_field_rejected_by_expected_check(
+    db: sqlite3.Connection,
+    plan_audit: str,
+    base: dict[str, object],
+    change: dict[str, object],
+    constraint: str,
+) -> None:
+    _accepted_then_removed(db, plan_audit, base)
+    with pytest.raises(sqlite3.IntegrityError, match=f"CHECK constraint failed: {constraint}$"):
+        _insert_step(db, plan_audit, {**base, **change})
+
+
+@pytest.mark.parametrize("status", [100, 200, 302, 599, 200.0, "302"])
+def test_plan_step_auth_expected_status_valid(
+    db: sqlite3.Connection, plan_audit: str, status: object
+) -> None:
+    """Границы диапазона; 200.0 и '302' приводятся SQLite к INTEGER (affinity) и допустимы."""
+    _insert_step(db, plan_audit, {**AUTH_STEP, "expected_status": status})
+    row = db.execute("SELECT typeof(expected_status) FROM audit_plan_step").fetchone()
+    assert row == ("integer",)
+
+
+@pytest.mark.parametrize(
+    ("change", "constraint"),
+    [
+        ({"no": 1.5}, "ck_scope_policy_revision_revision_no_positive"),
+        ({"no": 0}, "ck_scope_policy_revision_revision_no_positive"),
+        ({"no": "x"}, "ck_scope_policy_revision_revision_no_positive"),
+    ],
+)
+def test_revision_no_must_be_positive_integer(
+    db: sqlite3.Connection, change: dict[str, object], constraint: str
+) -> None:
+    tid = _web_target(db)
+    rid = _revision(db, tid, 1)
+    db.execute("DELETE FROM scope_policy_revision WHERE id = ?", (rid,))
+    with pytest.raises(sqlite3.IntegrityError, match=f"CHECK constraint failed: {constraint}$"):
+        _revision(db, tid, **change)  # type: ignore[arg-type]
 
 
 # --- ORM и совместимость -----------------------------------------------------------------------

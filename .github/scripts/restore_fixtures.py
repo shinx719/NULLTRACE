@@ -8,7 +8,8 @@
     python restore_fixtures.py <вид> <путь.db> [маркер]
 
 Виды: current, old, v010 (схема выпуска v0.1.0, ревизия 0003), unknown, newer, corrupt, fk, migfail,
-vtab, trigger, check (ослабленное CHECK-ограничение).
+vtab, trigger, check (ослабленное CHECK-ограничение), ixapproved, ixroute, ixrunning (изменённое
+условие частичного уникального индекса, T-025).
 """
 
 from __future__ import annotations
@@ -33,7 +34,23 @@ KINDS = (
     "vtab",
     "trigger",
     "check",
+    "ixapproved",
+    "ixroute",
+    "ixrunning",
 )
+# Ослабленные частичные уникальные индексы (ревью T-025 #1, M2): то же имя и те же столбцы,
+# другое условие WHERE — compare_metadata и integrity_check такую копию не отличают от эталона.
+WEAKENED_INDEXES = {
+    "ixapproved": (
+        "uq_scope_policy_revision_single_approved",
+        "scope_policy_revision (target_id) WHERE status = 'REVOKED'",
+    ),
+    "ixroute": (
+        "uq_audit_plan_step_route",
+        "audit_plan_step (audit_id, route_id) WHERE role = 'AUTH_LOGIN'",
+    ),
+    "ixrunning": ("uq_audit_single_running", "audit (status) WHERE status = 'QUEUED'"),
+}
 OLD_REVISION = "0002"
 V010_REVISION = "0003"  # схема выпуска v0.1.0 (тег v0.1.0)
 # Ревизия «из будущей версии»: неизвестна ни одной выпущенной версии (с 0004 прежнее значение
@@ -128,6 +145,10 @@ def build(kind: str, path: Path, marker: str = "RESTORE-FIXTURE") -> None:
             conn.execute("PRAGMA writable_schema = OFF")
             if changed != 1:
                 raise RuntimeError("CHECK-ограничение длины имени цели не найдено")
+        elif kind in WEAKENED_INDEXES:
+            name, definition = WEAKENED_INDEXES[kind]
+            conn.execute(f"DROP INDEX {name}")
+            conn.execute(f"CREATE UNIQUE INDEX {name} ON {definition}")
         elif kind == "fk":
             conn.execute("PRAGMA foreign_keys = OFF")
             _audit(conn, uuid.uuid4().hex, "BLACK_BOX")

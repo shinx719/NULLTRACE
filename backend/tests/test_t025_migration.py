@@ -328,3 +328,42 @@ def test_v010_insert_without_target_type_is_training_lab(v010: Path) -> None:
     finally:
         conn.close()
     assert row == ("TRAINING_LAB", None)
+
+
+@pytest.mark.parametrize(
+    ("revisions", "action"), [("0003:0004", "upgrade"), ("0004:0003", "downgrade")]
+)
+def test_offline_sql_mode_refused_for_0004(
+    tmp_path: Path, revisions: str, action: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Ревью T-025 #1, п. 6: offline-режим не обходит проверки FK, строк и запрета понижения."""
+    from alembic import command
+
+    from nulltrace.db.migrate import alembic_config
+
+    path = tmp_path / "offline.db"
+    cfg = alembic_config(sqlite_url_for(path))
+    with pytest.raises(RuntimeError, match="не поддерживает offline-режим"):
+        getattr(command, action)(cfg, revisions, sql=True)
+    assert "DROP TABLE target" not in capsys.readouterr().out
+    assert not path.exists()  # offline-режим к БД не подключается
+
+
+def test_model_schema_matches_migrated_schema(tmp_path: Path) -> None:
+    """CHECK и индексы (включая условия частичных индексов) моделей = результат миграций."""
+    from nulltrace.db import Base, make_engine
+    from nulltrace.db.restore import _check_constraints, _index_definitions
+
+    migrated, created = tmp_path / "migrated.db", tmp_path / "created.db"
+    upgrade(sqlite_url_for(migrated))
+    engine = make_engine(sqlite_url_for(created))
+    try:
+        Base.metadata.create_all(engine)
+    finally:
+        engine.dispose()
+    assert _check_constraints(created) == {
+        t: c for t, c in _check_constraints(migrated).items() if t != "alembic_version"
+    }
+    assert _index_definitions(created) == [
+        ix for ix in _index_definitions(migrated) if ix[0] != "alembic_version"
+    ]

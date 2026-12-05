@@ -487,7 +487,9 @@ class ScopePolicyRevision(Base):
             ondelete="RESTRICT",
         ),
         CheckConstraint("target_type = 'WEB_APPLICATION'", name="web_target_only"),
-        CheckConstraint("revision_no >= 1", name="revision_no_positive"),
+        CheckConstraint(
+            "typeof(revision_no) = 'integer' AND revision_no >= 1", name="revision_no_positive"
+        ),
         CheckConstraint(_digest_check("manifest_digest"), name="manifest_digest_format"),
         CheckConstraint("declaration = 1", name="declaration_given"),
         CheckConstraint(
@@ -674,7 +676,7 @@ class AuditPlanStep(Base):
 
     __tablename__ = "audit_plan_step"
     __table_args__ = (
-        CheckConstraint("ordinal >= 1", name="ordinal_positive"),
+        CheckConstraint("typeof(ordinal) = 'integer' AND ordinal >= 1", name="ordinal_positive"),
         CheckConstraint(
             f"route_id IS NULL OR ({_manifest_id_check('route_id')})", name="route_id_format"
         ),
@@ -682,7 +684,8 @@ class AuditPlanStep(Base):
         CheckConstraint(
             "(role = 'ROUTE' AND route_id IS NOT NULL AND expected_status IS NULL"
             " AND method IN ('GET', 'HEAD'))"
-            " OR (role <> 'ROUTE' AND route_id IS NULL AND expected_status BETWEEN 100 AND 599"
+            " OR (role <> 'ROUTE' AND route_id IS NULL AND expected_status IS NOT NULL"
+            " AND typeof(expected_status) = 'integer' AND expected_status BETWEEN 100 AND 599"
             " AND method IN ('GET', 'HEAD', 'POST'))",
             name="role_consistency",
         ),

@@ -21,6 +21,12 @@ def _url() -> str:
 
 
 def run_migrations_offline() -> None:
+    """Offline-режим Alembic (генерация SQL) — вне контракта NULLTRACE.
+
+    Штатный путь — online (`nulltrace.db.migrate`, скрипты обновления и восстановления). Ревизия
+    0004 в offline-режиме отказывает: без соединения невозможны проверка числа скопированных строк,
+    `foreign_key_check` перед фиксацией и запрет понижения при наличии веб-данных (T-025).
+    """
     context.configure(
         url=_url(),
         target_metadata=target_metadata,
