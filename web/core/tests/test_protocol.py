@@ -290,3 +290,137 @@ def test_unknown_result_and_error_codes() -> None:
 def test_malformed_replies_are_protocol_violations(raw: bytes) -> None:
     with pytest.raises(p.ReplyError):
         p.decode_reply("status", raw, AUDIT)
+
+
+# --- V2-04: неверные типы JSON и вложенность (checkpoint review #3) -------------------------------
+
+WRONG_TYPES = [["BLACK_BOX"], {"BLACK_BOX": 1}, 1, True, None]
+NESTED = b"[" * 8000 + b"]" * 8000 + b"\n"  # 16 001 байт: в пределах кадра, глубже предела рекурсии
+
+
+@pytest.mark.parametrize("value", WRONG_TYPES)
+def test_wrong_type_mode_is_bad_request(value: Any) -> None:
+    with pytest.raises(p.ProtocolError) as exc:
+        p.decode_request(frame(submit_doc(mode=value)))
+    assert exc.value.code is p.ErrorCode.BAD_REQUEST
+
+
+@pytest.mark.parametrize("value", WRONG_TYPES)
+@pytest.mark.parametrize(
+    ("op", "field", "base"),
+    [
+        ("admit", "reason", {}),
+        ("result", "error_code", {}),
+        ("result", "state", {}),
+        ("submit", "state", {}),
+        ("status", "state", {}),
+    ],
+)
+def test_wrong_type_reply_fields_are_reply_errors(
+    value: Any, op: str, field: str, base: dict[str, Any]
+) -> None:
+    with pytest.raises(p.ReplyError):
+        p.decode_reply(op, reply(op, **{field: value}, **base), AUDIT)
+
+
+@pytest.mark.parametrize("value", WRONG_TYPES)
+def test_wrong_type_error_code_is_reply_error(value: Any) -> None:
+    raw = frame({"v": 2, "ok": False, "instance": str(INSTANCE), "error": value})
+    with pytest.raises(p.ReplyError):
+        p.decode_reply("stop", raw, AUDIT)
+
+
+def test_excessive_nesting_is_rejected_and_codec_stays_usable() -> None:
+    assert len(NESTED) <= p.MAX_FRAME_BYTES
+    nested_obj = b'{"v":2,"op":"ping","x":' + b"[" * 5000 + b"]" * 5000 + b"}\n"
+    for raw in (NESTED, nested_obj):
+        with pytest.raises(p.ProtocolError) as exc:
+            p.decode_request(raw)
+        assert exc.value.code is p.ErrorCode.BAD_REQUEST
+        with pytest.raises(p.ReplyError):
+            p.decode_reply("stop", raw, AUDIT)
+    # после некорректных сообщений кодек обрабатывает следующие без изменений
+    assert p.decode_request(p.encode_request(p.Ping())) == p.Ping()
+    assert p.decode_reply("stop", reply("stop"), AUDIT).fields["state"] == "STOPPED"
+
+
+@pytest.mark.parametrize("raw", [NESTED, b"not json\n", frame({"v": 2, "ok": True})])
+def test_undecodable_stop_reply_is_never_confirmation(raw: bytes) -> None:
+    """Исключение декодирования — `ReplyError` (неизвестно, D-018 C3), не ответ о состоянии."""
+    with pytest.raises(p.ReplyError):
+        p.decode_reply("stop", raw, AUDIT)
+
+
+# --- коды по операциям, служебные поля, полнота COMPLETED ----------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("op", "code"),
+    [
+        ("status", p.ErrorCode.NOT_FINISHED),
+        ("status", p.ErrorCode.BUSY),
+        ("stop", p.ErrorCode.JOB_CONFLICT),
+        ("stop", p.ErrorCode.BUSY),
+        ("result", p.ErrorCode.CAPACITY_EXHAUSTED),
+        ("ping", p.ErrorCode.INSTANCE_MISMATCH),
+        ("admit", p.ErrorCode.AREA_UNCONFIRMED),  # отказ проверки — поле `reason`, не `error`
+        ("submit", p.ErrorCode.NOT_FINISHED),
+    ],
+)
+def test_error_code_not_allowed_for_op(op: str, code: p.ErrorCode) -> None:
+    with pytest.raises(p.ReplyError):
+        p.decode_reply(op, p.encode_error(INSTANCE, code), AUDIT)
+
+
+def test_every_op_error_code_is_accepted() -> None:
+    for op, codes in p.OP_ERRORS.items():
+        for code in codes:
+            assert p.decode_reply(op, p.encode_error(INSTANCE, code), AUDIT).error is code
+
+
+@pytest.mark.parametrize("field", ["v", "ok", "instance"])
+def test_encode_reply_refuses_reserved_fields(field: str) -> None:
+    with pytest.raises(ValueError, match="reserved"):
+        p.encode_reply(INSTANCE, {**MAX_REPLIES["status"], field: 1})
+
+
+@pytest.mark.parametrize(("total", "done"), [(0, 0), (5, 4)])
+def test_completed_requires_all_steps(total: int, done: int) -> None:
+    raw = reply(
+        "result",
+        state="COMPLETED",
+        outcome="COMPLETED",
+        error_code=None,
+        steps_total=total,
+        steps_done=done,
+    )
+    with pytest.raises(p.ReplyError):
+        p.decode_reply("result", raw, AUDIT)
+    ok = reply(
+        "result",
+        state="COMPLETED",
+        outcome="COMPLETED",
+        error_code=None,
+        steps_total=5,
+        steps_done=5,
+    )
+    assert p.decode_reply("result", ok, AUDIT).ok
+
+
+# --- истинные максимумы формата (policy_version 37 символов) -------------------------------------
+
+MAX_POLICY = "p" * 32 + "/9999"
+
+
+def test_true_format_maximums() -> None:
+    assert p.POLICY_RE.fullmatch(MAX_POLICY) and len(MAX_POLICY) == 37
+    submit_max = p.encode_request(
+        p.Submit(
+            INSTANCE,
+            job(mode=p.Mode.GRAY_BOX, secret_slot="x" * 32, policy_version=MAX_POLICY),
+        )
+    )
+    admit_max = p.encode_request(p.Admit(AUDIT, "s" * 32, DIGEST, MAX_POLICY, max_routes()))
+    assert (len(submit_max), len(admit_max)) == (7494, 7283)
+    assert max(len(submit_max), len(admit_max)) * 2 < p.MAX_FRAME_BYTES
+    assert p.decode_request(submit_max).job.policy_version == MAX_POLICY  # type: ignore[union-attr]

@@ -98,6 +98,37 @@ class ResultError(enum.StrEnum):
     INTERNAL = "INTERNAL"
 
 
+# Коды отказа (`ok: false`), допустимые для операции (контракт §4–§6); иной — нарушение протокола.
+_COMMON_ERRORS = frozenset({ErrorCode.BAD_REQUEST, ErrorCode.TOO_LARGE, ErrorCode.INTERNAL})
+_ADDRESSED_ERRORS = _COMMON_ERRORS | {ErrorCode.INSTANCE_MISMATCH}
+OP_ERRORS: dict[str, frozenset[ErrorCode]] = {
+    "ping": _COMMON_ERRORS | {ErrorCode.SHUTTING_DOWN},
+    "admit": _COMMON_ERRORS | {ErrorCode.SHUTTING_DOWN},  # отказы проверки — поле `reason`
+    "submit": _ADDRESSED_ERRORS
+    | ADMIT_REASONS
+    | {
+        ErrorCode.JOB_CONFLICT,
+        ErrorCode.SHUTTING_DOWN,
+        ErrorCode.CAPACITY_EXHAUSTED,
+        ErrorCode.BUSY,
+    },
+    "status": _ADDRESSED_ERRORS,
+    "stop": _ADDRESSED_ERRORS | {ErrorCode.CAPACITY_EXHAUSTED},
+    "result": _ADDRESSED_ERRORS | {ErrorCode.NOT_FINISHED},
+}
+RESERVED_REPLY_FIELDS = frozenset({"v", "ok", "instance"})
+
+
+def _member[E: enum.StrEnum](value: Any, kind: type[E]) -> E | None:
+    """Член перечисления или `None`; не-строка (массив, объект, число) — `None`, без исключения."""
+    if not isinstance(value, str):
+        return None
+    try:
+        return kind(value)
+    except ValueError:
+        return None
+
+
 class ProtocolError(Exception):
     """Запрос отклоняется сервером с кодом `code`."""
 
@@ -155,7 +186,11 @@ def _unframe(raw: bytes) -> Any:
         raise ProtocolError(ErrorCode.BAD_REQUEST)
     try:
         return loads_strict(raw[:-1].decode("utf-8"))
-    except (UnicodeDecodeError, ValueError):
+    except (
+        UnicodeDecodeError,
+        ValueError,
+        RecursionError,
+    ):  # RecursionError — чрезмерная вложенность
         raise ProtocolError(ErrorCode.BAD_REQUEST) from None
 
 
@@ -273,7 +308,7 @@ def _job(obj: Any) -> Job:
     routes = _route_ids(obj["route_ids"])
     slot = obj["secret_slot"]
     if (
-        obj["mode"] not in Mode.__members__
+        _member(obj["mode"], Mode) is None
         or not _is_str(obj["stand_id"], ID_RE)
         or not _is_str(obj["manifest_digest"], DIGEST_RE)
         or not _is_str(obj["policy_version"], POLICY_RE)
@@ -354,7 +389,12 @@ def encode_request(request: Request) -> bytes:
 
 
 def encode_reply(instance: uuid.UUID, fields: dict[str, Any]) -> bytes:
-    """Сервер: ответ `ok: true` → кадр; больше кадра — `FrameTooLargeError` (не отправляется)."""
+    """Сервер: ответ `ok: true` → кадр; больше кадра — `FrameTooLargeError` (не отправляется).
+
+    Служебные поля `v`, `ok`, `instance` задаёт только кодек: попытка их передать — `ValueError`.
+    """
+    if RESERVED_REPLY_FIELDS & fields.keys():
+        raise ValueError("reserved reply field")
     doc = {"v": VERSION, "ok": True, "instance": str(instance), **fields}
     return _frame(doc)
 
@@ -395,9 +435,10 @@ def _bad(reason: str) -> ReplyError:
 
 
 def _state(value: Any) -> State:
-    if not isinstance(value, str) or value not in State.__members__:
+    state = _member(value, State)
+    if state is None:
         raise _bad("state")
-    return State(value)
+    return state
 
 
 def _check_ping(f: dict[str, Any]) -> None:
@@ -423,7 +464,7 @@ def _check_admit(f: dict[str, Any]) -> None:
     if admitted:
         if reason is not None or not _is_str(ticket, TICKET_RE):
             raise _bad("admit")
-    elif reason not in {r.value for r in ADMIT_REASONS} or not (
+    elif _member(reason, ErrorCode) not in ADMIT_REASONS or not (
         ticket is None or _is_str(ticket, TICKET_RE)
     ):
         raise _bad("admit")
@@ -459,10 +500,12 @@ def _check_result(f: dict[str, Any]) -> None:
     if state not in TERMINAL or outcome != state.value:
         raise _bad("result: outcome")
     if state is State.FAILED:
-        if err not in ResultError.__members__:
+        if _member(err, ResultError) is None:
             raise _bad("result: error_code")
     elif err is not None:
         raise _bad("result: error_code")
+    if state is State.COMPLETED and not (total >= 1 and done == total):
+        raise _bad("result: incomplete COMPLETED")  # выполнены все шаги плана
 
 
 _CHECKS = {
@@ -492,13 +535,13 @@ def decode_reply(op: str, raw: bytes, audit_id: uuid.UUID | None = None) -> Repl
     if type(ok) is not bool or not _is_str(inst, UUID_RE):
         raise _bad("envelope")
     instance = uuid.UUID(inst)
-    if not ok:
-        err = obj.get("error")
-        if not _keys(obj, ("v", "ok", "instance", "error")) or err not in ErrorCode.__members__:
-            raise _bad("error")
-        return Reply(False, instance, {}, ErrorCode(str(err)))
     if op not in REPLY_FIELDS:
         raise _bad("op")
+    if not ok:
+        code = _member(obj.get("error"), ErrorCode)
+        if not _keys(obj, ("v", "ok", "instance", "error")) or code not in OP_ERRORS[op]:
+            raise _bad("error")
+        return Reply(False, instance, {}, code)
     fields = {k: v for k, v in obj.items() if k not in ("v", "ok", "instance")}
     if not _keys(fields, REPLY_FIELDS[op]):
         raise _bad("fields")
