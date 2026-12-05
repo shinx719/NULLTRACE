@@ -78,6 +78,33 @@ class Confidence(enum.StrEnum):
     UNKNOWN = "UNKNOWN"
 
 
+class TargetType(enum.StrEnum):
+    """Тип цели (D-025): учебная лаборатория v0.1.0 или собственный синтетический веб-стенд."""
+
+    TRAINING_LAB = "TRAINING_LAB"
+    WEB_APPLICATION = "WEB_APPLICATION"
+
+
+class ScopeStatus(enum.StrEnum):
+    """Состояние ревизии области (D-025): регистрация отделена от допуска (REQ-103)."""
+
+    DRAFT = "DRAFT"
+    APPROVED = "APPROVED"
+    REVOKED = "REVOKED"
+
+
+class AuthKind(enum.StrEnum):
+    FORM_TEST_SESSION = "FORM_TEST_SESSION"
+
+
+class PlanStepRole(enum.StrEnum):
+    ROUTE = "ROUTE"
+    AUTH_LOGIN = "AUTH_LOGIN"
+    AUTH_VERIFY = "AUTH_VERIFY"
+    AUTH_LOGOUT = "AUTH_LOGOUT"
+    AUTH_POST_LOGOUT_VERIFY = "AUTH_POST_LOGOUT_VERIFY"
+
+
 class HttpMethod(enum.StrEnum):
     GET = "GET"
     HEAD = "HEAD"
@@ -104,6 +131,12 @@ def _enum(cls: type[enum.StrEnum], name: str) -> Enum:
 
 
 LAB_PROFILE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+# Идентификаторы манифеста `web-stand/1` (stand_id, route_id, secret_slot):
+# web/tools/stand_manifest.py.
+MANIFEST_ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
+DIGEST_LEN = 71  # "sha256:" + 64 шестнадцатеричных символа в нижнем регистре
+POLICY_VERSION_MAX = 32
+MAX_SCOPE_ROUTES = 200  # на ревизию (D-025 §4.2); проверяется слоем сервиса (T-026)
 ERROR_CODE_RE = re.compile(r"^[A-Z][A-Z0-9_]{0,63}$")
 VERSION_MAX = 64
 NORMALIZATION_VERSION_MAX = 32
@@ -114,34 +147,89 @@ def _new_uuid() -> uuid.UUID:
     return uuid.uuid4()
 
 
+def _manifest_id_check(column: str) -> str:
+    """CHECK формата идентификатора манифеста: [a-z0-9][a-z0-9-]{0,31}."""
+    return (
+        f"length({column}) BETWEEN 1 AND 32"
+        f" AND substr({column}, 1, 1) GLOB '[a-z0-9]'"
+        f" AND {column} NOT GLOB '*[^a-z0-9-]*'"
+    )
+
+
+def _digest_check(column: str, *, nullable: bool = False) -> str:
+    """CHECK формата digest: 'sha256:' и 64 символа [0-9a-f]."""
+    body = (
+        f"length({column}) = {DIGEST_LEN} AND substr({column}, 1, 7) = 'sha256:'"
+        f" AND substr({column}, 8) NOT GLOB '*[^0-9a-f]*'"
+    )
+    return f"{column} IS NULL OR ({body})" if nullable else body
+
+
+def _path_template_check(column: str) -> str:
+    """Шаблон пути манифеста: начинается с '/', без query и фрагмента (значений параметров нет)."""
+    return (
+        f"length({column}) BETWEEN 1 AND {PATH_MAX} AND substr({column}, 1, 1) = '/'"
+        f" AND instr({column}, '?') = 0 AND instr({column}, '#') = 0"
+    )
+
+
 class Target(Base):
-    """Цель аудита — только зарегистрированный учебный профиль лаборатории (REQ-001)."""
+    """Цель аудита (REQ-001, D-025).
+
+    `TRAINING_LAB` — зарегистрированный учебный профиль лаборатории (как в v0.1.0): задан
+    `lab_profile_id`, `stand_id` пуст. `WEB_APPLICATION` — собственный синтетический стенд по
+    манифесту оператора: задан `stand_id`, `lab_profile_id` пуст. Согласованность — CHECK в БД
+    (миграция 0004 пересоздаёт таблицу: SQLite не меняет NOT NULL и CHECK существующего столбца).
+    """
 
     __tablename__ = "target"
     __table_args__ = (
         UniqueConstraint("name"),
+        # Цель составных FK: ревизии области и профили аутентификации — только для веб-целей.
+        UniqueConstraint("id", "target_type"),
         CheckConstraint("length(name) BETWEEN 1 AND 200", name="name_length"),
         CheckConstraint(
             # Тот же формат, что LAB_PROFILE_ID_RE: первый символ [a-z0-9], далее [a-z0-9_-], до 64.
-            "length(lab_profile_id) BETWEEN 1 AND 64"
+            "lab_profile_id IS NULL OR (length(lab_profile_id) BETWEEN 1 AND 64"
             " AND substr(lab_profile_id, 1, 1) GLOB '[a-z0-9]'"
-            " AND lab_profile_id NOT GLOB '*[^a-z0-9_-]*'",
+            " AND lab_profile_id NOT GLOB '*[^a-z0-9_-]*')",
             name="lab_profile_id_format",
+        ),
+        CheckConstraint(
+            f"stand_id IS NULL OR ({_manifest_id_check('stand_id')})", name="stand_id_format"
+        ),
+        CheckConstraint(
+            "(target_type = 'TRAINING_LAB' AND lab_profile_id IS NOT NULL AND stand_id IS NULL)"
+            " OR (target_type = 'WEB_APPLICATION' AND stand_id IS NOT NULL"
+            " AND lab_profile_id IS NULL)",
+            name="target_type_consistency",
         ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=_new_uuid)
     name: Mapped[str] = mapped_column(String(200))
-    lab_profile_id: Mapped[str] = mapped_column(String(64), index=True)
+    target_type: Mapped[TargetType] = mapped_column(
+        _enum(TargetType, "target_type"),
+        default=TargetType.TRAINING_LAB,
+        server_default=text("'TRAINING_LAB'"),
+    )
+    lab_profile_id: Mapped[str | None] = mapped_column(String(64), index=True)
+    stand_id: Mapped[str | None] = mapped_column(String(32))
     enabled: Mapped[bool] = mapped_column(Boolean, default=True, server_default=text("1"))
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
 
     audits: Mapped[list[Audit]] = relationship(back_populates="target")
 
     @validates("lab_profile_id")
-    def _validate_lab_profile_id(self, _key: str, value: str) -> str:
-        if not LAB_PROFILE_ID_RE.fullmatch(value):
+    def _validate_lab_profile_id(self, _key: str, value: str | None) -> str | None:
+        if value is not None and not LAB_PROFILE_ID_RE.fullmatch(value):
             raise ValueError("lab_profile_id: допустимы [a-z0-9_-], до 64 символов")
+        return value
+
+    @validates("stand_id")
+    def _validate_stand_id(self, _key: str, value: str | None) -> str | None:
+        if value is not None and not MANIFEST_ID_RE.fullmatch(value):
+            raise ValueError("stand_id: допустимы [a-z0-9-], до 32 символов")
         return value
 
 
@@ -187,6 +275,9 @@ class Audit(Base):
             sqlite_where=text("status = 'RUNNING'"),
         ),
         Index("ix_audit_target_id_created_at", "target_id", "created_at"),
+        # Цель составного FK из audit_plan: план относится к аудиту той же цели и того же режима.
+        # Уникальный индекс, а не ограничение: миграция 0004 не пересоздаёт таблицу audit.
+        Index("uq_audit_id_target_id_mode", "id", "target_id", "mode", unique=True),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=_new_uuid)
@@ -372,3 +463,250 @@ class Comparison(Base):
     )
     algorithm_version: Mapped[str] = mapped_column(String(32))
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+
+
+class ScopePolicyRevision(Base):
+    """Ревизия области веб-цели (D-025 §4.2): маршруты манифеста, декларация, допуск, отзыв.
+
+    В БД: формат полей, согласованность статуса и отметок времени, не более одной `APPROVED` на
+    цель (частичный уникальный индекс), только веб-цели (составной FK с `target_type`).
+    Неизменяемость после `APPROVED` (кроме перехода в `REVOKED`) обеспечивает слой сервиса
+    (T-026): триггеры в схеме не используются — восстановление отклоняет их (T-020).
+    Декларация пользователя фиксируется как факт и не является доказательством (REQ-104).
+    """
+
+    __tablename__ = "scope_policy_revision"
+    __table_args__ = (
+        UniqueConstraint("target_id", "revision_no"),
+        # Цель составных FK из audit_plan и scope_route.
+        UniqueConstraint("id", "target_id"),
+        ForeignKeyConstraint(
+            ["target_id", "target_type"],
+            ["target.id", "target.target_type"],
+            name="fk_scope_policy_revision_web_target",
+            ondelete="RESTRICT",
+        ),
+        CheckConstraint("target_type = 'WEB_APPLICATION'", name="web_target_only"),
+        CheckConstraint(
+            "typeof(revision_no) = 'integer' AND revision_no >= 1", name="revision_no_positive"
+        ),
+        CheckConstraint(_digest_check("manifest_digest"), name="manifest_digest_format"),
+        CheckConstraint("declaration = 1", name="declaration_given"),
+        CheckConstraint(
+            "(status = 'DRAFT' AND approved_at IS NULL AND revoked_at IS NULL"
+            " AND revocation_code IS NULL)"
+            " OR (status = 'APPROVED' AND approved_at IS NOT NULL AND revoked_at IS NULL"
+            " AND revocation_code IS NULL)"
+            " OR (status = 'REVOKED' AND revoked_at IS NOT NULL AND revocation_code IS NOT NULL)",
+            name="status_timestamps",
+        ),
+        CheckConstraint(
+            "(approved_at IS NULL OR approved_at >= declared_at)"
+            " AND (revoked_at IS NULL OR revoked_at >= coalesce(approved_at, declared_at))",
+            name="timestamps_order",
+        ),
+        CheckConstraint(
+            "revocation_code IS NULL OR (length(revocation_code) BETWEEN 1 AND 64"
+            " AND revocation_code GLOB '[A-Z]*' AND revocation_code NOT GLOB '*[^A-Z0-9_]*')",
+            name="revocation_code_format",
+        ),
+        # Не более одной утверждённой ревизии на цель.
+        Index(
+            "uq_scope_policy_revision_single_approved",
+            "target_id",
+            unique=True,
+            sqlite_where=text("status = 'APPROVED'"),
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=_new_uuid)
+    target_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    target_type: Mapped[TargetType] = mapped_column(
+        _enum(TargetType, "target_type"), default=TargetType.WEB_APPLICATION
+    )
+    revision_no: Mapped[int] = mapped_column(Integer)
+    manifest_digest: Mapped[str] = mapped_column(String(DIGEST_LEN))
+    status: Mapped[ScopeStatus] = mapped_column(
+        _enum(ScopeStatus, "scope_status"), default=ScopeStatus.DRAFT
+    )
+    declaration: Mapped[bool] = mapped_column(Boolean)
+    declared_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+    approved_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    revoked_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    revocation_code: Mapped[str | None] = mapped_column(String(64))
+
+    routes: Mapped[list[ScopeRoute]] = relationship(
+        back_populates="revision", cascade="all, delete-orphan", passive_deletes=True
+    )
+
+
+class ScopeRoute(Base):
+    """Маршрут ревизии — ссылка на маршрут манифеста; значений параметров нет (REQ-105, REQ-114).
+
+    Не более MAX_SCOPE_ROUTES на ревизию — проверка слоя сервиса (T-026).
+    """
+
+    __tablename__ = "scope_route"
+    __table_args__ = (
+        CheckConstraint(_manifest_id_check("route_id"), name="route_id_format"),
+        CheckConstraint("method IN ('GET', 'HEAD')", name="read_only_method"),
+        CheckConstraint(_path_template_check("path_template"), name="path_template_format"),
+    )
+
+    revision_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("scope_policy_revision.id", ondelete="CASCADE"), primary_key=True
+    )
+    route_id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    method: Mapped[HttpMethod] = mapped_column(_enum(HttpMethod, "method"))
+    path_template: Mapped[str] = mapped_column(String(PATH_MAX))
+
+    revision: Mapped[ScopePolicyRevision] = relationship(back_populates="routes")
+
+
+class AuthenticationProfile(Base):
+    """Профиль аутентификации веб-цели: только имя слота секрета у исполнителя (REQ-112).
+
+    Значений секретов, имён пользователей, cookie и токенов в БД нет.
+    """
+
+    __tablename__ = "authentication_profile"
+    __table_args__ = (
+        # Цель составного FK из audit_plan: профиль принадлежит той же цели, что и аудит.
+        UniqueConstraint("id", "target_id"),
+        ForeignKeyConstraint(
+            ["target_id", "target_type"],
+            ["target.id", "target.target_type"],
+            name="fk_authentication_profile_web_target",
+            ondelete="RESTRICT",
+        ),
+        CheckConstraint("target_type = 'WEB_APPLICATION'", name="web_target_only"),
+        CheckConstraint(_digest_check("manifest_digest"), name="manifest_digest_format"),
+        CheckConstraint(_manifest_id_check("auth_slot"), name="auth_slot_format"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=_new_uuid)
+    target_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    target_type: Mapped[TargetType] = mapped_column(
+        _enum(TargetType, "target_type"), default=TargetType.WEB_APPLICATION
+    )
+    manifest_digest: Mapped[str] = mapped_column(String(DIGEST_LEN))
+    auth_kind: Mapped[AuthKind] = mapped_column(_enum(AuthKind, "auth_kind"))
+    # Столбец `auth_slot`: имена столбцов БД не содержат «secret» (tests/test_storage.py v0.1.0).
+    secret_slot: Mapped[str] = mapped_column("auth_slot", String(32))
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+
+
+class AuditPlan(Base):
+    """Неизменяемый снимок плана веб-аудита (D-025 §4.2, REQ-115); 1:1 с аудитом.
+
+    В БД: аудит, ревизия и профиль относятся к одной цели (составные FK), режим плана совпадает с
+    режимом аудита; BLACK_BOX — без профиля и контекста аутентификации, GRAY_BOX — с ними. Ревизию
+    нельзя удалить, пока на неё ссылается план (RESTRICT). Запрет изменения — слой сервиса (T-026).
+    У аудитов `TRAINING_LAB` плана нет.
+    """
+
+    __tablename__ = "audit_plan"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["audit_id", "target_id", "mode"],
+            ["audit.id", "audit.target_id", "audit.mode"],
+            name="fk_audit_plan_audit_same_target_mode",
+            ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            ["revision_id", "target_id"],
+            ["scope_policy_revision.id", "scope_policy_revision.target_id"],
+            name="fk_audit_plan_revision_same_target",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["auth_profile_id", "target_id"],
+            ["authentication_profile.id", "authentication_profile.target_id"],
+            name="fk_audit_plan_auth_profile_same_target",
+            ondelete="RESTRICT",
+        ),
+        CheckConstraint(_digest_check("manifest_digest"), name="manifest_digest_format"),
+        CheckConstraint(_digest_check("plan_digest"), name="plan_digest_format"),
+        CheckConstraint(_digest_check("route_set_digest"), name="route_set_digest_format"),
+        CheckConstraint(
+            _digest_check("auth_context_digest", nullable=True),
+            name="auth_context_digest_format",
+        ),
+        CheckConstraint(
+            f"length(policy_version) BETWEEN 1 AND {POLICY_VERSION_MAX}",
+            name="policy_version_length",
+        ),
+        CheckConstraint(
+            "(mode = 'BLACK_BOX' AND auth_profile_id IS NULL AND auth_context_digest IS NULL)"
+            " OR (mode = 'GRAY_BOX' AND auth_profile_id IS NOT NULL"
+            " AND auth_context_digest IS NOT NULL)",
+            name="mode_auth_consistency",
+        ),
+        Index("ix_audit_plan_revision_id", "revision_id"),
+        Index("ix_audit_plan_auth_profile_id", "auth_profile_id"),
+    )
+
+    audit_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
+    target_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    mode: Mapped[AuditMode] = mapped_column(_enum(AuditMode, "mode"))
+    revision_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    auth_profile_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    manifest_digest: Mapped[str] = mapped_column(String(DIGEST_LEN))
+    policy_version: Mapped[str] = mapped_column(String(POLICY_VERSION_MAX))
+    plan_digest: Mapped[str] = mapped_column(String(DIGEST_LEN))
+    route_set_digest: Mapped[str] = mapped_column(String(DIGEST_LEN))
+    auth_context_digest: Mapped[str | None] = mapped_column(String(DIGEST_LEN))
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+
+    steps: Mapped[list[AuditPlanStep]] = relationship(
+        back_populates="plan",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+        order_by="AuditPlanStep.ordinal",
+    )
+
+
+class AuditPlanStep(Base):
+    """Шаг плана: запланированное покрытие (маршрут манифеста или действие аутентификации).
+
+    Только шаблоны путей, без значений параметров. `ROUTE` — GET/HEAD маршрута манифеста, без
+    ожидаемого кода; `AUTH_*` — действие аутентификации манифеста (без `route_id`) с ожидаемым
+    кодом ответа.
+    """
+
+    __tablename__ = "audit_plan_step"
+    __table_args__ = (
+        CheckConstraint("typeof(ordinal) = 'integer' AND ordinal >= 1", name="ordinal_positive"),
+        CheckConstraint(
+            f"route_id IS NULL OR ({_manifest_id_check('route_id')})", name="route_id_format"
+        ),
+        CheckConstraint(_path_template_check("path_template"), name="path_template_format"),
+        CheckConstraint(
+            "(role = 'ROUTE' AND route_id IS NOT NULL AND expected_status IS NULL"
+            " AND method IN ('GET', 'HEAD'))"
+            " OR (role <> 'ROUTE' AND route_id IS NULL AND expected_status IS NOT NULL"
+            " AND typeof(expected_status) = 'integer' AND expected_status BETWEEN 100 AND 599"
+            " AND method IN ('GET', 'HEAD', 'POST'))",
+            name="role_consistency",
+        ),
+        # Маршрут манифеста входит в план не более одного раза.
+        Index(
+            "uq_audit_plan_step_route",
+            "audit_id",
+            "route_id",
+            unique=True,
+            sqlite_where=text("role = 'ROUTE'"),
+        ),
+    )
+
+    audit_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("audit_plan.audit_id", ondelete="CASCADE"), primary_key=True
+    )
+    ordinal: Mapped[int] = mapped_column(Integer, primary_key=True)
+    role: Mapped[PlanStepRole] = mapped_column(_enum(PlanStepRole, "role"))
+    route_id: Mapped[str | None] = mapped_column(String(32))
+    method: Mapped[HttpMethod] = mapped_column(_enum(HttpMethod, "method"))
+    path_template: Mapped[str] = mapped_column(String(PATH_MAX))
+    expected_status: Mapped[int | None] = mapped_column(Integer)
+
+    plan: Mapped[AuditPlan] = relationship(back_populates="steps")

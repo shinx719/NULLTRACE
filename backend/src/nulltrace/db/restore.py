@@ -244,13 +244,31 @@ def _check_constraints(path: Path) -> _Checks:
         engine.dispose()
 
 
+_Indexes = list[tuple[str, str, str]]
+
+
+def _index_definitions(path: Path) -> _Indexes:
+    """Индексы: (таблица, имя, текст CREATE без различий в пробелах) — вместе с предикатом WHERE.
+
+    `compare_metadata` сравнивает у индексов только имена, столбцы и уникальность: копия с
+    изменённым условием частичного индекса (например, `WHERE status = 'APPROVED'` →
+    `'REVOKED'`) проходит его и `integrity_check` (ревью T-025 #1, M2). Поэтому сравнивается
+    полный текст определения; автоматические индексы ограничений UNIQUE/PK (без текста) — по имени.
+    """
+    with _closing(_connect_ro(path)) as conn:
+        rows = conn.execute(
+            "SELECT tbl_name, name, coalesce(sql, '') FROM sqlite_master WHERE type = 'index'"
+        ).fetchall()
+    return sorted((str(t), str(n), " ".join(str(sql).split())) for t, n, sql in rows)
+
+
 @cache
-def _reference_checks() -> _Checks:
+def _reference_schema() -> tuple[_Checks, _Indexes]:
     """Эталон: пустая БД, созданная миграциями этой версии до head (во временном каталоге)."""
     with tempfile.TemporaryDirectory(prefix="nulltrace-restore-ref-") as tmp:
         reference = Path(tmp) / "reference.db"
         upgrade(sqlite_url_for(reference))
-        return _check_constraints(reference)
+        return _check_constraints(reference), _index_definitions(reference)
 
 
 def _verify_migrated(path: Path, head: str, what: str) -> None:
@@ -271,7 +289,8 @@ def _verify_migrated(path: Path, head: str, what: str) -> None:
         raise RestoreError(
             f"{what}: схема не совпадает с моделями NULLTRACE (различий: {len(diff)})"
         )
-    checks, reference = _check_constraints(path), _reference_checks()
+    reference, reference_indexes = _reference_schema()
+    checks = _check_constraints(path)
     if checks != reference:
         differ = sorted(
             t for t in checks.keys() | reference.keys() if checks.get(t) != reference.get(t)
@@ -279,6 +298,13 @@ def _verify_migrated(path: Path, head: str, what: str) -> None:
         raise RestoreError(
             f"{what}: CHECK-ограничения не совпадают с эталоном схемы head "
             f"(таблиц с различиями: {len(differ)})"
+        )
+    indexes = _index_definitions(path)
+    if indexes != reference_indexes:
+        differ_ix = set(indexes) ^ set(reference_indexes)
+        raise RestoreError(
+            f"{what}: индексы не совпадают с эталоном схемы head "
+            f"(различающихся определений: {len(differ_ix)})"
         )
 
 

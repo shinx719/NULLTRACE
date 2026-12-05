@@ -7,8 +7,9 @@
 
     python restore_fixtures.py <вид> <путь.db> [маркер]
 
-Виды: current, old, unknown, newer, corrupt, fk, migfail, vtab, trigger,
-check (ослабленное CHECK-ограничение).
+Виды: current, old, v010 (схема выпуска v0.1.0, ревизия 0003), unknown, newer, corrupt, fk, migfail,
+vtab, trigger, check (ослабленное CHECK-ограничение), ixapproved, ixroute, ixrunning (изменённое
+условие частичного уникального индекса, T-025).
 """
 
 from __future__ import annotations
@@ -24,6 +25,7 @@ from nulltrace.db.migrate import upgrade
 KINDS = (
     "current",
     "old",
+    "v010",
     "unknown",
     "newer",
     "corrupt",
@@ -32,8 +34,28 @@ KINDS = (
     "vtab",
     "trigger",
     "check",
+    "ixapproved",
+    "ixroute",
+    "ixrunning",
 )
+# Ослабленные частичные уникальные индексы (ревью T-025 #1, M2): то же имя и те же столбцы,
+# другое условие WHERE — compare_metadata и integrity_check такую копию не отличают от эталона.
+WEAKENED_INDEXES = {
+    "ixapproved": (
+        "uq_scope_policy_revision_single_approved",
+        "scope_policy_revision (target_id) WHERE status = 'REVOKED'",
+    ),
+    "ixroute": (
+        "uq_audit_plan_step_route",
+        "audit_plan_step (audit_id, route_id) WHERE role = 'AUTH_LOGIN'",
+    ),
+    "ixrunning": ("uq_audit_single_running", "audit (status) WHERE status = 'QUEUED'"),
+}
 OLD_REVISION = "0002"
+V010_REVISION = "0003"  # схема выпуска v0.1.0 (тег v0.1.0)
+# Ревизия «из будущей версии»: неизвестна ни одной выпущенной версии (с 0004 прежнее значение
+# '0004' стало известной ревизией — T-025).
+NEWER_REVISION = "9999"
 TS = "2026-12-04 10:00:00.000000"
 TS_END = "2026-12-04 10:01:00.000000"
 
@@ -87,6 +109,10 @@ def build(kind: str, path: Path, marker: str = "RESTORE-FIXTURE") -> None:
         raise ValueError(f"неизвестный вид: {kind}")
     path.unlink(missing_ok=True)
     url = sqlite_url_for(path)
+    if kind == "v010":
+        upgrade(url, V010_REVISION)
+        _seed(path, marker)
+        return
     if kind in ("old", "migfail"):
         upgrade(url, OLD_REVISION)
         # До 0003 дубликат пары допустим; миграция 0003 (уникальный индекс) на нём падает.
@@ -101,7 +127,7 @@ def build(kind: str, path: Path, marker: str = "RESTORE-FIXTURE") -> None:
         elif kind == "newer":
             # Копия «из будущей версии»: лишняя таблица и ревизия-потомок текущего head.
             conn.execute("CREATE TABLE future_feature (id INTEGER PRIMARY KEY)")
-            conn.execute("UPDATE alembic_version SET version_num = '0004'")
+            conn.execute("UPDATE alembic_version SET version_num = ?", (NEWER_REVISION,))
         elif kind == "vtab":
             # Виртуальная таблица FTS5 (модуль с уязвимостями без исправления в Debian 13).
             conn.execute("CREATE VIRTUAL TABLE note_search USING fts5(body)")
@@ -119,6 +145,10 @@ def build(kind: str, path: Path, marker: str = "RESTORE-FIXTURE") -> None:
             conn.execute("PRAGMA writable_schema = OFF")
             if changed != 1:
                 raise RuntimeError("CHECK-ограничение длины имени цели не найдено")
+        elif kind in WEAKENED_INDEXES:
+            name, definition = WEAKENED_INDEXES[kind]
+            conn.execute(f"DROP INDEX {name}")
+            conn.execute(f"CREATE UNIQUE INDEX {name} ON {definition}")
         elif kind == "fk":
             conn.execute("PRAGMA foreign_keys = OFF")
             _audit(conn, uuid.uuid4().hex, "BLACK_BOX")
