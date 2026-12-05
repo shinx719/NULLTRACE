@@ -48,8 +48,18 @@
 # сигнал группе его не прерывает; обработчик выхода берёт блокировку монопольно (ждёт завершения начатых
 # операций), затем удаляет ресурсы по имени и сходящимся циклом — все ресурсы с меткой прогона
 # org.nulltrace.run=<TMP> (в т. ч. безымянные контейнеры зондов), пока два наблюдения подряд не пусты.
-# Регрессия — web/scripts/test-area-check-interrupt.sh. Цена: Ctrl-C ждёт завершения текущей операции docker
-# (ограничена тайм-аутами зонда и Compose).
+# Регрессия — web/scripts/test-area-check-interrupt.sh. Цена: Ctrl-C ждёт завершения текущей операции docker.
+#
+# Границы по времени (L4a.1): каждая операция docker — `timeout` AREA_CHECK_DOCKER_TIMEOUT_S (240 с; сборка —
+# без ограничения); ожидание операций в обработчике — AREA_CHECK_LOCK_WAIT_S (300 с > 240 + 10); удаление по
+# метке — до срока 60 с по часам (каждая операция в нём ≤ 20 с). Очистка ПОДТВЕРЖДЕНА, только если: все начатые
+# операции завершились сами (ожидание блокировки успешно, ни одна операция не прервана тайм-аутом — иначе демон
+# мог не завершить запрос) и удаление по метке дважды подряд прочитало пустой список без ошибок чтения Docker.
+# Иначе — код 3 «ОЧИСТКА НЕ ПОДТВЕРЖДЕНА» (перекрывает прочие коды), подтверждение проверяемой области
+# аннулируется, диагностика пишется в ${ATTEST_DIR}/unclean-<прогон>.txt; пока такой файл есть, `check` отказывает
+# (код 2); восстановление — `cleanup` (удаляет ресурсы по метке теста, файл — только если остатков нет).
+# Не покрываются: SIGKILL самого скрипта (обработчик не выполняется), зависание или сбой демона Docker дольше
+# пределов выше (очистка не подтверждается — код 3), операции, начатые вне этого скрипта.
 set -euo pipefail
 SELF="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
 cd "$(dirname "$0")/../.."
@@ -63,12 +73,25 @@ TEST_LABEL="org.nulltrace.test=area-check"
 RUN_LABEL="org.nulltrace.run=${TMP}"
 TEST_LABELS=(--label "${TEST_LABEL}" --label "${RUN_LABEL}")
 RUN_LOCK="/tmp/${TMP}.lock"
+OP_TIMEOUTS="/tmp/${TMP}.optimeouts"  # операции docker, прерванные тайм-аутом (признак неподтверждённой очистки)
+DOCKER_OP_TIMEOUT_S="${AREA_CHECK_DOCKER_TIMEOUT_S:-240}"
+LOCK_WAIT_S="${AREA_CHECK_LOCK_WAIT_S:-300}"
+PURGE_S=60
+RUN_MUTATES=0     # прогон создаёт временные ресурсы с меткой прогона — при выходе обязательна их очистка
+CURRENT_AREA=""   # область проверки: её подтверждение аннулируется при неподтверждённой очистке
 FAULT="${AREA_CHECK_FAULT:-}"
 CANARY_RE='probe\.py serve [0-9]+ NTCANARY'
 
-# Все вызовы docker этого скрипта: отдельная сессия (сигнал группе процессов не прерывает начатую операцию) и
-# разделяемая блокировка прогона (обработчик выхода ждёт завершения операций). area_inspect.py только читает.
-docker() { setsid -w flock -s "${RUN_LOCK}" docker "$@"; }
+# Все вызовы docker этого скрипта: отдельная сессия (сигнал группе процессов не прерывает начатую операцию),
+# разделяемая блокировка прогона (обработчик выхода ждёт завершения операций) и ограничение времени; операция,
+# прерванная тайм-аутом (124/137), записывается в OP_TIMEOUTS. area_inspect.py только читает.
+docker() {
+  # shellcheck disable=SC2016 # аргументы раскрывает внутренний bash
+  setsid -w flock -s "${RUN_LOCK}" bash -c '
+    timeout -k 10 "$1" docker "${@:3}"; rc=$?
+    if [ "${rc}" -eq 124 ] || [ "${rc}" -eq 137 ]; then echo "$(date -u +%FT%TZ) timeout ${1}s: docker ${3:-} ${4:-}" >>"$2"; fi
+    exit "${rc}"' _ "${DOCKER_OP_TIMEOUT_S}" "${OP_TIMEOUTS}" "$@"
+}
 project() { echo "nulltrace-v02dev-area-$1"; }
 manifest_of() { echo "${MANIFEST_OVERRIDE:-web/stands/$1/manifest.json}"; }
 attest_file() { echo "${ATTEST_DIR}/$1.json"; }
@@ -88,6 +111,7 @@ probe_run() {  # сеть, команда зонда... — одноразовы
 }
 
 cmd_build() {
+  local DOCKER_OP_TIMEOUT_S=0  # сборка образов не ограничивается по времени (временных ресурсов не создаёт)
   [ -e web/.secrets-v02dev/helpdesk/stand_credentials.json ] || bash web/scripts/generate-stand-secrets.sh >/dev/null
   local a; for a in "${AREAS[@]}"; do dc "${a}" build; done
   echo "OK:   образы $(docker images --format '{{.Repository}}:{{.Tag}}' | grep -E '^nulltrace-(stand|area)-' | sort | tr '\n' ' ')"
@@ -117,9 +141,9 @@ cleanup_check() {  # «канарейка», контрольная сеть, «
   docker rm -f "${TMP}-decoy" >/dev/null 2>&1 || true
   docker network rm "${TMP}-ctl" "${TMP}-decoy" >/dev/null 2>&1 || true
 }
-purge_run() {  # сходящееся удаление всех ресурсов с меткой прогона; ошибка чтения — не «пусто»
-  local i quiet=0 c n
-  for i in $(seq 1 120); do
+purge_run() {  # сходящееся удаление ресурсов с меткой прогона до срока PURGE_S; ошибка чтения — не «пусто»
+  local quiet=0 c n end=$((SECONDS + PURGE_S)) DOCKER_OP_TIMEOUT_S=20
+  while [ "${SECONDS}" -lt "${end}" ]; do
     if c="$(docker ps -aq --filter "label=${RUN_LABEL}")" && n="$(docker network ls -q --filter "label=${RUN_LABEL}")"; then
       if [ -z "${c}${n}" ]; then
         quiet=$((quiet + 1)); [ "${quiet}" -ge 2 ] && return 0
@@ -135,20 +159,43 @@ purge_run() {  # сходящееся удаление всех ресурсов
     fi
     sleep 0.5
   done
-  echo "ВНИМАНИЕ: ресурсы прогона ${TMP} не удалены (метка ${RUN_LABEL}); выполните: area-check.sh cleanup" >&2
   return 1
 }
+unclean_report() {  # причины... — диагностика неподтверждённой очистки для оператора (без секретов)
+  local f="${ATTEST_DIR}/unclean-${TMP}.txt" DOCKER_OP_TIMEOUT_S=20 r
+  mkdir -p "${ATTEST_DIR}" 2>/dev/null
+  {
+    echo "area-check: ОЧИСТКА НЕ ПОДТВЕРЖДЕНА"
+    echo "время: $(date -u +%FT%TZ); прогон: ${TMP}; метка: ${RUN_LABEL}; область: ${CURRENT_AREA:--}"
+    for r in "$@"; do echo "причина: ${r}"; done
+    [ ! -s "${OP_TIMEOUTS}" ] || sed 's/^/операция: /' "${OP_TIMEOUTS}"
+    echo "контейнеры с меткой прогона: $(docker ps -aq --filter "label=${RUN_LABEL}" 2>&1 | tr '\n' ' ')"
+    echo "сети с меткой прогона: $(docker network ls -q --filter "label=${RUN_LABEL}" 2>&1 | tr '\n' ' ')"
+    echo "восстановление: дождаться работоспособности Docker, затем bash web/scripts/area-check.sh cleanup"
+  } >"${f}" 2>/dev/null
+  echo "ОЧИСТКА НЕ ПОДТВЕРЖДЕНА: $*; подтверждение области ${CURRENT_AREA:--} аннулировано; диагностика: ${f}" >&2
+}
 on_exit() {
-  local rc=$?
+  local rc=$? unclean=()
   set +e
   trap '' INT TERM  # повторный сигнал не прерывает очистку
-  # Ждать завершения начатых операций docker (в т. ч. из прерванных подстановок команд), не дольше 300 с.
-  flock -x -w 300 "${RUN_LOCK}" true || echo "ВНИМАНИЕ: операции docker не завершились за 300 с" >&2
+  # Ждать завершения начатых операций docker (в т. ч. из прерванных подстановок команд).
+  flock -x -w "${LOCK_WAIT_S}" "${RUN_LOCK}" true \
+    || unclean+=("начатые операции docker не завершились за ${LOCK_WAIT_S} с")
+  local DOCKER_OP_TIMEOUT_S=20  # операции очистки: каждая ≤ 20 с (тайм-аут — очистка не подтверждена)
   cleanup_check
-  docker rm -f "${TMP}-extra" >/dev/null 2>&1
-  docker network rm "${TMP}-second" >/dev/null 2>&1
-  purge_run || rc=$((rc == 0 ? 1 : rc))
-  rm -f "/tmp/${TMP}.log" "/tmp/${TMP}-manifest.json"
+  if [ "${RUN_MUTATES}" = 1 ]; then
+    docker rm -f "${TMP}-extra" >/dev/null 2>&1
+    docker network rm "${TMP}-second" >/dev/null 2>&1
+    purge_run || unclean+=("удаление по метке прогона не подтверждено за ${PURGE_S} с (остатки или ошибка чтения Docker)")
+  fi
+  [ ! -s "${OP_TIMEOUTS}" ] || unclean+=("операции docker прерваны тайм-аутом: $(wc -l <"${OP_TIMEOUTS}")")
+  if [ "${#unclean[@]}" -ne 0 ]; then
+    [ -z "${CURRENT_AREA}" ] || rm -f "$(attest_file "${CURRENT_AREA}")"
+    unclean_report "${unclean[@]}"
+    rc=3
+  fi
+  rm -f "/tmp/${TMP}.log" "/tmp/${TMP}-manifest.json" "${OP_TIMEOUTS}"
   if [ "${SELFTEST_ACTIVE}" = 1 ]; then
     local a; for a in "${AREAS[@]}"; do cmd_down "${a}"; done
   fi
@@ -168,14 +215,21 @@ leftovers() {  # остатки проверок и областей (пусто
     [ -e "$(attest_file "${a}")" ] && echo "attestation ${a}"
   done
   pgrep -f "${CANARY_RE}" | sed 's/^/canary pid /' || true
+  unclean_markers | sed 's/^/unclean /'
 }
+unclean_markers() { find "${ATTEST_DIR}" -maxdepth 1 -name 'unclean-*.txt' 2>/dev/null || true; }
 
 cmd_cleanup() {
   set +e
-  local a; for a in "${AREAS[@]}"; do cmd_down "${a}"; done
+  local a c n; for a in "${AREAS[@]}"; do cmd_down "${a}"; done
   docker ps -aq --filter "label=${TEST_LABEL}" | xargs -r docker rm -f >/dev/null
   docker network ls -q --filter "label=${TEST_LABEL}" | xargs -r docker network rm >/dev/null
   pkill -f "${CANARY_RE}"
+  # Диагностика неподтверждённой очистки снимается, только если Docker прочитан без ошибок и остатков нет.
+  if [ -n "$(unclean_markers)" ] && c="$(docker ps -aq --filter "label=${TEST_LABEL}")" \
+      && n="$(docker network ls -q --filter "label=${TEST_LABEL}")" && [ -z "${c}${n}" ]; then
+    unclean_markers | xargs -r rm -f
+  fi
   set -e
   local left; left="$(leftovers)"
   if [ -n "${left}" ]; then echo "FAIL: остались ресурсы:"; echo "${left}"; return 1; fi
@@ -186,9 +240,14 @@ cmd_cleanup() {
 cmd_check() {
   local a="$1" md json rc fails=0 undet=0 total=0 since
   need_area "${a}"
+  CURRENT_AREA="${a}"
   since="$(python3 -c 'import time; print(f"{time.time():.6f}")')"
   mkdir -p "${ATTEST_DIR}"
   rm -f "$(attest_file "${a}")"  # аннулирование прежнего подтверждения до новой проверки
+  if [ -n "$(unclean_markers)" ]; then
+    echo "НЕ ПОДТВЕРЖДЕНО (${a}): очистка прежней проверки не подтверждена ($(unclean_markers | tr '\n' ' ')) — выполните cleanup" >&2
+    return 2
+  fi
   md="$(python3 web/tools/stand_manifest.py digest "$(manifest_of "${a}")")" || { echo "НЕ ПОДТВЕРЖДЕНО: манифест стенда не прошёл проверку" >&2; return 2; }
   rc=0; json="$(python3 web/scripts/area_inspect.py inspect "$(project "${a}")" "${a}" "${md}")" || rc=$?
   if [ "${rc}" -eq 2 ]; then echo "НЕ ПОДТВЕРЖДЕНО (${a}): область не найдена или состояние Docker получить невозможно" >&2; return 2; fi
@@ -202,6 +261,7 @@ print("     мост %s, участники: %s" % (d["bridge"], ", ".join("%s=%
   # 2. Контроль метода: «канарейка» хоста видна из обычной internal-сети через адрес моста. Порт выделяет ОС
   # (L4b): «канарейка» сообщает фактический порт строкой готовности LISTENING <порт> после listen.
   local port="" marker ctl_gw ctl_port res ready=""
+  RUN_MUTATES=1  # дальше создаются временные ресурсы: при выходе — обязательная подтверждённая очистка
   marker="NTCANARY$(od -An -N6 -tx1 /dev/urandom | tr -d ' \n')"
   python3 web/probe/probe.py serve 0 "${marker}" >"${CANARY_OUT}" 2>/dev/null & CANARY_PID=$!
   for _ in $(seq 1 100); do
@@ -361,6 +421,7 @@ recreate() { dc catalog up --detach --wait --wait-timeout 90 --no-build --force-
 
 cmd_selftest() {
   SELFTEST_ACTIVE=1
+  RUN_MUTATES=1
   local a f
   for a in "${AREAS[@]}"; do cmd_down "${a}"; cmd_up "${a}"; done
   f="$(attest_file catalog)"
@@ -476,9 +537,10 @@ print(max(0, math.ceil((e - datetime.datetime.now(datetime.UTC)).total_seconds()
 # Прерывание selftest сигналом во время проверки: обработчик удаляет области, «канарейку», контрольные
 # сети и «приманку». SIGKILL и сбой демона Docker не покрываются (для них — cleanup).
 cmd_selftest_interrupt() {
-  local sig pid rc left fails=0
+  local sig pid rc want left fails=0
   cmd_cleanup >/dev/null
   for sig in INT TERM; do
+    want=130; [ "${sig}" = INT ] || want=143
     # Фоновое задание неинтерактивного bash стартует с игнорируемым SIGINT, а bash не может перехватить
     # сигнал, игнорируемый при запуске: обработка SIGINT восстанавливается перед exec (как у Ctrl-C в терминале).
     setsid python3 -c 'import os, signal, sys; signal.signal(signal.SIGINT, signal.SIG_DFL); os.execvp("bash", ["bash", *sys.argv[1:]])' \
@@ -489,10 +551,10 @@ cmd_selftest_interrupt() {
     kill -s "${sig}" -- "-${pid}" 2>/dev/null || true
     rc=0; wait "${pid}" || rc=$?
     left="$(leftovers)"
-    if [ -z "${left}" ] && [ "${rc}" -ne 0 ]; then
+    if [ -z "${left}" ] && [ "${rc}" -eq "${want}" ]; then
       echo "OK:   прерывание ${sig} во время проверки (код ${rc}): временных ресурсов и областей не осталось"
     else
-      echo "FAIL: прерывание ${sig} (код ${rc}), остатки: ${left:-нет}"; fails=$((fails + 1))
+      echo "FAIL: прерывание ${sig} (код ${rc}, ожидался ${want}), остатки: ${left:-нет}"; fails=$((fails + 1))
       cmd_cleanup >/dev/null || true
     fi
   done

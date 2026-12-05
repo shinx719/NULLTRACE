@@ -10,8 +10,11 @@
 # подмена docker (testdata/docker-late-shim.sh) выполняет выбранную операцию в отдельной сессии с задержкой
 # и сигналом не прерывается; сигнал отправляется ровно в момент «запрос отправлен».
 #
-# Случаи (каждый для INT и TERM): клиент одноразового зонда убит между create и start (точная причина L4a,
-# установлена по журналу событий Docker); отложенное создание контрольной сети и «приманки». Проверяются только ресурсы с меткой теста и процессы «канарейки»;
+# Случаи (каждый для INT и TERM, точные коды 130/143): клиент одноразового зонда убит между create и start
+# (точная причина L4a, установлена по журналу событий Docker); отложенное создание контрольной сети и «приманки».
+# Отрицательные (L4a.1) — очистка не подтверждена → код 3, файл диагностики, подтверждение аннулировано, `check`
+# отказывает (2) до `cleanup`: ожидание начатой операции истекло; операция прервана тайм-аутом; отказ чтения
+# Docker при удалении по метке (проверка при этом успешна — выданное подтверждение аннулируется). Проверяются только ресурсы с меткой теста и процессы «канарейки»;
 # область catalog поднимается и удаляется этим скриптом. AREA_CHECK — проверяемый скрипт (для «до/после»).
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -23,6 +26,7 @@ DELAY=3
 WORK="$(mktemp -d)"
 REAL_DOCKER="$(command -v docker)"
 FAILS=0
+ATTEST="web/.attest-v02dev/catalog.json"
 
 finish() {
   local rc=$?
@@ -38,6 +42,17 @@ test_leftovers() {
   docker network ls -q --filter "label=${TEST_LABEL}" | sed 's/^/network /'
   pgrep -f "${CANARY_RE}" | sed 's/^/canary pid /' || true
 }
+markers() { find web/.attest-v02dev -maxdepth 1 -name 'unclean-*.txt' 2>/dev/null || true; }
+launch() {  # журнал, переменные окружения... — check catalog в отдельной группе процессов (как selftest-interrupt)
+  local log="$1"; shift
+  env SHIM_REAL="${REAL_DOCKER}" PATH="${WORK}/bin:${PATH}" "$@" \
+    setsid python3 -c 'import os, signal, sys; signal.signal(signal.SIGINT, signal.SIG_DFL); os.execvp("bash", ["bash", *sys.argv[1:]])' \
+    "${AREA_CHECK}" check catalog >"${log}" 2>&1 &
+}
+wait_flag() {  # флаг, pid — дождаться момента «запрос отправлен» (≤ 60 с)
+  for _ in $(seq 1 600); do [ -e "$1" ] && return 0; kill -0 "$2" 2>/dev/null || return 1; sleep 0.1; done
+  return 1
+}
 
 mkdir -p "${WORK}/bin"
 ln -s "${SHIM}" "${WORK}/bin/docker"
@@ -45,15 +60,12 @@ bash web/scripts/area-check.sh cleanup >/dev/null
 bash web/scripts/area-check.sh up catalog >/dev/null
 
 run_case() {  # имя, сигнал, режим подмены (split|late), регулярное выражение операции
-  local what="$1" sig="$2" mode="$3" match="$4" pid rc left flag="${WORK}/flag-$1-$2"
+  local what="$1" sig="$2" mode="$3" match="$4" pid rc want left flag="${WORK}/flag-$1-$2"
+  want=130; [ "${sig}" = INT ] || want=143
   rm -f "${flag}" "${flag}.done"
-  SHIM_REAL="${REAL_DOCKER}" SHIM_MODE="${mode}" SHIM_MATCH="${match}" SHIM_FLAG="${flag}" SHIM_DELAY_S="${DELAY}" \
-    PATH="${WORK}/bin:${PATH}" \
-    setsid python3 -c 'import os, signal, sys; signal.signal(signal.SIGINT, signal.SIG_DFL); os.execvp("bash", ["bash", *sys.argv[1:]])' \
-    "${AREA_CHECK}" check catalog >"${WORK}/log-${what}-${sig}" 2>&1 &
+  launch "${WORK}/log-${what}-${sig}" SHIM_MODE="${mode}" SHIM_MATCH="${match}" SHIM_FLAG="${flag}" SHIM_DELAY_S="${DELAY}"
   pid=$!
-  for _ in $(seq 1 600); do [ -e "${flag}" ] && break; kill -0 "${pid}" 2>/dev/null || break; sleep 0.1; done
-  if [ ! -e "${flag}" ]; then
+  if ! wait_flag "${flag}" "${pid}"; then
     echo "FAIL: ${what} ${sig}: операция не наступила"; sed 's/^/      /' "${WORK}/log-${what}-${sig}"
     FAILS=$((FAILS + 1)); wait "${pid}" || true; return
   fi
@@ -61,10 +73,10 @@ run_case() {  # имя, сигнал, режим подмены (split|late), р
   rc=0; wait "${pid}" || rc=$?
   sleep $((DELAY + 3))  # отложенная операция заведомо завершилась
   left="$(test_leftovers)"
-  if [ -z "${left}" ] && [ "${rc}" -ne 0 ]; then
+  if [ -z "${left}" ] && [ "${rc}" -eq "${want}" ]; then
     echo "OK:   ${what}: прерывание ${sig} (код ${rc}) — временных ресурсов не осталось"
   else
-    echo "FAIL: ${what}: прерывание ${sig} (код ${rc}), остатки: $(echo ${left:-нет})"
+    echo "FAIL: ${what}: прерывание ${sig} (код ${rc}, ожидался ${want}), остатки: $(echo ${left:-нет})"
     FAILS=$((FAILS + 1))
     docker ps -aq --filter "label=${TEST_LABEL}" | xargs -r docker rm -f >/dev/null 2>&1 || true
     docker network ls -q --filter "label=${TEST_LABEL}" | xargs -r docker network rm >/dev/null 2>&1 || true
@@ -80,6 +92,71 @@ for sig in INT TERM; do
   run_case late-ctl-network "${sig}" late '^network create --internal .*-ctl$'
   run_case late-decoy "${sig}" late '^run -d --name nt-v02dev-areacheck-[0-9]+-decoy '
 done
+
+# --- L4a.1: очистка не подтверждена — код 3, диагностика, аннулирование, отказ check до cleanup ----------------
+unclean_case() {  # имя, код прогона, журнал, ожидание отложенной операции (с), [pid держателя] — общие проверки
+  local what="$1" rc="$2" log="$3" settle="$4" holder="${5:-}" m rc2 rc3
+  m="$(markers)"
+  if [ "${rc}" -eq 3 ] && [ -n "${m}" ] && grep -q "ОЧИСТКА НЕ ПОДТВЕРЖДЕНА" "${log}" && [ ! -e "${ATTEST}" ] \
+      && grep -q "причина:" ${m}; then
+    echo "OK:   ${what}: код 3, диагностика $(basename ${m}), подтверждения catalog нет"
+  else
+    echo "FAIL: ${what}: код ${rc} (ожидался 3), диагностика: ${m:-нет}, подтверждение: $([ -e "${ATTEST}" ] && echo есть || echo нет)"
+    sed 's/^/      /' "${log}" | tail -n 5; FAILS=$((FAILS + 1))
+  fi
+  rc2=0; bash web/scripts/area-check.sh check catalog >"${WORK}/log-${what}-refuse" 2>&1 || rc2=$?
+  if [ "${rc2}" -eq 2 ] && grep -q "очистка прежней проверки не подтверждена" "${WORK}/log-${what}-refuse"; then
+    echo "OK:   ${what}: check отказывает до cleanup (код 2)"
+  else
+    echo "FAIL: ${what}: check до cleanup — код ${rc2} (ожидался 2)"; FAILS=$((FAILS + 1))
+  fi
+  sleep "${settle}"
+  if [ -n "${holder}" ]; then pkill -P "${holder}" 2>/dev/null || true; kill "${holder}" 2>/dev/null || true; wait "${holder}" 2>/dev/null || true; fi
+  rc3=0; bash web/scripts/area-check.sh cleanup >/dev/null 2>&1 || rc3=$?
+  left="$(test_leftovers; markers | sed 's/^/marker /')"
+  if [ "${rc3}" -eq 0 ] && [ -z "${left}" ]; then
+    echo "OK:   ${what}: cleanup восстановил: остатков и диагностики нет"
+  else
+    echo "FAIL: ${what}: cleanup — код ${rc3}, остатки: $(echo ${left:-нет})"; FAILS=$((FAILS + 1))
+  fi
+  bash web/scripts/area-check.sh up catalog >/dev/null  # cleanup удаляет и области
+}
+
+# 1. Ожидание начатой операции истекло. Операция docker внутри подстановки команды держит её канал, и оболочка
+#    сама ждёт её завершения до обработчика — такая операция завершается штатно (случаи выше). Предел ожидания
+#    срабатывает для операции, не связанной с оболочкой каналом; модель — внешний держатель разделяемой блокировки
+#    прогона (/tmp/<TMP>.lock, TMP = nt-v02dev-areacheck-<pid>) на 60 с при ожидании 3 с.
+launch "${WORK}/log-wait" AREA_CHECK_LOCK_WAIT_S=3
+pid=$!
+for _ in $(seq 1 600); do pgrep -f "${CANARY_RE}" >/dev/null && break; kill -0 "${pid}" 2>/dev/null || break; sleep 0.1; done
+if pgrep -f "${CANARY_RE}" >/dev/null; then
+  flock -s "/tmp/nt-v02dev-areacheck-${pid}.lock" sleep 60 & holder=$!
+  sleep 0.5
+  kill -s INT -- "-${pid}" 2>/dev/null || true
+  rc=0; wait "${pid}" || rc=$?
+  unclean_case lock-wait-timeout "${rc}" "${WORK}/log-wait" 0 "${holder}"
+else
+  echo "FAIL: lock-wait-timeout: проверка не дошла до «канарейки»"; FAILS=$((FAILS + 1)); wait "${pid}" || true
+fi
+
+# 2. Операция прервана тайм-аутом (2 с), демон создаёт контрольную сеть позже (через 6 с): не подтверждение.
+flag="${WORK}/flag-optimeout"; rm -f "${flag}" "${flag}.done"
+launch "${WORK}/log-optimeout" SHIM_MODE=late SHIM_MATCH='^network create --internal .*-ctl$' \
+  SHIM_FLAG="${flag}" SHIM_DELAY_S=6 AREA_CHECK_DOCKER_TIMEOUT_S=2
+pid=$!; rc=0; wait "${pid}" || rc=$?
+unclean_case op-timeout "${rc}" "${WORK}/log-optimeout" 8
+
+# 3. Отказ чтения Docker при удалении по метке; сама проверка успешна — выданное подтверждение аннулируется.
+launch "${WORK}/log-readfail" SHIM_FAIL_MATCH='^ps -aq --filter label=org\.nulltrace\.run='
+pid=$!; rc=0; wait "${pid}" || rc=$?
+if grep -q "границы области catalog подтверждены" "${WORK}/log-readfail"; then
+  echo "OK:   read-fail: проверка выдала подтверждение до очистки"
+else
+  echo "FAIL: read-fail: проверка не дошла до подтверждения"; sed 's/^/      /' "${WORK}/log-readfail" | tail -n 5
+  FAILS=$((FAILS + 1))
+fi
+unclean_case read-fail "${rc}" "${WORK}/log-readfail" 0
+
 bash web/scripts/area-check.sh down catalog
 if [ "${FAILS}" -ne 0 ]; then echo "REGRESSION L4a: ПРОВАЛ (${FAILS})"; exit 1; fi
 echo "REGRESSION L4a: ПРОЙДЕН"
