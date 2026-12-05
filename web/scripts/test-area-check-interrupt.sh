@@ -12,9 +12,11 @@
 #
 # Случаи (каждый для INT и TERM, точные коды 130/143): клиент одноразового зонда убит между create и start
 # (точная причина L4a, установлена по журналу событий Docker); отложенное создание контрольной сети и «приманки».
-# Отрицательные (L4a.1) — очистка не подтверждена → код 3, файл диагностики, подтверждение аннулировано, `check`
-# отказывает (2) до `cleanup`: ожидание начатой операции истекло; операция прервана тайм-аутом; отказ чтения
-# Docker при удалении по метке (проверка при этом успешна — выданное подтверждение аннулируется). Проверяются только ресурсы с меткой теста и процессы «канарейки»;
+# Отрицательные (L4a.1, L4a.2) — очистка не подтверждена → код 3, файл диагностики, подтверждения нет, `check`
+# отказывает (2) до восстановления; преждевременный `cleanup` (операция ещё выполняется) файл не снимает:
+# ожидание начатой операции истекло; операция прервана тайм-аутом (снимается только при перезапуске демона или явном
+# решении оператора AREA_CHECK_ACK_UNCONFIRMED); отказ чтения Docker при удалении временных ресурсов проверки
+# (сетевые проверки пройдены, но подтверждение не публикуется). Проверяются только ресурсы с меткой теста и процессы «канарейки»;
 # область catalog поднимается и удаляется этим скриптом. AREA_CHECK — проверяемый скрипт (для «до/после»).
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -94,8 +96,17 @@ for sig in INT TERM; do
 done
 
 # --- L4a.1: очистка не подтверждена — код 3, диагностика, аннулирование, отказ check до cleanup ----------------
-unclean_case() {  # имя, код прогона, журнал, ожидание отложенной операции (с), [pid держателя] — общие проверки
-  local what="$1" rc="$2" log="$3" settle="$4" holder="${5:-}" m rc2 rc3
+cleanup_keeps() {  # имя, описание, [переменные окружения...] — cleanup НЕ снимает диагностику (код ≠ 0, файл на месте)
+  local what="$1" why="$2" rcp=0; shift 2
+  env "$@" bash web/scripts/area-check.sh cleanup >"${WORK}/log-${what}-early" 2>&1 || rcp=$?
+  if [ "${rcp}" -ne 0 ] && [ -n "$(markers)" ]; then
+    echo "OK:   ${what}: cleanup ${why} — диагностика сохранена (код ${rcp})"
+  else
+    echo "FAIL: ${what}: cleanup ${why} снял диагностику (код ${rcp})"; FAILS=$((FAILS + 1))
+  fi
+}
+unclean_case() {  # имя, код прогона, журнал, ожидание отложенной операции (с), [pid держателя], [ACK] — проверки
+  local what="$1" rc="$2" log="$3" settle="$4" holder="${5:-}" ack="${6:-}" m rc2 rc3 run
   m="$(markers)"
   if [ "${rc}" -eq 3 ] && [ -n "${m}" ] && grep -q "ОЧИСТКА НЕ ПОДТВЕРЖДЕНА" "${log}" && [ ! -e "${ATTEST}" ] \
       && grep -q "причина:" ${m}; then
@@ -110,12 +121,16 @@ unclean_case() {  # имя, код прогона, журнал, ожидани�
   else
     echo "FAIL: ${what}: check до cleanup — код ${rc2} (ожидался 2)"; FAILS=$((FAILS + 1))
   fi
+  # Преждевременный cleanup: отложенная операция или держатель блокировки ещё работают.
+  if [ -n "${holder}" ] || [ "${settle}" -gt 0 ]; then cleanup_keeps "${what}" "до завершения операции"; fi
   sleep "${settle}"
   if [ -n "${holder}" ]; then pkill -P "${holder}" 2>/dev/null || true; kill "${holder}" 2>/dev/null || true; wait "${holder}" 2>/dev/null || true; fi
-  rc3=0; bash web/scripts/area-check.sh cleanup >/dev/null 2>&1 || rc3=$?
+  run="$(sed -n 's/^run: //p' $(markers) | head -n 1)"
+  if [ -n "${ack}" ]; then cleanup_keeps "${what}" "без перезапуска демона и без решения оператора"; fi
+  rc3=0; env ${ack:+AREA_CHECK_ACK_UNCONFIRMED="${run}"} bash web/scripts/area-check.sh cleanup >/dev/null 2>&1 || rc3=$?
   left="$(test_leftovers; markers | sed 's/^/marker /')"
   if [ "${rc3}" -eq 0 ] && [ -z "${left}" ]; then
-    echo "OK:   ${what}: cleanup восстановил: остатков и диагностики нет"
+    echo "OK:   ${what}: cleanup${ack:+ (AREA_CHECK_ACK_UNCONFIRMED)} восстановил: остатков и диагностики нет"
   else
     echo "FAIL: ${what}: cleanup — код ${rc3}, остатки: $(echo ${left:-нет})"; FAILS=$((FAILS + 1))
   fi
@@ -144,15 +159,15 @@ flag="${WORK}/flag-optimeout"; rm -f "${flag}" "${flag}.done"
 launch "${WORK}/log-optimeout" SHIM_MODE=late SHIM_MATCH='^network create --internal .*-ctl$' \
   SHIM_FLAG="${flag}" SHIM_DELAY_S=6 AREA_CHECK_DOCKER_TIMEOUT_S=2
 pid=$!; rc=0; wait "${pid}" || rc=$?
-unclean_case op-timeout "${rc}" "${WORK}/log-optimeout" 8
+unclean_case op-timeout "${rc}" "${WORK}/log-optimeout" 8 "" ack
 
-# 3. Отказ чтения Docker при удалении по метке; сама проверка успешна — выданное подтверждение аннулируется.
-launch "${WORK}/log-readfail" SHIM_FAIL_MATCH='^ps -aq --filter label=org\.nulltrace\.run='
+# 3. Отказ чтения Docker при удалении временных ресурсов; сетевые проверки пройдены, подтверждение не публикуется.
+launch "${WORK}/log-readfail" SHIM_FAIL_MATCH='^ps -aq --filter label=org\.nulltrace\.(run|check)='
 pid=$!; rc=0; wait "${pid}" || rc=$?
-if grep -q "границы области catalog подтверждены" "${WORK}/log-readfail"; then
-  echo "OK:   read-fail: проверка выдала подтверждение до очистки"
+if grep -q "сетевых проверок: [0-9]*, нарушений: 0, неопределённых: 0" "${WORK}/log-readfail"     && grep -q "подтверждение не публикуется" "${WORK}/log-readfail"     && ! grep -q "границы области catalog подтверждены" "${WORK}/log-readfail"; then
+  echo "OK:   read-fail: сетевые проверки пройдены, подтверждение не опубликовано до подтверждённой очистки"
 else
-  echo "FAIL: read-fail: проверка не дошла до подтверждения"; sed 's/^/      /' "${WORK}/log-readfail" | tail -n 5
+  echo "FAIL: read-fail: ожидалась успешная сетевая часть без публикации"; sed 's/^/      /' "${WORK}/log-readfail" | tail -n 5
   FAILS=$((FAILS + 1))
 fi
 unclean_case read-fail "${rc}" "${WORK}/log-readfail" 0

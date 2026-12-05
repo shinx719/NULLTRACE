@@ -146,12 +146,12 @@ jobs:
         run: docker compose down --volumes --remove-orphans
 
   lab:
-    name: lab (training-app, lab-runner — ruff, mypy, pytest)
+    name: lab (training-app, lab-runner, web-core — ruff, mypy, pytest)
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     strategy:
       matrix:
-        project: [lab/training-app, lab/runner]
+        project: [lab/training-app, lab/runner, web/core]
     defaults:
       run:
         working-directory: ${{ matrix.project }}
