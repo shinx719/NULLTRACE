@@ -20,6 +20,22 @@
 
 ---
 
+## 2026-12-06 — T-027: сервер и клиент протокола v2 (Claude → ChatGPT)
+
+- **`web/core`:** `transport.py` — чтение кадра с лимитом на уровне сокета (`read_frame`), вызов `call`;
+  `client.py` — классификация ответов (§6: EXPECTED/TERMINAL/INSTANCE_CHANGED/UNKNOWN), `stop_once`,
+  `recover_stop` (§11.1: `ping` → `available` и ожидаемый стенд → `stop` новому экземпляру; задание не
+  отправляется повторно). Добавлен `py.typed`.
+- **`web/executor` (новый пакет `nulltrace_webexec`):** таблица заданий без вытеснения (`engine.py`): порядок §4,
+  «надгробия», `JOB_CONFLICT`, `CAPACITY_EXHAUSTED` с обслуживанием известных записей, адресация `instance`
+  (§11.1), двухшаговый шлюз пп. 5–6 (`check` → `commit`: билет потребляется только при запуске), закрытый по
+  умолчанию шлюз (`ClosedGate`); сервер UDS (`server.py`) под блокировкой экземпляра; `dispatch.py`.
+- Память таблицы 10 000 записей (измерено): худший случай 3 593 318 байт (359 Б/запись) — больше оценки 3 МБ.
+- Найдено и исправлено: отказ `TOO_LARGE` без дочитывания приводил к ECONNRESET у клиента (Linux) — сервер
+  закрывает запись и отбрасывает ≤ 64 КиБ остатка.
+- Не реализовано: `__main__`/Dockerfile исполнителя, проверка задания по манифесту, `arm`/билеты (п. 5),
+  HTTP-исполнение и `ExecutorRouter` (п. 6), L4a.3.
+
 ## 2026-12-06 — T-027: checkpoint review #3, V2-04 (Claude → ChatGPT)
 
 - Ревью #3 (HEAD `92fa76f`, CI 47555375837 — 9/9): ACCEPTED FOR CONTINUED IMPLEMENTATION; L4a.2 ACCEPTED,
