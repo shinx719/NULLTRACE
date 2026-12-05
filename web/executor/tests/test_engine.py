@@ -17,6 +17,7 @@ from nulltrace_webexec.engine import (
     EngineConfig,
     Gate,
     RunReport,
+    Ticket,
     WebEngine,
 )
 
@@ -40,21 +41,58 @@ def make_job(audit_id: uuid.UUID | None = None, **changes: Any) -> p.Job:
 
 
 class FakeGate:
-    """Шлюз пп. 5–6: отказ `reason`; учёт выданных билетов (потребление — только при запуске)."""
+    """Шлюз пп. 5–6: отказ `reason`; текущий билет `current`; потребление — только при запуске.
+
+    `commit` потребляет именно проверенный снимок: если билет заменён после `check` (`replace`),
+    запуск отклоняется; потреблённый снимок повторно не принимается.
+    """
 
     def __init__(self, reason: p.ErrorCode | None = None) -> None:
         self.reason = reason
+        self.issued = 0
+        self.current = self._issue()
         self.committed: list[uuid.UUID] = []
+        self.consumed: set[str] = set()
+        self.on_check: Callable[[], None] | None = None
 
-    def check(self, job: p.Job) -> p.ErrorCode | None:
-        return self.reason
+    def _issue(self) -> Ticket:
+        self.issued += 1
+        return Ticket(f"{self.issued:032x}", f"snapshot-{self.issued}")
 
-    def commit(self, job: p.Job) -> str:
+    def replace(self) -> None:
+        self.current = self._issue()
+
+    def check(self, job: p.Job) -> p.ErrorCode | Ticket:
+        result = self.reason if self.reason is not None else self.current
+        if self.on_check is not None:
+            self.on_check()  # событие сразу после проверки (до commit)
+        return result
+
+    def commit(self, job: p.Job, ticket: Ticket) -> p.ErrorCode | None:
+        if ticket != self.current or ticket.snapshot in self.consumed:
+            return p.ErrorCode.AREA_UNCONFIRMED
+        self.consumed.add(ticket.snapshot)
         self.committed.append(job.audit_id)
-        return f"{len(self.committed):032x}"
+        self.replace()  # билет одноразовый: следующий запуск — новый билет
+        return None
 
     def admit(self, request: p.Admit) -> tuple[p.ErrorCode | None, str | None]:
         return self.reason, None if self.reason else "f" * 32
+
+
+class LeanGate:
+    """Шлюз без учёта билетов: замер памяти относится только к таблице заданий."""
+
+    TICKET = Ticket("0" * 32, "snapshot")
+
+    def check(self, job: p.Job) -> p.ErrorCode | Ticket:
+        return self.TICKET
+
+    def commit(self, job: p.Job, ticket: Ticket) -> p.ErrorCode | None:
+        return None
+
+    def admit(self, request: p.Admit) -> tuple[p.ErrorCode | None, str | None]:
+        return None, self.TICKET.ticket_id
 
 
 class FakeRunner:
@@ -115,7 +153,7 @@ def test_submit_runs_once_and_completes() -> None:
     job = make_job()
     reply = submit(engine, job)
     assert reply.ok and reply.fields["state"] == "RUNNING" and not reply.fields["duplicate"]
-    assert reply.fields["ticket_id"] == f"{1:032x}"
+    assert reply.fields["ticket_id"] == f"{1:032x}"  # потреблён проверенный билет
     assert op(engine, "status", job.audit_id).fields["state"] == "RUNNING"
     assert op(engine, "result", job.audit_id).error is p.ErrorCode.NOT_FINISHED
     finish(engine, runner)
@@ -304,22 +342,42 @@ def test_instances_differ_after_restart_and_old_job_is_not_resent() -> None:
 
 
 @pytest.mark.parametrize(
-    ("report", "outcome", "error"),
+    ("report", "outcome", "error", "done"),
     [
-        (RunReport(p.State.COMPLETED, None, 3, 2), "FAILED", "INTERNAL"),  # неполный COMPLETED
-        (RunReport(p.State.COMPLETED, None, 0, 0), "FAILED", "INTERNAL"),
-        (RunReport(p.State.FAILED, p.ResultError.AREA_CHANGED, 3, 1), "FAILED", "AREA_CHANGED"),
-        (RunReport(p.State.FAILED, None, 3, 1), "FAILED", "INTERNAL"),
-        (RunReport(p.State.STOPPED, None, 3, 1), "FAILED", "INTERNAL"),  # не итог Runner
+        (RunReport(p.State.COMPLETED, None, 2, 2), "COMPLETED", None, 2),
+        (RunReport(p.State.COMPLETED, None, 2, 1), "FAILED", "INTERNAL", 0),  # неполный
+        (RunReport(p.State.COMPLETED, None, 2, 3), "FAILED", "INTERNAL", 0),  # done > total
+        (RunReport(p.State.COMPLETED, None, 3, 3), "FAILED", "INTERNAL", 0),  # не по плану (2)
+        (RunReport(p.State.COMPLETED, None, 0, 0), "FAILED", "INTERNAL", 0),
+        (RunReport(p.State.COMPLETED, p.ResultError.TIMEOUT, 2, 2), "FAILED", "INTERNAL", 0),
+        (RunReport(p.State.FAILED, p.ResultError.AREA_CHANGED, 2, 1), "FAILED", "AREA_CHANGED", 1),
+        (RunReport(p.State.FAILED, None, 2, 1), "FAILED", "INTERNAL", 0),  # FAILED без кода
+        (RunReport(p.State.FAILED, p.ResultError.STEP_FAILED, 2, -1), "FAILED", "INTERNAL", 0),
+        (RunReport(p.State.STOPPED, None, 2, 1), "FAILED", "INTERNAL", 0),  # не итог Runner
+        (RunReport(p.State.COMPLETED, None, True, True), "FAILED", "INTERNAL", 0),  # bool
     ],
 )
-def test_run_report_is_normalized(report: RunReport, outcome: str, error: str) -> None:
+def test_run_report_is_validated_not_normalized(
+    report: RunReport, outcome: str, error: str | None, done: int
+) -> None:
+    """V2-07: некорректный итог — FAILED/INTERNAL; счётчики не нормализуются в успешный исход."""
     engine, _ = engine_with(runner=FakeRunner(report, hold=False))
-    job = make_job()
+    job = make_job()  # 2 маршрута: план из 2 шагов
     submit(engine, job)
     assert engine.wait_idle(TIMEOUT)
     result = op(engine, "result", job.audit_id).fields
     assert (result["outcome"], result["error_code"]) == (outcome, error)
+    assert (result["steps_total"], result["steps_done"]) == (2, done)
+
+
+def test_invalid_report_after_stop_is_not_hidden_as_stopped() -> None:
+    engine, runner = engine_with(runner=FakeRunner(RunReport(p.State.COMPLETED, None, 2, 9)))
+    job = make_job()
+    submit(engine, job)
+    op(engine, "stop", job.audit_id)
+    assert engine.wait_idle(TIMEOUT)
+    assert op(engine, "result", job.audit_id).fields["outcome"] == "FAILED"
+    assert runner.started == [job.audit_id]
 
 
 def test_runner_exception_is_failed_internal_and_slot_is_released() -> None:
@@ -411,7 +469,7 @@ def test_memory_of_full_table_of_10000_records() -> None:
     """Фактическая память таблицы 10 000 записей — худший случай: все записи — завершённые задания
     (запись задания больше «надгробия»). Измерено 2026-12-06: ≈ 3,6 МБ (359 Б/запись); «надгробия» —
     ≈ 2,3 МБ (228 Б/запись). Порог теста — 4 МиБ."""
-    engine, runner = engine_with(runner=FakeRunner(hold=False))
+    engine, runner = engine_with(LeanGate(), FakeRunner(hold=False))
     tracemalloc.start()
     try:
         before, _ = tracemalloc.get_traced_memory()
@@ -428,3 +486,82 @@ def test_memory_of_full_table_of_10000_records() -> None:
     assert op(engine, "stop", uuid.uuid4()).error is p.ErrorCode.CAPACITY_EXHAUSTED
     assert used < 4 * 1024 * 1024
     assert len(runner.started) == p.MAX_RECORDS
+
+
+# --- V2-05: отказ запуска потока и исключение после принятия задания -----------------------------
+
+
+def test_thread_start_failure_is_failed_without_rerun(monkeypatch: pytest.MonkeyPatch) -> None:
+    gate = FakeGate()
+    engine, runner = engine_with(gate)
+    real_start = threading.Thread.start
+
+    def failing_start(self: threading.Thread) -> None:
+        if self.name.startswith("web-job-"):
+            raise RuntimeError("can't start new thread")
+        real_start(self)
+
+    monkeypatch.setattr(threading.Thread, "start", failing_start)
+    job = make_job()
+    reply = submit(engine, job)
+    assert reply.error is p.ErrorCode.INTERNAL  # для клиента — неопределённость (§6)
+    monkeypatch.setattr(threading.Thread, "start", real_start)
+    result = op(engine, "result", job.audit_id).fields
+    assert (result["outcome"], result["error_code"]) == ("FAILED", "INTERNAL")
+    again = submit(engine, job)  # повтор: запуска нет
+    assert again.fields["duplicate"] and again.fields["state"] == "FAILED"
+    assert op(engine, "stop", job.audit_id).fields["state"] == "FAILED"  # конечное: подтверждено
+    assert runner.started == []
+    assert gate.committed == [job.audit_id]  # билет потреблён и повторно не используется
+    assert submit(engine, make_job()).ok  # слот освобождён: запуск доказанно не начинался
+
+
+def test_exception_after_acceptance_keeps_job_running(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Ошибка после принятия, до доставки ответа: INTERNAL — не отказ; задание выполняется,
+    повтор `submit` не запускает его второй раз, слот занят до конечного состояния."""
+    engine, runner = engine_with()
+    job = make_job()
+    real = p.encode_reply
+    calls = {"n": 0}
+
+    def fail_first(instance: uuid.UUID, fields: dict[str, Any]) -> bytes:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("reply lost")
+        return real(instance, fields)
+
+    monkeypatch.setattr("nulltrace_webexec.dispatch.encode_reply", fail_first)
+    assert submit(engine, job).error is p.ErrorCode.INTERNAL
+    assert op(engine, "status", job.audit_id).fields["state"] == "RUNNING"
+    again = submit(engine, job)  # повтор после неопределённости
+    assert again.fields["duplicate"] and again.fields["state"] == "RUNNING"
+    assert submit(engine, make_job()).error is p.ErrorCode.BUSY  # слот занят
+    finish(engine, runner)
+    assert runner.started == [job.audit_id]
+
+
+def test_ticket_replaced_between_check_and_commit_is_refused() -> None:
+    """Условие шлюза (review #4): проверка одного билета и потребление другого невозможны."""
+    gate = FakeGate()
+    engine, runner = engine_with(gate)
+    gate.on_check = gate.replace  # новый билет опубликован сразу после проверки
+    job = make_job()
+    assert submit(engine, job).error is p.ErrorCode.AREA_UNCONFIRMED
+    assert op(engine, "status", job.audit_id).fields["state"] == "UNKNOWN"
+    assert (runner.started, gate.committed) == ([], [])
+    gate.on_check = None
+    assert submit(engine, job).ok  # с действующим билетом — запуск
+    finish(engine, runner)
+
+
+def test_busy_does_not_consume_ticket_and_known_audit_needs_no_ticket() -> None:
+    gate = FakeGate()
+    engine, runner = engine_with(gate)
+    job = make_job()
+    submit(engine, job)
+    before = gate.current
+    assert submit(engine, make_job()).error is p.ErrorCode.BUSY
+    assert gate.current == before and before.snapshot not in gate.consumed
+    gate.reason = p.ErrorCode.AREA_UNCONFIRMED  # билета нет
+    assert submit(engine, job).fields["duplicate"]  # известный audit_id без билета
+    finish(engine, runner)

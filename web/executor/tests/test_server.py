@@ -8,6 +8,7 @@ import socket
 import stat
 import tempfile
 import threading
+import time
 import uuid
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -16,7 +17,7 @@ from pathlib import Path
 import pytest
 from nulltrace_webcore import protocol as p
 from nulltrace_webcore.client import Verdict, recover_stop, stop_once
-from nulltrace_webcore.transport import call
+from nulltrace_webcore.transport import TransportError, call
 
 from tests.test_engine import FakeGate, FakeRunner, make_job
 
@@ -52,13 +53,13 @@ def sockdir() -> Iterator[Path]:
         yield Path(tmp)
 
 
-def start(directory: Path) -> Running:
+def start(directory: Path, **server_options: float) -> Running:
     lock = InstanceLock(directory)
     lock.acquire()
     runner = FakeRunner()
     cfg = EngineConfig("catalog", ("web-policy/1",), "web-executor-0.2.0", 10)
     engine = WebEngine(cfg, FakeGate(), runner)
-    server = WebSocketServer(directory / "web.sock", engine, lock)
+    server = WebSocketServer(directory / "web.sock", engine, lock, **server_options)  # type: ignore[arg-type]
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     return Running(engine, runner, server, lock, thread)
@@ -195,5 +196,93 @@ def test_unknown_audit_after_restart_is_unknown_not_confirmation(sockdir: Path) 
         audit = uuid.uuid4()
         status = rpc(p.Addressed("status", run.engine.instance, audit), audit)
         assert status.fields["state"] == "UNKNOWN"
+    finally:
+        run.close()
+
+
+# --- V2-06: абсолютный срок соединения и число обработчиков ----------------------------------
+
+
+def open_partial(path: Path) -> socket.socket:
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    sock.settimeout(10)
+    sock.connect(str(path))
+    sock.sendall(b'{"v":2,')  # незавершённый кадр
+    return sock
+
+
+def test_slow_sender_is_cut_by_absolute_deadline(sockdir: Path) -> None:
+    """По байту чаще тайм-аута операции, но дольше срока соединения: соединение закрывается."""
+    run = start(sockdir, deadline_s=1.0)
+    try:
+        path = sockdir / "web.sock"
+        frame = p.encode_request(p.Ping())
+        began = time.monotonic()
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+            sock.settimeout(10)
+            sock.connect(str(path))
+            closed = False
+            for byte in frame:
+                try:
+                    sock.sendall(bytes([byte]))
+                except OSError:
+                    closed = True
+                    break
+                time.sleep(0.2)  # каждые 0,2 с: тайм-аут операции не срабатывает
+            if not closed:
+                try:
+                    closed = sock.recv(65536) == b""
+                except OSError:
+                    closed = True
+        assert closed
+        assert time.monotonic() - began < 1.0 + len(frame) * 0.2  # не дольше передачи
+        assert call(path, p.Ping()).ok
+    finally:
+        run.close()
+
+
+def test_handler_limit_refuses_excess_and_stop_is_served_within_deadline(sockdir: Path) -> None:
+    run = start(sockdir, deadline_s=1.0, max_handlers=4)
+    path = sockdir / "web.sock"
+    held = [open_partial(path) for _ in range(4)]
+    try:
+        time.sleep(0.2)
+        # сверх лимита — соединение закрывается сразу (неопределённость для клиента, повтор)
+        with pytest.raises((TransportError, p.ReplyError)):
+            call(path, p.Ping())
+        audit = uuid.uuid4()
+        inst = run.engine.instance
+        deadline = time.monotonic() + 3.0  # срок соединения 1 с: обработчики освобождаются
+        reply = None
+        while reply is None and time.monotonic() < deadline:
+            try:
+                reply = call(path, p.Addressed("stop", inst, audit), audit)
+            except (TransportError, p.ReplyError):
+                time.sleep(0.1)
+        assert reply is not None and reply.fields["state"] == "STOPPED"
+        assert call(path, p.Addressed("status", inst, audit), audit).fields["state"] == "STOPPED"
+    finally:
+        for sock in held:
+            sock.close()
+        run.close()
+
+
+def test_lost_submit_reply_then_retry_runs_once(sockdir: Path) -> None:
+    """Ответ на успешный submit потерян (клиент закрыл соединение): повтор не запускает снова."""
+    run = start(sockdir)
+    try:
+        path = sockdir / "web.sock"
+        job = make_job()
+        inst = run.engine.instance
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+            sock.settimeout(5)
+            sock.connect(str(path))
+            sock.sendall(p.encode_request(p.Submit(inst, job)))
+        deadline = time.monotonic() + 5
+        while not run.runner.started and time.monotonic() < deadline:
+            time.sleep(0.05)
+        again = call(path, p.Submit(inst, job), job.audit_id)
+        assert again.fields["duplicate"] and again.fields["state"] == "RUNNING"
+        assert run.runner.started == [job.audit_id]
     finally:
         run.close()

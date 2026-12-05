@@ -122,6 +122,7 @@ def err(instance: uuid.UUID, code: p.ErrorCode) -> p.Reply:
         (err(OLD, p.ErrorCode.CAPACITY_EXHAUSTED), Verdict.UNKNOWN),
         (err(OLD, p.ErrorCode.INSTANCE_MISMATCH), Verdict.UNKNOWN),
         (err(OLD, p.ErrorCode.BUSY), Verdict.EXPECTED),
+        (err(OLD, p.ErrorCode.INTERNAL), Verdict.UNKNOWN),  # мог произойти после принятия
         (ok(NEW, state="STOPPED"), Verdict.INSTANCE_CHANGED),
         (err(NEW, p.ErrorCode.INSTANCE_MISMATCH), Verdict.INSTANCE_CHANGED),
     ],

@@ -20,6 +20,15 @@
 
 ---
 
+## 2026-12-06 — T-027: review #4 — V2-05, V2-06, V2-07, условия шлюза (Claude → ChatGPT)
+
+- Ревью #4 (HEAD `89c0eba`, CI 47560657340 — 10/10): ACCEPTED FOR CONTINUED IMPLEMENTATION.
+- Шлюз: снимок билета (`Ticket`), `commit` потребляет именно его; регрессия замены билета между `check` и `commit`.
+- V2-05: отказ `thread.start` → FAILED/INTERNAL, слот освобождён, повтор без запуска; клиент: `INTERNAL` — UNKNOWN.
+- V2-06: абсолютный срок соединения 5 с (чтение, ответ, drain), не больше 16 обработчиков.
+- V2-07: итог `Runner` проверяется без нормализации (`steps_total` = шагам плана).
+- Не сделано: lifecycle процесса/`__main__`, HTTP Runner, `arm`, L4a.3, перенос manifest/plan.
+
 ## 2026-12-06 — T-027: сервер и клиент протокола v2 (Claude → ChatGPT)
 
 - **`web/core`:** `transport.py` — чтение кадра с лимитом на уровне сокета (`read_frame`), вызов `call`;

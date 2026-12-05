@@ -29,6 +29,14 @@ Call = Callable[
 ]  # (запрос, audit_id запроса) → проверенный ответ
 
 
+# Отказы, которые не доказывают отсутствие действия: INTERNAL — ошибка могла произойти после
+# принятия задания (V2-05); CAPACITY_EXHAUSTED — не подтверждение остановки (§6);
+# INSTANCE_MISMATCH от самого адресата — противоречие.
+_UNCERTAIN_ERRORS = frozenset(
+    {ErrorCode.INTERNAL, ErrorCode.CAPACITY_EXHAUSTED, ErrorCode.INSTANCE_MISMATCH}
+)
+
+
 class Verdict(enum.StrEnum):
     EXPECTED = "EXPECTED"  # ответ адресата; состояние не конечное или отказ операции
     TERMINAL = "TERMINAL"  # ответ адресата, конечное состояние: остановка подтверждена
@@ -45,8 +53,8 @@ def classify(addressed: uuid.UUID, reply: Reply | None) -> Verdict:
     if reply.instance != addressed:
         return Verdict.INSTANCE_CHANGED
     if not reply.ok:
-        if reply.error in (ErrorCode.CAPACITY_EXHAUSTED, ErrorCode.INSTANCE_MISMATCH):
-            return Verdict.UNKNOWN  # INSTANCE_MISMATCH от адресата — противоречие
+        if reply.error in _UNCERTAIN_ERRORS:
+            return Verdict.UNKNOWN
         return Verdict.EXPECTED
     state = State(reply.fields["state"]) if "state" in reply.fields else None
     if state is State.UNKNOWN:

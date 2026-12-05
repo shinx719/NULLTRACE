@@ -49,17 +49,29 @@ class RunReport:
 
 # Прогон задания: (задание, событие остановки, отчёт о ходе (done, total)) → итог. Выполняется в
 # отдельном потоке без блокировки движка; обязан завершиться вскоре после выставления остановки.
+# Итог (в т. ч. исключение) — только после завершения или подтверждённой отмены **всех** своих
+# сетевых операций и закрытия ресурсов: после конечного состояния фоновых задач не остаётся (V2-07).
 Runner = Callable[[Job, threading.Event, Callable[[int, int], None]], RunReport]
+
+
+@dataclass(frozen=True, slots=True)
+class Ticket:
+    """Снимок проверенного билета: `commit` потребляет именно его, не опубликованный позже."""
+
+    ticket_id: str
+    snapshot: str  # отпечаток проверенного содержимого билета
 
 
 class Gate(Protocol):
     """Пп. 5–6 §4 и `admit`. Вызывается под блокировкой движка; сетевых операций не выполняет."""
 
-    def check(self, job: Job) -> ErrorCode | None:
-        """Причина отказа или `None`; без побочных эффектов."""
+    def check(self, job: Job) -> ErrorCode | Ticket:
+        """Причина отказа или снимок проверенного билета; без побочных эффектов."""
 
-    def commit(self, job: Job) -> str:
-        """Потребить билет исполнения (вызывается только при запуске); возвращает `ticket_id`."""
+    def commit(self, job: Job, ticket: Ticket) -> ErrorCode | None:
+        """Потребить **этот** снимок (только при запуске): повторно проверить срок и критические
+        условия; `None` — потреблён, иначе причина отказа (запуска нет). Потреблённый или
+        отклонённый билет повторно не используется."""
 
     def admit(self, request: Admit) -> tuple[ErrorCode | None, str | None]:
         """(причина отказа или `None`, `ticket_id` или `None`)."""
@@ -68,11 +80,11 @@ class Gate(Protocol):
 class ClosedGate:
     """Закрытый по умолчанию шлюз: пока проверка области и билеты не подключены, всё отклоняется."""
 
-    def check(self, job: Job) -> ErrorCode | None:
+    def check(self, job: Job) -> ErrorCode | Ticket:
         return ErrorCode.AREA_UNCONFIRMED
 
-    def commit(self, job: Job) -> str:  # pragma: no cover - `check` всегда отказывает
-        raise AssertionError("closed gate")
+    def commit(self, job: Job, ticket: Ticket) -> ErrorCode | None:  # pragma: no cover
+        return ErrorCode.AREA_UNCONFIRMED  # `check` всегда отказывает
 
     def admit(self, request: Admit) -> tuple[ErrorCode | None, str | None]:
         return ErrorCode.AREA_UNCONFIRMED, None
@@ -168,23 +180,39 @@ class WebEngine:
                 raise ProtocolError(ErrorCode.SHUTTING_DOWN)
             if len(self._records) >= self._config.max_records:
                 raise ProtocolError(ErrorCode.CAPACITY_EXHAUSTED)
-            reason = self._gate.check(job)
-            if reason is not None:
-                raise ProtocolError(reason)
-            if self._active is not None:
+            ticket = self._gate.check(job)
+            if isinstance(ticket, ErrorCode):
+                raise ProtocolError(ticket)
+            if self._active is not None:  # билет не расходуется
                 raise ProtocolError(ErrorCode.BUSY)
             if not self._config.available():
                 raise ProtocolError(ErrorCode.ENGINE_UNAVAILABLE)
-            ticket = self._gate.commit(job)
-            record = Record(digest=digest, state=State.RUNNING, stop=threading.Event())
+            reason = self._gate.commit(job, ticket)  # тот же снимок; срок — непосредственно здесь
+            if reason is not None:
+                raise ProtocolError(reason)
+            record = Record(
+                digest=digest,
+                state=State.RUNNING,
+                steps_total=expected_steps(job),
+                stop=threading.Event(),
+            )
             record.thread = threading.Thread(
                 target=self._run, args=(job, record), name=f"web-job-{job.audit_id}", daemon=True
             )
             self._records[job.audit_id] = record
             self._active = job.audit_id
-            record.thread.start()
+            try:
+                record.thread.start()
+            except Exception as exc:  # поток не создан: прогон доказанно не начинался (V2-05)
+                log.error("job %s not started: %s", job.audit_id, type(exc).__name__)
+                record.state, record.error = State.FAILED, ResultError.INTERNAL
+                record.stop, record.thread = None, None
+                self._active = None
+                raise ProtocolError(ErrorCode.INTERNAL) from None  # запись FAILED: повтора нет
             log.info("job %s accepted", job.audit_id)
-            return self._submit_reply(job.audit_id, record, duplicate=False, ticket=ticket)
+            return self._submit_reply(
+                job.audit_id, record, duplicate=False, ticket=ticket.ticket_id
+            )
 
     def status(self, audit_id: uuid.UUID) -> dict[str, Any]:
         with self._lock:
@@ -275,16 +303,18 @@ class WebEngine:
     def _run(self, job: Job, record: Record) -> None:
         stop = record.stop
         assert stop is not None  # noqa: S101 - запись задания всегда со событием остановки
+        expected = record.steps_total
 
         def progress(done: int, total: int) -> None:
-            with self._lock:
-                record.steps_done, record.steps_total = done, total
+            if total == expected and _count(done, total):  # иное не принимается
+                with self._lock:
+                    record.steps_done = done
 
         try:
-            report = self._runner(job, stop, progress)
+            report: RunReport | None = self._runner(job, stop, progress)
         except Exception as exc:  # прогон не должен ронять исполнитель
             log.warning("job %s failed: %s", job.audit_id, type(exc).__name__)
-            report = RunReport(State.FAILED, ResultError.INTERNAL, record.steps_total, 0)
+            report = None
         with self._lock:
             self._finalize(record, report, stop.is_set())
             if self._active == job.audit_id:
@@ -292,18 +322,33 @@ class WebEngine:
         log.info("job %s finished: %s", job.audit_id, record.state.value)
 
     @staticmethod
-    def _finalize(record: Record, report: RunReport, stopped: bool) -> None:
-        """Конечное состояние (под `_lock`). COMPLETED — только при выполнении всех шагов."""
-        total, done = report.steps_total, min(report.steps_done, report.steps_total)
-        state, error = report.state, report.error
-        if state is State.COMPLETED and not (total >= 1 and done == total):
-            state, error = State.FAILED, ResultError.INTERNAL
-        if state not in (State.COMPLETED, State.FAILED):
-            state, error = State.FAILED, ResultError.INTERNAL
-        if stopped and state is not State.FAILED:
-            state, error = State.STOPPED, None
-        if state is State.FAILED and error is None:
-            error = ResultError.INTERNAL
-        record.state, record.error = state, error
-        record.steps_total, record.steps_done = total, done
+    def _finalize(record: Record, report: RunReport | None, stopped: bool) -> None:
+        """Конечное состояние (под `_lock`). Некорректный итог — FAILED/INTERNAL, без нормализации
+        счётчиков в успешный исход (V2-07); остановка не скрывает FAILED."""
+        if report is not None and _valid_report(report, record.steps_total):
+            state, error, done = report.state, report.error, report.steps_done
+        else:
+            state, error, done = State.FAILED, ResultError.INTERNAL, record.steps_done
+        if stopped and state is State.COMPLETED:
+            state = State.STOPPED
+        record.state, record.error, record.steps_done = state, error, done
         record.stop, record.thread = None, None  # освободить ресурсы завершённого прогона
+
+
+def expected_steps(job: Job) -> int:
+    """Число шагов плана `nulltrace-plan/1` для BLACK_BOX — по одному на маршрут (GRAY_BOX в T-027
+    отклоняется шлюзом: MODE_NOT_SUPPORTED)."""
+    return len(job.route_ids)
+
+
+def _count(done: object, total: object) -> bool:
+    return type(done) is int and type(total) is int and 0 <= done <= total
+
+
+def _valid_report(report: RunReport, expected: int) -> bool:
+    """Итог допустим: COMPLETED — все шаги, без кода; FAILED — с кодом; счётчики — по плану."""
+    if report.steps_total != expected or not _count(report.steps_done, report.steps_total):
+        return False
+    if report.state is State.COMPLETED:
+        return report.error is None and report.steps_done == report.steps_total >= 1
+    return report.state is State.FAILED and isinstance(report.error, ResultError)
