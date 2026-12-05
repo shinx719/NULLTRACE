@@ -1,0 +1,4 @@
+# Искусственное ослабление (положительный контроль area-check): обычная internal-сеть без режима isolated.
+networks:
+  area:
+    driver_opts: !reset {}

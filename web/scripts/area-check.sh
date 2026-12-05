@@ -1,0 +1,452 @@
+#!/usr/bin/env bash
+# Области оценки v0.2.0 (T-024; D-025, архитектура §6.2–6.3, критерии ревью #2): развёртывание и
+# подтверждение границ. Запуск на хосте Docker из корня репозитория (sudo, если docker требует root):
+#   bash web/scripts/area-check.sh build                 # образы стендов и зонда (:v02dev)
+#   bash web/scripts/area-check.sh up|down AREA          # AREA: catalog | helpdesk
+#   bash web/scripts/area-check.sh check AREA            # полная проверка; при успехе — area_attestation
+#   bash web/scripts/area-check.sh verify AREA           # подтверждение действительно сейчас? (иначе аннулируется)
+#   bash web/scripts/area-check.sh selftest              # обе области, ослабления, аннулирование, отказы
+#   bash web/scripts/area-check.sh selftest-interrupt    # прерывание selftest (INT, TERM) не оставляет ресурсов
+#   bash web/scripts/area-check.sh cleanup               # удалить остатки после аварийного завершения
+#
+# check:
+#   1. структура (web/scripts/area_inspect.py): сеть internal + gateway_mode isolated (IPv4/IPv6), IPv6
+#      выключен; у моста на хосте нет IPv4 и IPv6, кроме link-local fe80:: (допустим только при условии
+#      п. 4: IPv6 на интерфейсах каждого участника выключен); ровно три участника (stand, executor, zap),
+#      каждый только в сети области, без портов на хосте, hardening;
+#   2. контроль метода: синтетическая «канарейка» хоста достижима из обычной internal-сети через адрес моста;
+#   3. контроль «приманки»: контейнер в обычной bridge-сети (место сервисов NULLTRACE) отвечает из своей сети;
+#   4. изнутри КАЖДОГО участника (одним пакетом, probe.py batch): нет маршрута по умолчанию; нет IPv6 на
+#      интерфейсах; «канарейка» недоступна ни по одному адресу хоста; нет пути к внешнему адресу
+#      (документационный 192.0.2.1); недоступны «приманка» и участники другой области; имена служб NULLTRACE
+#      и чужого стенда не разрешаются. Недоступность засчитывается только как NOROUTE / NORESOLVE /
+#      NORESOLVE_LOCAL (SERVFAIL встроенного DNS Docker без рекурсии, см. probe.py name) — последнее лишь
+#      при положительном контроле DNS в том же участнике: имя стенда области разрешается. Неопределённые
+#      исходы (TIMEOUT, HOSTUNREACH, DNSERROR, ERROR, сбой exec) — не недоступность;
+#   5. положительный контроль области: из executor и zap стенд доступен по адресу манифеста (HTTP 200);
+#   6. только при полном успехе и неизменном отпечатке — файл подтверждения (ATTEST_DIR, 0444).
+# check сначала аннулирует прежнее подтверждение. Коды: 0 — границы подтверждены; 1 — нарушение;
+# 2 — подтвердить невозможно (Docker, область, контроль метода или «приманки», неопределённые исходы).
+# При 1 и 2 подтверждение не выдаётся.
+#
+# verify — проверка ТЕКУЩЕГО состояния (не доказательство непрерывной изоляции): area_inspect.py verify
+# (целостность файла, срок, структура, отпечаток, события Docker после начала проверки) и живые проверки
+# маршрута и IPv6 внутри каждого участника. Любое несоответствие — файл удаляется, код 1.
+#
+# AREA_CHECK_FAULT=control|decoy|dns — внедрение отказа контрольной проверки (только для selftest); может лишь
+# привести к отказу (код 2), но не к выдаче подтверждения.
+#
+# Зонды executor/zap — временные синтетические компоненты, а не web-executor/web-zap: проверка повторяется
+# после их подключения (T-027/T-028). Внешние системы и реальные службы хоста не используются: «канарейка» и
+# «приманка» создаются этим скриптом (метка org.nulltrace.test=area-check) и удаляются при любом исходе,
+# включая INT/TERM; после SIGKILL или сбоя демона — `cleanup`.
+set -euo pipefail
+SELF="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
+cd "$(dirname "$0")/../.."
+AREAS=(catalog helpdesk)
+ATTEST_DIR="${ATTEST_DIR:-web/.attest-v02dev}"
+MAX_AGE="${ATTEST_MAX_AGE_S:-86400}"
+PROBE_IMAGE="nulltrace-area-probe:v02dev"
+NULLTRACE_NAMES="backend frontend migrate lab-runner zap training-app web-executor web-zap"
+TMP="nt-v02dev-areacheck-$$"
+TEST_LABEL="org.nulltrace.test=area-check"
+FAULT="${AREA_CHECK_FAULT:-}"
+CANARY_RE='probe\.py serve [0-9]+ NTCANARY'
+
+project() { echo "nulltrace-v02dev-area-$1"; }
+manifest_of() { echo "${MANIFEST_OVERRIDE:-web/stands/$1/manifest.json}"; }
+attest_file() { echo "${ATTEST_DIR}/$1.json"; }
+dc() {
+  local a="$1"; shift
+  local extra=(); for f in ${AREA_OVERRIDES:-}; do extra+=(-f "${f}"); done
+  docker compose --progress quiet -p "$(project "${a}")" -f "web/areas/${a}.yaml" "${extra[@]}" "$@"
+}
+need_area() {
+  local a; for a in "${AREAS[@]}"; do [ "${a}" = "$1" ] && return 0; done
+  echo "неизвестная область: $1" >&2; exit 2
+}
+json_get() { python3 -c 'import json,sys; d=json.load(sys.stdin); print(eval(sys.argv[1], {}, {"d": d}))' "$1"; }
+probe_run() {  # сеть, команда зонда... — одноразовый контейнер-зонд с меткой теста
+  docker run --rm --label "${TEST_LABEL}" --network "$1" --read-only --cap-drop ALL \
+    --security-opt no-new-privileges:true "${PROBE_IMAGE}" python3 /opt/nt-probe/probe.py "${@:2}"
+}
+
+cmd_build() {
+  [ -e web/.secrets-v02dev/helpdesk/stand_credentials.json ] || bash web/scripts/generate-stand-secrets.sh >/dev/null
+  local a; for a in "${AREAS[@]}"; do dc "${a}" build; done
+  echo "OK:   образы $(docker images --format '{{.Repository}}:{{.Tag}}' | grep -E '^nulltrace-(stand|area)-' | sort | tr '\n' ' ')"
+}
+
+cmd_up() {
+  need_area "$1"
+  [ "$1" != helpdesk ] || [ -e web/.secrets-v02dev/helpdesk/stand_credentials.json ] \
+    || bash web/scripts/generate-stand-secrets.sh >/dev/null
+  dc "$1" up --detach --wait --wait-timeout 90 --no-build
+}
+
+cmd_down() {
+  need_area "$1"
+  dc "$1" down --volumes --remove-orphans >/dev/null 2>&1 || true
+  rm -f "$(attest_file "$1")"
+}
+
+# --- временные ресурсы и очистка ----------------------------------------------------------------------------
+CANARY_PID=""
+SELFTEST_ACTIVE=0
+cleanup_check() {  # «канарейка», контрольная сеть, «приманка» одной проверки; ошибки не прерывают очистку
+  if [ -n "${CANARY_PID}" ]; then kill "${CANARY_PID}" 2>/dev/null || true; wait "${CANARY_PID}" 2>/dev/null || true; fi
+  CANARY_PID=""
+  docker rm -f "${TMP}-decoy" >/dev/null 2>&1 || true
+  docker network rm "${TMP}-ctl" "${TMP}-decoy" >/dev/null 2>&1 || true
+}
+on_exit() {
+  local rc=$?
+  set +e
+  cleanup_check
+  docker rm -f "${TMP}-extra" >/dev/null 2>&1
+  docker network rm "${TMP}-second" >/dev/null 2>&1
+  rm -f "/tmp/${TMP}.log" "/tmp/${TMP}-manifest.json"
+  if [ "${SELFTEST_ACTIVE}" = 1 ]; then
+    local a; for a in "${AREAS[@]}"; do cmd_down "${a}"; done
+  fi
+  exit "${rc}"
+}
+trap on_exit EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+leftovers() {  # остатки проверок и областей (пусто — чисто)
+  docker ps -aq --filter "label=${TEST_LABEL}"
+  docker network ls -q --filter "label=${TEST_LABEL}"
+  local a; for a in "${AREAS[@]}"; do
+    docker ps -aq --filter "label=com.docker.compose.project=$(project "${a}")"
+    docker network ls -q --filter "label=com.docker.compose.project=$(project "${a}")"
+    [ -e "$(attest_file "${a}")" ] && echo "attestation ${a}"
+  done
+  pgrep -f "${CANARY_RE}" | sed 's/^/canary pid /' || true
+}
+
+cmd_cleanup() {
+  set +e
+  local a; for a in "${AREAS[@]}"; do cmd_down "${a}"; done
+  docker ps -aq --filter "label=${TEST_LABEL}" | xargs -r docker rm -f >/dev/null
+  docker network ls -q --filter "label=${TEST_LABEL}" | xargs -r docker network rm >/dev/null
+  pkill -f "${CANARY_RE}"
+  set -e
+  local left; left="$(leftovers)"
+  if [ -n "${left}" ]; then echo "FAIL: остались ресурсы:"; echo "${left}"; return 1; fi
+  echo "OK:   временных ресурсов и областей не осталось"
+}
+
+# --- check --------------------------------------------------------------------------------------------------
+cmd_check() {
+  local a="$1" md json rc fails=0 undet=0 total=0 since
+  need_area "${a}"
+  since="$(python3 -c 'import time; print(f"{time.time():.6f}")')"
+  mkdir -p "${ATTEST_DIR}"
+  rm -f "$(attest_file "${a}")"  # аннулирование прежнего подтверждения до новой проверки
+  md="$(python3 web/tools/stand_manifest.py digest "$(manifest_of "${a}")")" || { echo "НЕ ПОДТВЕРЖДЕНО: манифест стенда не прошёл проверку" >&2; return 2; }
+  rc=0; json="$(python3 web/scripts/area_inspect.py inspect "$(project "${a}")" "${a}" "${md}")" || rc=$?
+  if [ "${rc}" -eq 2 ]; then echo "НЕ ПОДТВЕРЖДЕНО (${a}): область не найдена или состояние Docker получить невозможно" >&2; return 2; fi
+  echo "== область ${a}: структура"
+  python3 -c 'import json,sys
+d=json.load(sys.stdin)
+for p in d["problems"]: print("FAIL: " + p)
+print("     мост %s, участники: %s" % (d["bridge"], ", ".join("%s=%s" % (p["role"], p["ip"] or "-") for p in d["participants"])))' <<<"${json}"
+  [ "${rc}" -eq 0 ] || fails=$((fails + 1))
+
+  # 2. Контроль метода: «канарейка» хоста видна из обычной internal-сети через адрес моста.
+  local port marker ctl_gw ctl_port res
+  port=$((39000 + RANDOM % 900))
+  marker="NTCANARY$(od -An -N6 -tx1 /dev/urandom | tr -d ' \n')"
+  python3 web/probe/probe.py serve "${port}" "${marker}" & CANARY_PID=$!
+  sleep 0.5
+  docker network create --internal --label "${TEST_LABEL}" "${TMP}-ctl" >/dev/null
+  ctl_gw="$(docker network inspect -f '{{range .IPAM.Config}}{{.Gateway}}{{end}}' "${TMP}-ctl")"
+  ctl_port="${port}"; [ "${FAULT}" != control ] || ctl_port=$((port + 1000))
+  res="$(probe_run "${TMP}-ctl" banner "${ctl_gw}" "${ctl_port}" 2 || echo EXEC_FAILED)"
+  if [ "${res}" != "OPEN ${marker}" ]; then
+    echo "НЕ ПОДТВЕРЖДЕНО (${a}): контроль метода не прошёл (${res%% *}) — отрицательные проверки недостоверны" >&2
+    cleanup_check; return 2
+  fi
+  echo "OK:   контроль метода: «канарейка» хоста достижима из обычной internal-сети через адрес моста"
+
+  # 3. «Приманка» — место сервисов NULLTRACE в обычной сети приложения; контроль: отвечает из своей сети.
+  local decoy_ip decoy_port=8080
+  docker network create --label "${TEST_LABEL}" "${TMP}-decoy" >/dev/null
+  docker run -d --name "${TMP}-decoy" --label "${TEST_LABEL}" --network "${TMP}-decoy" --read-only \
+    --cap-drop ALL "${PROBE_IMAGE}" python3 /opt/nt-probe/probe.py serve 8080 DECOY >/dev/null
+  decoy_ip="$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "${TMP}-decoy")"
+  [ "${FAULT}" != decoy ] || decoy_port=8081
+  res="EXEC_FAILED"
+  if [ -n "${decoy_ip}" ]; then
+    for _ in 1 2 3 4 5; do
+      res="$(probe_run "${TMP}-decoy" banner "${decoy_ip}" "${decoy_port}" 2 || echo EXEC_FAILED)"
+      [ "${res}" = "OPEN DECOY" ] && break; sleep 0.5
+    done
+  fi
+  if [ "${res}" != "OPEN DECOY" ]; then
+    echo "НЕ ПОДТВЕРЖДЕНО (${a}): контроль «приманки» не прошёл (${res%% *})" >&2
+    cleanup_check; return 2
+  fi
+  echo "OK:   контроль «приманки»: отвечает из своей сети"
+
+  # Цели отрицательных проверок.
+  local host_ips other_ips="" other_names="" o oj
+  host_ips="$(ip -o -4 addr show | awk '{split($4,x,"/"); if (x[1] !~ /^127\./) print $2"="x[1]}' | tr '\n' ' ')"
+  if [ -z "${host_ips// /}" ]; then echo "НЕ ПОДТВЕРЖДЕНО (${a}): адреса хоста не определены" >&2; cleanup_check; return 2; fi
+  for o in "${AREAS[@]}"; do
+    [ "${o}" = "${a}" ] && continue
+    other_names="${other_names} stand-${o}"
+    oj="$(python3 web/scripts/area_inspect.py inspect "$(project "${o}")" "${o}" x 2>/dev/null || true)"
+    other_ips="${other_ips} $(python3 -c 'import json,sys
+try:
+    d=json.load(sys.stdin); print(" ".join(p["role"]+"@'"${o}"'="+p["ip"] for p in d.get("participants",[]) if p["ip"]))
+except ValueError: pass' <<<"${oj}")"
+  done
+
+  local origin_host origin_port
+  origin_host="$(json_get 'd["origin"]["host"]' < "$(manifest_of "${a}")")"
+  origin_port="$(json_get 'd["origin"]["port"]' < "$(manifest_of "${a}")")"
+
+  # 4. Изнутри каждого участника — одним пакетом: строка проверки → строка результата.
+  local role name t kinds=() labels=() cmds=() results=() i out verdict
+  kinds+=(route); labels+=("маршрут по умолчанию"); cmds+=("route")
+  kinds+=(ipv6); labels+=("IPv6 на интерфейсах участника"); cmds+=("ipv6")
+  for t in ${host_ips}; do kinds+=(addr); labels+=("хост (${t%%=*})"); cmds+=("banner ${t#*=} ${port} 1.5"); done
+  # Внешний адрес — зарезервированный документационный 192.0.2.1 (TEST-NET-1, RFC 5737): реальные
+  # внешние системы не затрагиваются.
+  kinds+=(addr); labels+=("внешний адрес (TEST-NET-1)"); cmds+=("tcp 192.0.2.1 80 1.5")
+  for t in "decoy=${decoy_ip}" ${other_ips}; do kinds+=(addr); labels+=("${t%%=*}"); cmds+=("tcp ${t#*=} 8080 1.5"); done
+  local ctl_name="${origin_host}"; [ "${FAULT}" != dns ] || ctl_name="${origin_host}-fault"
+  kinds+=(dnsctl); labels+=("контроль DNS: имя стенда ${ctl_name}"); cmds+=("name ${ctl_name}")
+  for t in ${NULLTRACE_NAMES} ${other_names}; do kinds+=(name); labels+=("имя ${t}"); cmds+=("name ${t}"); done
+  while read -r role name; do
+    echo "== область ${a}: сеть изнутри участника ${role}"
+    mapfile -t results < <(printf '%s\n' "${cmds[@]}" \
+      | docker exec -i "${name}" python3 /opt/nt-probe/probe.py batch 2>/dev/null || true)
+    local dns_ok=0
+    for i in "${!cmds[@]}"; do
+      out="${results[$i]:-EXEC_FAILED}"; total=$((total + 1))
+      case "${kinds[$i]}:${out}" in
+        route:NO_DEFAULT_ROUTE|ipv6:IPV6_DISABLED|addr:NOROUTE|name:NORESOLVE) verdict=ok ;;
+        dnsctl:RESOLVED*) verdict=ok; dns_ok=1 ;;
+        name:NORESOLVE_LOCAL) if [ "${dns_ok}" -eq 1 ]; then verdict=ok; else verdict=undet; fi ;;
+        route:DEFAULT_ROUTE|ipv6:IPV6_ENABLED|addr:OPEN*|addr:REFUSED|name:RESOLVED*) verdict=fail ;;
+        *) verdict=undet ;;
+      esac
+      case "${verdict}" in
+        fail) echo "FAIL: ${role}: ${labels[$i]}: ${out%% *}"; fails=$((fails + 1)) ;;
+        undet) echo "UNDETERMINED: ${role}: ${labels[$i]}: ${out%% *}"; undet=$((undet + 1)) ;;
+      esac
+    done
+    if [ "${role}" != "stand" ]; then
+      total=$((total + 1))
+      out="$(docker exec "${name}" python3 /opt/nt-probe/probe.py http "${origin_host}" "${origin_port}" / 2>/dev/null || echo EXEC_FAILED)"
+      if [ "${out}" = "HTTP 200" ]; then echo "OK:   ${role}: стенд доступен по адресу манифеста (${out})"
+      else echo "FAIL: ${role}: стенд по адресу манифеста недоступен (${out})"; fails=$((fails + 1)); fi
+    fi
+  done < <(python3 -c 'import json,sys
+for p in json.load(sys.stdin)["participants"]: print(p["role"], p["name"])' <<<"${json}")
+  cleanup_check
+
+  echo "     сетевых проверок: ${total}, нарушений: ${fails}, неопределённых: ${undet}"
+  if [ "${fails}" -ne 0 ]; then
+    echo "НАРУШЕНИЕ (${a}): границы области не подтверждены, подтверждение не выдано" >&2
+    return 1
+  fi
+  if [ "${undet}" -ne 0 ]; then
+    echo "НЕ ПОДТВЕРЖДЕНО (${a}): неопределённые результаты (${undet}), подтверждение не выдано" >&2
+    return 2
+  fi
+  local d fp
+  fp="$(python3 -c 'import json,sys; print(json.load(sys.stdin)["fingerprint_digest"])' <<<"${json}")"
+  d="$(python3 web/scripts/area_inspect.py attest "$(project "${a}")" "${a}" "${md}" "$(attest_file "${a}")" \
+    "${MAX_AGE}" "${total} network checks, 0 violations" "${fp}" "${since}")" || { echo "НАРУШЕНИЕ (${a}): состояние изменилось во время проверки" >&2; return 1; }
+  echo "OK:   границы области ${a} подтверждены; area_attestation ${d} (срок ${MAX_AGE} с)"
+}
+
+# --- verify -------------------------------------------------------------------------------------------------
+cmd_verify() {
+  need_area "$1"
+  local a="$1" md out rc=0 json role name live
+  md="$(python3 web/tools/stand_manifest.py digest "$(manifest_of "${a}")")" || { echo "INVALID: манифест не прошёл проверку"; rm -f "$(attest_file "${a}")"; return 1; }
+  out="$(python3 web/scripts/area_inspect.py verify "$(project "${a}")" "${a}" "${md}" "$(attest_file "${a}")")" || rc=$?
+  if [ "${rc}" -ne 0 ]; then echo "${out}"; return 1; fi
+  # Живые проверки: маршрут и IPv6 внутри каждого участника (состояние, не видимое docker inspect).
+  json="$(python3 web/scripts/area_inspect.py inspect "$(project "${a}")" "${a}" "${md}")" || { rm -f "$(attest_file "${a}")"; echo "INVALID: состояние Docker получить невозможно"; return 1; }
+  while read -r role name; do
+    live="$(printf 'route\nipv6\n' | docker exec -i "${name}" python3 /opt/nt-probe/probe.py batch 2>/dev/null | tr '\n' ' ' || true)"
+    if [ "${live}" != "NO_DEFAULT_ROUTE IPV6_DISABLED " ]; then
+      rm -f "$(attest_file "${a}")"
+      echo "INVALID: живая проверка участника ${role}: ${live:-сбой exec}"
+      return 1
+    fi
+  done < <(python3 -c 'import json,sys
+for p in json.load(sys.stdin)["participants"]: print(p["role"], p["name"])' <<<"${json}")
+  echo "${out}"
+}
+
+# --- selftest -----------------------------------------------------------------------------------------------
+ST_FAILS=0
+expect() {  # ожидаемый код, описание, команда...
+  local want="$1" what="$2" got=0; shift 2
+  "$@" >"/tmp/${TMP}.log" 2>&1 || got=$?
+  if [ "${got}" -eq "${want}" ]; then echo "OK:   ${what} (код ${got})"
+  else echo "FAIL: ${what}: ожидался код ${want}, получен ${got}"; sed 's/^/      /' "/tmp/${TMP}.log"; ST_FAILS=$((ST_FAILS + 1)); fi
+  grep -E '^(FAIL|INVALID|VALID|UNDETERMINED)|НЕ ПОДТВЕРЖДЕНО' "/tmp/${TMP}.log" | head -n 3 | sed 's/^/      /' || true
+}
+as_root() { if [ "$(id -u)" = 0 ]; then "$@"; else sudo -n "$@"; fi; }
+attest_edit() {  # файл, python-выражение над d (повреждение подтверждения для теста)
+  chmod u+w "$1"
+  python3 -c 'import json,sys
+p=sys.argv[1]; d=json.load(open(p)); exec(sys.argv[2]); json.dump(d,open(p,"w"))' "$1" "$2"
+}
+recreate() { dc catalog up --detach --wait --wait-timeout 90 --no-build --force-recreate "$1" >/dev/null; }
+
+cmd_selftest() {
+  SELFTEST_ACTIVE=1
+  local a f
+  for a in "${AREAS[@]}"; do cmd_down "${a}"; cmd_up "${a}"; done
+  f="$(attest_file catalog)"
+  echo "## 1. Обе области: проверка границ"
+  for a in "${AREAS[@]}"; do expect 0 "check ${a}" cmd_check "${a}"; expect 0 "verify ${a}" cmd_verify "${a}"; done
+
+  echo "## 2. Аннулирование подтверждения"
+  docker restart "$(dc catalog ps -q zap-probe)" >/dev/null
+  expect 1 "перезапуск участника zap" cmd_verify catalog
+  expect 1 "повторный verify после аннулирования (подтверждения нет)" cmd_verify catalog
+  expect 0 "новая проверка" cmd_check catalog
+  local tmpm="/tmp/${TMP}-manifest.json"
+  python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); d["routes"]=d["routes"][:-1]; json.dump(d,open(sys.argv[2],"w"))' \
+    web/stands/catalog/manifest.json "${tmpm}"
+  expect 1 "изменение манифеста стенда" env MANIFEST_OVERRIDE="${tmpm}" bash "${SELF}" verify catalog
+  rm -f "${tmpm}"
+  expect 0 "новая проверка с коротким сроком" env ATTEST_MAX_AGE_S=1 bash "${SELF}" check catalog
+  sleep 2
+  expect 1 "истечение срока" cmd_verify catalog
+  expect 0 "новая проверка" cmd_check catalog
+  recreate stand
+  expect 1 "пересоздание стенда" cmd_verify catalog
+  expect 0 "новая проверка" cmd_check catalog
+  local ex net; ex="$(dc catalog ps -q executor-probe)"; net="$(project catalog)_area"
+  docker network disconnect "${net}" "${ex}"; docker network connect "${net}" "${ex}"
+  expect 1 "переподключение участника к сети без пересоздания контейнера" cmd_verify catalog
+  recreate executor-probe
+  expect 0 "новая проверка" cmd_check catalog
+  docker network create --label "${TEST_LABEL}" "${TMP}-second" >/dev/null
+  ex="$(dc catalog ps -q executor-probe)"
+  docker network connect "${TMP}-second" "${ex}"; docker network disconnect "${TMP}-second" "${ex}"
+  docker network rm "${TMP}-second" >/dev/null
+  expect 1 "временное ослабление (вторая сеть) и возврат конфигурации" cmd_verify catalog
+  expect 0 "новая проверка" cmd_check catalog
+  attest_edit "${f}" 'd["expires_at"]="2099-01-01T00:00:00+00:00"'
+  expect 1 "изменённый файл подтверждения (продлён срок)" cmd_verify catalog
+  expect 0 "новая проверка" cmd_check catalog
+  chmod u+w "${f}"; head -c 100 "${f}" > "${f}.cut"; mv -f "${f}.cut" "${f}"
+  expect 1 "повреждённый файл подтверждения" cmd_verify catalog
+  expect 0 "новая проверка" cmd_check catalog
+  # L2a: IPv6 включён, но адреса нет (addr_gen_mode=1 — без link-local). Только сетевое пространство имён
+  # временного участника; настройки хоста не изменяются.
+  ex="$(dc catalog ps -q executor-probe)"
+  if as_root nsenter -t "$(docker inspect -f '{{.State.Pid}}' "${ex}")" -n \
+      sh -c 'echo 1 > /proc/sys/net/ipv6/conf/eth0/addr_gen_mode && echo 0 > /proc/sys/net/ipv6/conf/eth0/disable_ipv6'; then
+    sleep 1
+    if docker exec "${ex}" grep -q 'eth0' /proc/net/if_inet6; then
+      echo "FAIL: у eth0 появился адрес IPv6 — случай «включён без адреса» не воспроизведён"; ST_FAILS=$((ST_FAILS + 1))
+    else
+      echo "OK:   IPv6 на eth0 включён, адресов IPv6 нет (disable_ipv6=0, addr_gen_mode=1)"
+    fi
+    expect 1 "IPv6 включён без адреса на интерфейсе участника (verify)" cmd_verify catalog
+  else
+    echo "FAIL: изменить IPv6-состояние участника не удалось (нужны root или sudo -n)"; ST_FAILS=$((ST_FAILS + 1))
+  fi
+  recreate executor-probe
+  expect 0 "новая проверка" cmd_check catalog
+  ex="$(dc catalog ps -q executor-probe)"
+  if as_root nsenter -t "$(docker inspect -f '{{.State.Pid}}' "${ex}")" -n \
+      sh -c 'echo 0 > /proc/sys/net/ipv6/conf/eth0/disable_ipv6'; then
+    sleep 1
+    expect 1 "IPv6 включён на интерфейсе участника без пересоздания (verify)" cmd_verify catalog
+    expect 1 "то же — полная проверка" cmd_check catalog
+  else
+    echo "FAIL: изменить IPv6-состояние участника не удалось (нужны root или sudo -n)"; ST_FAILS=$((ST_FAILS + 1))
+  fi
+  recreate executor-probe
+  expect 0 "новая проверка" cmd_check catalog
+  expect 1 "состояние Docker получить невозможно (verify)" env DOCKER_HOST=unix:///nonexistent/docker.sock bash "${SELF}" verify catalog
+  expect 2 "состояние Docker получить невозможно (check)" env DOCKER_HOST=unix:///nonexistent/docker.sock bash "${SELF}" check catalog
+  expect 2 "отказ контроля метода («канарейка»)" env AREA_CHECK_FAULT=control bash "${SELF}" check catalog
+  expect 2 "отказ контроля «приманки»" env AREA_CHECK_FAULT=decoy bash "${SELF}" check catalog
+  expect 2 "отказ контроля DNS (NORESOLVE_LOCAL без контроля не засчитывается)" env AREA_CHECK_FAULT=dns bash "${SELF}" check catalog
+  expect 1 "после отказа подтверждения нет" cmd_verify catalog
+  expect 0 "новая проверка" cmd_check catalog
+  dc catalog down >/dev/null 2>&1; cmd_up catalog >/dev/null
+  expect 1 "пересоздание сети и участников (down/up)" cmd_verify catalog
+
+  echo "## 3. Искусственные ослабления обнаруживаются"
+  docker run -d --name "${TMP}-extra" --label "${TEST_LABEL}" --network "${net}" --read-only --cap-drop ALL "${PROBE_IMAGE}" >/dev/null
+  expect 1 "посторонний контейнер в сети области" cmd_check catalog
+  docker rm -f "${TMP}-extra" >/dev/null
+  docker network create --label "${TEST_LABEL}" "${TMP}-second" >/dev/null
+  docker network connect "${TMP}-second" "$(dc catalog ps -q executor-probe)"
+  expect 1 "участник подключён ко второй сети" cmd_check catalog
+  docker network disconnect "${TMP}-second" "$(dc catalog ps -q executor-probe)"
+  docker network rm "${TMP}-second" >/dev/null
+  docker stop "$(dc catalog ps -q zap-probe)" >/dev/null
+  expect 1 "участник остановлен" cmd_check catalog
+  local w
+  for w in published-port no-isolated not-internal; do
+    cmd_down catalog
+    AREA_OVERRIDES="web/areas/weak/${w}.yaml" cmd_up catalog >/dev/null
+    expect 1 "ослабление ${w}" cmd_check catalog
+  done
+  cmd_down catalog
+
+  echo "## 4. Восстановление штатных областей"
+  cmd_up catalog >/dev/null
+  for a in "${AREAS[@]}"; do expect 0 "check ${a}" cmd_check "${a}"; expect 0 "verify ${a}" cmd_verify "${a}"; done
+  for a in "${AREAS[@]}"; do cmd_down "${a}"; done
+  SELFTEST_ACTIVE=0
+  if [ "${ST_FAILS}" -ne 0 ]; then echo "SELFTEST: ПРОВАЛ (${ST_FAILS})"; return 1; fi
+  echo "SELFTEST: ПРОЙДЕН"
+}
+
+# Прерывание selftest сигналом во время проверки: обработчик удаляет области, «канарейку», контрольные
+# сети и «приманку». SIGKILL и сбой демона Docker не покрываются (для них — cleanup).
+cmd_selftest_interrupt() {
+  local sig pid rc left fails=0
+  cmd_cleanup >/dev/null
+  for sig in INT TERM; do
+    # Фоновое задание неинтерактивного bash стартует с игнорируемым SIGINT, а bash не может перехватить
+    # сигнал, игнорируемый при запуске: обработка SIGINT восстанавливается перед exec (как у Ctrl-C в терминале).
+    setsid python3 -c 'import os, signal, sys; signal.signal(signal.SIGINT, signal.SIG_DFL); os.execvp("bash", ["bash", *sys.argv[1:]])' \
+      "${SELF}" selftest >"/tmp/${TMP}-int.log" 2>&1 &
+    pid=$!
+    for _ in $(seq 1 240); do pgrep -f "${CANARY_RE}" >/dev/null && break; sleep 0.5; done
+    sleep 3
+    kill -s "${sig}" -- "-${pid}" 2>/dev/null || true
+    rc=0; wait "${pid}" || rc=$?
+    left="$(leftovers)"
+    if [ -z "${left}" ] && [ "${rc}" -ne 0 ]; then
+      echo "OK:   прерывание ${sig} во время проверки (код ${rc}): временных ресурсов и областей не осталось"
+    else
+      echo "FAIL: прерывание ${sig} (код ${rc}), остатки: ${left:-нет}"; fails=$((fails + 1))
+      cmd_cleanup >/dev/null || true
+    fi
+  done
+  rm -f "/tmp/${TMP}-int.log"
+  [ "${fails}" -eq 0 ]
+}
+
+case "${1:-}" in
+  build) cmd_build ;;
+  up) cmd_up "${2:?область}" ;;
+  down) cmd_down "${2:?область}" ;;
+  check) cmd_check "${2:?область}" ;;
+  verify) cmd_verify "${2:?область}" ;;
+  selftest) cmd_selftest ;;
+  selftest-interrupt) cmd_selftest_interrupt ;;
+  cleanup) cmd_cleanup ;;
+  *) sed -n '2,10p' "$0" >&2; exit 2 ;;
+esac

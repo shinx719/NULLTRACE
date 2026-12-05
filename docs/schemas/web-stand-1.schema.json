@@ -1,0 +1,79 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/shinx719/NULLTRACE/docs/schemas/web-stand-1.schema.json",
+  "title": "NULLTRACE web-stand/1 — манифест собственного тестового стенда (D-025, T-024)",
+  "description": "Доверенная конфигурация оператора. Структурная схема; дополнительные правила (канонизация имени хоста, запрет IP-литералов и имён служб NULLTRACE, грамматика шаблонов, соответствие значений типам параметров, запрет пересечения шаблонов, линтер статических сегментов) проверяет web/tools/stand_manifest.py.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "stand_id", "display_name", "origin", "routes", "auth", "limits"],
+  "properties": {
+    "schema": {"const": "web-stand/1"},
+    "stand_id": {"$ref": "#/$defs/id"},
+    "display_name": {"type": "string", "minLength": 1, "maxLength": 200},
+    "origin": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["scheme", "host", "port"],
+      "properties": {
+        "scheme": {"enum": ["http", "https"]},
+        "host": {"type": "string", "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$", "maxLength": 253},
+        "port": {"type": "integer", "minimum": 1, "maximum": 65535}
+      }
+    },
+    "routes": {"type": "array", "minItems": 1, "maxItems": 200, "items": {"$ref": "#/$defs/route"}},
+    "auth": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/auth"}]},
+    "limits": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["max_response_bytes"],
+      "properties": {"max_response_bytes": {"type": "integer", "minimum": 1, "maximum": 1048576}}
+    }
+  },
+  "$defs": {
+    "id": {"type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,31}$"},
+    "template": {"type": "string", "pattern": "^/([A-Za-z0-9._~-]+|\\{[a-z][a-z0-9_]{0,31}:(int|uuid|slug)\\})?(/([A-Za-z0-9._~-]+|\\{[a-z][a-z0-9_]{0,31}:(int|uuid|slug)\\}))*$", "maxLength": 512},
+    "route": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["route_id", "method", "path_template", "params"],
+      "properties": {
+        "route_id": {"$ref": "#/$defs/id"},
+        "method": {"enum": ["GET", "HEAD"]},
+        "path_template": {"$ref": "#/$defs/template"},
+        "params": {"type": "object", "additionalProperties": {"type": "string", "maxLength": 64}}
+      }
+    },
+    "action": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["method", "path", "expected_status"],
+      "properties": {
+        "method": {"enum": ["GET", "POST"]},
+        "path": {"type": "string", "pattern": "^/([A-Za-z0-9._~-]+(/[A-Za-z0-9._~-]+)*)?$", "maxLength": 512},
+        "expected_status": {"type": "integer", "minimum": 100, "maximum": 599}
+      }
+    },
+    "auth": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "secret_slot", "form_fields", "login", "verify", "logout", "post_logout_verify"],
+      "properties": {
+        "kind": {"const": "FORM_TEST_SESSION"},
+        "secret_slot": {"$ref": "#/$defs/id"},
+        "form_fields": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["username", "password"],
+          "properties": {
+            "username": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_]{0,31}$"},
+            "password": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_]{0,31}$"}
+          }
+        },
+        "login": {"$ref": "#/$defs/action"},
+        "verify": {"$ref": "#/$defs/action"},
+        "logout": {"$ref": "#/$defs/action"},
+        "post_logout_verify": {"$ref": "#/$defs/action"}
+      }
+    }
+  }
+}

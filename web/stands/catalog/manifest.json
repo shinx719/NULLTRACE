@@ -1,0 +1,15 @@
+{
+  "schema": "web-stand/1",
+  "stand_id": "catalog",
+  "display_name": "Синтетический стенд «Каталог»",
+  "origin": {"scheme": "http", "host": "stand-catalog", "port": 8080},
+  "routes": [
+    {"route_id": "home", "method": "GET", "path_template": "/", "params": {}},
+    {"route_id": "about", "method": "GET", "path_template": "/about", "params": {}},
+    {"route_id": "products", "method": "GET", "path_template": "/products", "params": {}},
+    {"route_id": "product", "method": "GET", "path_template": "/products/{id:int}", "params": {"id": "3"}},
+    {"route_id": "product-head", "method": "HEAD", "path_template": "/products/{id:int}", "params": {"id": "4"}}
+  ],
+  "auth": null,
+  "limits": {"max_response_bytes": 65536}
+}
