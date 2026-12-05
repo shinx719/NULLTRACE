@@ -17,7 +17,10 @@ SKIP = {".git", "node_modules", ".venv"}
 
 def dockerfiles() -> list[Path]:
     return sorted(
-        p for p in ROOT.rglob("Dockerfile*") if not SKIP.intersection(p.relative_to(ROOT).parts)
+        p
+        for p in ROOT.rglob("Dockerfile*")
+        if not SKIP.intersection(p.relative_to(ROOT).parts)
+        and p.suffix != ".dockerignore"  # список файлов контекста, не Dockerfile
     )
 
 
