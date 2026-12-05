@@ -1,0 +1,216 @@
+"""Файловый шлюз исполнителя: билет `area-ticket/1` и подтверждение области (§7, §11.2, §11.2a).
+
+Каталог подтверждений смонтирован только для чтения; билет выпускает оператор (`area-check.sh arm`).
+Все операции — чтение небольших файлов с ограничением размера: под блокировкой движка нет сетевых и
+неограниченных по времени операций (review #5).
+
+`verify` — проверка без побочных эффектов, результат — снимок (`Ticket.snapshot`: SHA-256 файла
+билета и файла подтверждения). `consume` повторяет все проверки непосредственно перед запуском,
+сравнивает снимок (замена файла между `check` и `commit` — отказ) и запоминает `ticket_id` до
+истечения его срока (не более `MAX_USED` записей; при заполнении — отказ).
+"""
+
+from __future__ import annotations
+
+import datetime
+import os
+import time
+import uuid
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+from nulltrace_webcore.protocol import Admit, ErrorCode, Job, loads_strict
+from nulltrace_webcore.ticket import AreaTicket, TicketError, file_digest, parse_ticket
+
+from nulltrace_webexec.engine import Ticket
+
+ATTEST_FRESH_S = 900  # подтверждение для допуска и исполнения — не старше (контракт §7 п. 1)
+MAX_USED = 1000
+MAX_ATTEST_BYTES = 64 * 1024
+CLOCK_SKEW_S = 5  # билет выпущен на том же хосте: допуск расхождения часов контейнера и хоста
+MARKER_PREFIXES = ("unclean-", "pending-")  # неподтверждённая очистка / незавершённая операция
+UNCONFIRMED = ErrorCode.AREA_UNCONFIRMED
+
+
+def _read(path: Path, limit: int) -> bytes | None:
+    try:
+        with path.open("rb") as fh:
+            data = fh.read(limit + 1)
+    except OSError:
+        return None
+    return data if len(data) <= limit else None
+
+
+def _iso(value: Any) -> float | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        moment = datetime.datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    if moment.tzinfo is None:
+        return None
+    return moment.timestamp()
+
+
+class TicketVerifier:
+    def __init__(
+        self,
+        directory: Path,
+        *,
+        area: str,
+        stand_id: str,
+        manifest_digest: str,
+        instance: uuid.UUID,
+        own_address: Callable[[], str | None],
+        netns_ok: Callable[[], bool],
+        now: Callable[[], float] = time.time,
+    ) -> None:
+        self._dir = directory
+        self._area = area
+        self._stand_id = stand_id
+        self._manifest_digest = manifest_digest
+        self._instance = instance
+        self._own_address = own_address
+        self._netns_ok = netns_ok
+        self._now = now
+        self._used: dict[str, int] = {}  # ticket_id → expires_at
+
+    def verify(self, purpose: str, subject: tuple[str, str]) -> ErrorCode | Ticket:
+        """Снимок действительного билета или `AREA_UNCONFIRMED`; без побочных эффектов."""
+        found = self._load(purpose, subject)
+        if found is None:
+            return UNCONFIRMED
+        ticket, snapshot = found
+        return Ticket(ticket.ticket_id, snapshot)
+
+    def consume(self, ticket: Ticket, purpose: str, subject: tuple[str, str]) -> ErrorCode | None:
+        """Повторная проверка непосредственно перед запуском и потребление **этого** снимка."""
+        found = self._load(purpose, subject)
+        if found is None or found[1] != ticket.snapshot or found[0].ticket_id != ticket.ticket_id:
+            return UNCONFIRMED
+        self._purge()
+        if len(self._used) >= MAX_USED:
+            return UNCONFIRMED
+        self._used[ticket.ticket_id] = found[0].expires_at
+        return None
+
+    # --- внутреннее ----------------------------------------------------------------------------
+
+    def _purge(self) -> None:
+        now = self._now()
+        for key in [k for k, exp in self._used.items() if exp <= now]:
+            del self._used[key]
+
+    def _markers_present(self) -> bool:
+        try:
+            names = os.listdir(self._dir)
+        except OSError:
+            return True  # каталог не читается — fail-closed
+        return any(n.startswith(MARKER_PREFIXES) for n in names)
+
+    def _load(self, purpose: str, subject: tuple[str, str]) -> tuple[AreaTicket, str] | None:
+        if self._markers_present():
+            return None
+        raw = _read(self._dir / f"{self._area}.ticket.json", 4096)
+        attest = _read(self._dir / f"{self._area}.json", MAX_ATTEST_BYTES)
+        if raw is None or attest is None:
+            return None
+        try:
+            ticket = parse_ticket(raw)
+        except TicketError:
+            return None
+        now = self._now()
+        self._purge()
+        if (
+            ticket.purpose != purpose
+            or ticket.subject != subject
+            or ticket.instance != self._instance
+            or ticket.area != self._area
+            or ticket.stand_id != self._stand_id
+            or ticket.manifest_digest != self._manifest_digest
+            or not ticket.issued_at <= now + CLOCK_SKEW_S
+            or not now < ticket.expires_at
+            or ticket.ticket_id in self._used
+            or ticket.attestation_digest != file_digest(attest)
+            or not self._attestation_ok(attest, ticket, now)
+            or ticket.executor_address != self._own_address()
+            or not self._netns_ok()
+        ):
+            return None
+        return ticket, f"{file_digest(raw)}|{ticket.attestation_digest}"
+
+    def _attestation_ok(self, raw: bytes, ticket: AreaTicket, now: float) -> bool:
+        try:
+            doc = loads_strict(raw.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError, RecursionError):
+            return False
+        if not isinstance(doc, dict):
+            return False
+        checked, expires = _iso(doc.get("checked_at")), _iso(doc.get("expires_at"))
+        return (
+            doc.get("schema") == "area-attestation/1"
+            and doc.get("area") == self._area
+            and doc.get("manifest_digest") == self._manifest_digest
+            and doc.get("fingerprint_digest") == ticket.fingerprint_digest
+            and checked is not None
+            and expires is not None
+            and checked - CLOCK_SKEW_S <= now <= checked + ATTEST_FRESH_S
+            and now < expires
+        )
+
+
+def netns_isolated(
+    route: Path = Path("/proc/net/route"),
+    ipv6: Path = Path("/proc/sys/net/ipv6/conf/all/disable_ipv6"),
+) -> bool:
+    """Локальная проверка своего сетевого пространства: нет маршрута по умолчанию, IPv6 выключен."""
+    routes = _read(route, 64 * 1024)
+    flag = _read(ipv6, 16)
+    if routes is None or flag is None or flag.strip() != b"1":
+        return False
+    for line in routes.decode("ascii", "replace").splitlines()[1:]:
+        fields = line.split()
+        if len(fields) > 1 and fields[1] == "00000000":
+            return False
+    return True
+
+
+class AreaGate:
+    """Пп. 5–6 §4: проверка задания (`validate_job`) и билет области. Реализует `engine.Gate`."""
+
+    def __init__(
+        self,
+        verifier: TicketVerifier,
+        validate_job: Callable[[Job], ErrorCode | None],
+        validate_admit: Callable[[Admit], ErrorCode | None],
+        route_set_digest: Callable[[tuple[str, ...]], str | None],
+    ) -> None:
+        self._verifier = verifier
+        self._validate_job = validate_job
+        self._validate_admit = validate_admit
+        self._route_set_digest = route_set_digest
+
+    def check(self, job: Job) -> ErrorCode | Ticket:
+        reason = self._validate_job(job)
+        if reason is not None:
+            return reason
+        return self._verifier.verify("execute", (str(job.audit_id), job.plan_digest))
+
+    def commit(self, job: Job, ticket: Ticket) -> ErrorCode | None:
+        return self._verifier.consume(ticket, "execute", (str(job.audit_id), job.plan_digest))
+
+    def admit(self, request: Admit) -> tuple[ErrorCode | None, str | None]:
+        reason = self._validate_admit(request)
+        if reason is not None:
+            return reason, None
+        digest = self._route_set_digest(request.route_ids)
+        if digest is None:
+            return ErrorCode.UNKNOWN_ROUTE, None
+        subject = (str(request.revision_id), digest)
+        ticket = self._verifier.verify("admit", subject)
+        if isinstance(ticket, ErrorCode):
+            return ticket, None
+        reason = self._verifier.consume(ticket, "admit", subject)
+        return (reason, None) if reason is not None else (None, ticket.ticket_id)

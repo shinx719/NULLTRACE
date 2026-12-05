@@ -1,0 +1,10 @@
+# Контекст сборки web-executor — каталог web/: только исходники web/core и web/executor.
+*
+!core/pyproject.toml
+!core/README.md
+!core/src
+!executor/pyproject.toml
+!executor/uv.lock
+!executor/README.md
+!executor/src
+**/__pycache__

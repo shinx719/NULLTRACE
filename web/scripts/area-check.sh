@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Области оценки v0.2.0 (T-024; D-025, архитектура §6.2–6.3, критерии ревью #2): развёртывание и
 # подтверждение границ. Запуск на хосте Docker из корня репозитория (sudo, если docker требует root):
-#   bash web/scripts/area-check.sh build                 # образы стендов и зонда (:v02dev)
+#   bash web/scripts/area-check.sh build                 # образы стендов, web-executor и зонда (:v02dev)
 #   bash web/scripts/area-check.sh up|down AREA          # AREA: catalog | helpdesk
 #   bash web/scripts/area-check.sh check AREA            # полная проверка; при успехе — area_attestation
 #   bash web/scripts/area-check.sh verify AREA           # подтверждение действительно сейчас? (иначе аннулируется)
@@ -24,6 +24,7 @@
 #      при положительном контроле DNS в том же участнике: имя стенда области разрешается. Неопределённые
 #      исходы (TIMEOUT, HOSTUNREACH, DNSERROR, ERROR, сбой exec) — не недоступность;
 #   5. положительный контроль области: из executor и zap стенд доступен по адресу манифеста (HTTP 200);
+#      фактический web-executor: uid/gid, ответ по своему сокету, стенд области, шлюз закрыт;
 #   6. только при полном успехе и неизменном отпечатке — файл подтверждения (ATTEST_DIR, 0444).
 # check сначала аннулирует прежнее подтверждение. Коды: 0 — границы подтверждены; 1 — нарушение;
 # 2 — подтвердить невозможно (Docker, область, контроль метода или «приманки», неопределённые исходы).
@@ -36,10 +37,40 @@
 # AREA_CHECK_FAULT=control|decoy|dns — внедрение отказа контрольной проверки (только для selftest); может лишь
 # привести к отказу (код 2), но не к выдаче подтверждения.
 #
-# Зонды executor/zap — временные синтетические компоненты, а не web-executor/web-zap: проверка повторяется
-# после их подключения (T-027/T-028). Внешние системы и реальные службы хоста не используются: «канарейка» и
+# Участник executor — фактический web-executor с закрытым шлюзом (T-027): сетевые проверки выполняются
+# изнутри него (probe.py смонтирован только для чтения), плюс проверка процесса и шлюза (executor_selfcheck).
+# Зонд zap — временный синтетический компонент, а не web-zap: проверка повторяется после его подключения (T-028). Внешние системы и реальные службы хоста не используются: «канарейка» и
 # «приманка» создаются этим скриптом (метка org.nulltrace.test=area-check) и удаляются при любом исходе,
 # включая INT/TERM; после SIGKILL или сбоя демона — `cleanup`.
+#
+# Прерывание (L4a, T-027). `docker run` — последовательность create → attach → start на стороне клиента;
+# клиент, убитый сигналом группе процессов между create и start, оставляет контейнер в состоянии created
+# (не завершается — `--rm` его не удаляет), а демон может завершить начатое создание после очистки. Поэтому:
+# каждый вызов docker выполняется в отдельной сессии (setsid) под разделяемой блокировкой прогона (flock) —
+# сигнал группе его не прерывает; обработчик выхода берёт блокировку монопольно (ждёт завершения начатых
+# операций), затем удаляет ресурсы по имени и сходящимся циклом — все ресурсы с меткой прогона
+# org.nulltrace.run=<TMP> (в т. ч. безымянные контейнеры зондов), пока два наблюдения подряд не пусты.
+# Регрессия — web/scripts/test-area-check-interrupt.sh. Цена: Ctrl-C ждёт завершения текущей операции docker.
+#
+# Границы по времени (L4a.1, L4a.2): операция docker — `timeout -k 10` AREA_CHECK_DOCKER_TIMEOUT_S (240 с) — не
+# дольше 250 с (TERM, через 10 с KILL; сборка — без ограничения); ожидание операций в обработчике —
+# AREA_CHECK_LOCK_WAIT_S (300 с > 250 с); операции очистки — ≤ 30 с каждая (20 + 10). Удаление по метке
+# проверяет срок 60 с перед каждой итерацией (2 чтения + до 2 удалений), поэтому его верхняя граница — 60 + 4 × 30 =
+# 180 с; обработчик выхода в целом — не более ~11 мин (300 + 4 × 30 + 180 + диагностика 2 × 30), без учёта
+# удаления областей selftest. Очистка ПОДТВЕРЖДЕНА, только если: все начатые
+# операции завершились сами (ожидание блокировки успешно, ни одна операция не прервана тайм-аутом — иначе демон
+# мог не завершить запрос) и удаление по метке дважды подряд прочитало пустой список без ошибок чтения Docker.
+# Иначе — код 3 «ОЧИСТКА НЕ ПОДТВЕРЖДЕНА» (перекрывает прочие коды), подтверждение проверяемой области
+# аннулируется, диагностика пишется в ${ATTEST_DIR}/unclean-<прогон>.txt; пока такой файл есть (или каталог не
+# читается), `check` отказывает (код 2). Подтверждение публикуется только ПОСЛЕ подтверждённой очистки временных
+# ресурсов этой проверки (метка org.nulltrace.check=<прогон>-<номер>) — L4a.2.
+# Восстановление — `cleanup`: удаляет ресурсы по метке теста; файл диагностики снимает, только если (1) Docker
+# прочитан без ошибок и остатков нет; (2) блокировка прогона, ожидание которой истекло, теперь свободна — начатая
+# операция завершилась; (3) при операциях, прерванных тайм-аутом (демон мог не завершить запрос), — демон Docker
+# перезапущен после записи диагностики либо оператор явно принимает риск после проверки:
+# AREA_CHECK_ACK_UNCONFIRMED=<прогон> bash web/scripts/area-check.sh cleanup.
+# Не покрываются: SIGKILL самого скрипта (обработчик не выполняется), зависание или сбой демона Docker дольше
+# пределов выше (очистка не подтверждается — код 3), операции, начатые вне этого скрипта.
 set -euo pipefail
 SELF="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
 cd "$(dirname "$0")/../.."
@@ -50,9 +81,31 @@ PROBE_IMAGE="nulltrace-area-probe:v02dev"
 NULLTRACE_NAMES="backend frontend migrate lab-runner zap training-app web-executor web-zap"
 TMP="nt-v02dev-areacheck-$$"
 TEST_LABEL="org.nulltrace.test=area-check"
+RUN_LABEL="org.nulltrace.run=${TMP}"
+TEST_LABELS=(--label "${TEST_LABEL}" --label "${RUN_LABEL}")
+RUN_LOCK="/tmp/${TMP}.lock"
+OP_TIMEOUTS="/tmp/${TMP}.optimeouts"  # операции docker, прерванные тайм-аутом (признак неподтверждённой очистки)
+DOCKER_OP_TIMEOUT_S="${AREA_CHECK_DOCKER_TIMEOUT_S:-240}"
+LOCK_WAIT_S="${AREA_CHECK_LOCK_WAIT_S:-300}"
+PURGE_S=60
+RUN_MUTATES=0     # прогон создаёт временные ресурсы с меткой прогона — при выходе обязательна их очистка
+CHECK_SEQ=0       # номер проверки в прогоне; метка её временных ресурсов — org.nulltrace.check=<TMP>-<номер>
+CHECK_LABELS=()   # метки временных ресурсов текущей проверки (тест, прогон, проверка)
+KEEP_LOCK=0       # ожидание блокировки истекло: файл блокировки сохраняется для cleanup (признак операции)
+CURRENT_AREA=""   # область проверки: её подтверждение аннулируется при неподтверждённой очистке
 FAULT="${AREA_CHECK_FAULT:-}"
 CANARY_RE='probe\.py serve [0-9]+ NTCANARY'
 
+# Все вызовы docker этого скрипта: отдельная сессия (сигнал группе процессов не прерывает начатую операцию),
+# разделяемая блокировка прогона (обработчик выхода ждёт завершения операций) и ограничение времени; операция,
+# прерванная тайм-аутом (124/137), записывается в OP_TIMEOUTS. area_inspect.py только читает.
+docker() {
+  # shellcheck disable=SC2016 # аргументы раскрывает внутренний bash
+  setsid -w flock -s "${RUN_LOCK}" bash -c '
+    timeout -k 10 "$1" docker "${@:3}"; rc=$?
+    if [ "${rc}" -eq 124 ] || [ "${rc}" -eq 137 ]; then echo "$(date -u +%FT%TZ) timeout ${1}s: docker ${3:-} ${4:-}" >>"$2"; fi
+    exit "${rc}"' _ "${DOCKER_OP_TIMEOUT_S}" "${OP_TIMEOUTS}" "$@"
+}
 project() { echo "nulltrace-v02dev-area-$1"; }
 manifest_of() { echo "${MANIFEST_OVERRIDE:-web/stands/$1/manifest.json}"; }
 attest_file() { echo "${ATTEST_DIR}/$1.json"; }
@@ -65,16 +118,52 @@ need_area() {
   local a; for a in "${AREAS[@]}"; do [ "${a}" = "$1" ] && return 0; done
   echo "неизвестная область: $1" >&2; exit 2
 }
+# Фактический web-executor (T-027, review #5): процесс от uid 10021 / gid 10020, отвечает по своему сокету,
+# стенд свой, шлюз закрыт — admit отклоняется (AREA_UNCONFIRMED). Ответ ping — не разрешение исполнения.
+EXECUTOR_USER="10021:10020"
+EXECUTOR_SOCKET="/run/nulltrace-web/executor.sock"
+executor_selfcheck() {  # контейнер, область, manifest_digest, route_id
+  local user
+  user="$(docker inspect -f '{{.Config.User}}' "$1" 2>/dev/null || echo INSPECT_FAILED)"
+  [ "${user}" = "${EXECUTOR_USER}" ] || { echo "USER ${user:-root}"; return 0; }
+  docker exec -i "$1" python3 - "${EXECUTOR_SOCKET}" "$2" "$3" "$4" 2>/dev/null <<'PY' || echo EXEC_FAILED
+import json, os, socket, sys, uuid
+path, area, md, route = sys.argv[1:5]
+def ask(req):
+    s = socket.socket(socket.AF_UNIX)
+    s.settimeout(5)
+    s.connect(path)
+    s.sendall(json.dumps(req).encode() + b"\n")
+    buf = b""
+    while not buf.endswith(b"\n"):
+        chunk = s.recv(16384)
+        if not chunk:
+            break
+        buf += chunk
+    return json.loads(buf)
+if (os.getuid(), os.getgid()) != (10021, 10020):
+    print("PROCESS_USER", os.getuid(), os.getgid()); sys.exit()
+ping = ask({"v": 2, "op": "ping"})
+if not ping.get("ok") or ping.get("stand_id") != area:
+    print("PING", ping.get("error") or ping.get("stand_id")); sys.exit()
+adm = ask({"v": 2, "op": "admit", "revision_id": str(uuid.uuid4()), "stand_id": area,
+           "manifest_digest": md, "policy_version": "web-policy/1", "route_ids": [route]})
+if adm.get("ok") is not True or adm.get("admitted") is not False or adm.get("reason") != "AREA_UNCONFIRMED":
+    print("GATE", adm.get("error") or adm.get("reason")); sys.exit()
+print("EXECUTOR_OK")
+PY
+}
 json_get() { python3 -c 'import json,sys; d=json.load(sys.stdin); print(eval(sys.argv[1], {}, {"d": d}))' "$1"; }
 probe_run() {  # сеть, команда зонда... — одноразовый контейнер-зонд с меткой теста
-  docker run --rm --label "${TEST_LABEL}" --network "$1" --read-only --cap-drop ALL \
+  docker run --rm "${CHECK_LABELS[@]}" --network "$1" --read-only --cap-drop ALL \
     --security-opt no-new-privileges:true "${PROBE_IMAGE}" python3 /opt/nt-probe/probe.py "${@:2}"
 }
 
 cmd_build() {
+  local DOCKER_OP_TIMEOUT_S=0  # сборка образов не ограничивается по времени (временных ресурсов не создаёт)
   [ -e web/.secrets-v02dev/helpdesk/stand_credentials.json ] || bash web/scripts/generate-stand-secrets.sh >/dev/null
   local a; for a in "${AREAS[@]}"; do dc "${a}" build; done
-  echo "OK:   образы $(docker images --format '{{.Repository}}:{{.Tag}}' | grep -E '^nulltrace-(stand|area)-' | sort | tr '\n' ' ')"
+  echo "OK:   образы $(docker images --format '{{.Repository}}:{{.Tag}}' | grep -E '^nulltrace-(stand|area|web-executor)' | sort | tr '\n' ' ')"
 }
 
 cmd_up() {
@@ -93,22 +182,86 @@ cmd_down() {
 # --- временные ресурсы и очистка ----------------------------------------------------------------------------
 CANARY_PID=""
 SELFTEST_ACTIVE=0
+CANARY_OUT="/tmp/${TMP}-canary"
 cleanup_check() {  # «канарейка», контрольная сеть, «приманка» одной проверки; ошибки не прерывают очистку
   if [ -n "${CANARY_PID}" ]; then kill "${CANARY_PID}" 2>/dev/null || true; wait "${CANARY_PID}" 2>/dev/null || true; fi
   CANARY_PID=""
+  rm -f "${CANARY_OUT}"
   docker rm -f "${TMP}-decoy" >/dev/null 2>&1 || true
   docker network rm "${TMP}-ctl" "${TMP}-decoy" >/dev/null 2>&1 || true
 }
+purge_label() {  # метка — сходящееся удаление до срока PURGE_S (проверка перед итерацией); ошибка чтения — не «пусто»
+  local label="$1" quiet=0 c n end=$((SECONDS + PURGE_S)) DOCKER_OP_TIMEOUT_S=20
+  while [ "${SECONDS}" -lt "${end}" ]; do
+    if c="$(docker ps -aq --filter "label=${label}")" && n="$(docker network ls -q --filter "label=${label}")"; then
+      if [ -z "${c}${n}" ]; then
+        quiet=$((quiet + 1)); [ "${quiet}" -ge 2 ] && return 0
+      else
+        quiet=0
+        # shellcheck disable=SC2086 # списки идентификаторов
+        [ -z "${c}" ] || docker rm -f ${c} >/dev/null 2>&1
+        # shellcheck disable=SC2086
+        [ -z "${n}" ] || docker network rm ${n} >/dev/null 2>&1
+      fi
+    else
+      quiet=0
+    fi
+    sleep 0.5
+  done
+  return 1
+}
+unclean_report() {  # причины... — диагностика неподтверждённой очистки для оператора (без секретов)
+  # Машиночитаемые строки (для cleanup): run:, epoch:, lock: (ожидание истекло — файл блокировки сохранён),
+  # timeouts: (число операций, прерванных тайм-аутом).
+  local f="${ATTEST_DIR}/unclean-${TMP}.txt" DOCKER_OP_TIMEOUT_S=20 r nto=0
+  [ ! -s "${OP_TIMEOUTS}" ] || nto="$(wc -l <"${OP_TIMEOUTS}")"
+  mkdir -p "${ATTEST_DIR}" 2>/dev/null
+  if ! {
+    echo "area-check: ОЧИСТКА НЕ ПОДТВЕРЖДЕНА"
+    echo "run: ${TMP}"
+    echo "epoch: $(date +%s)"
+    [ "${KEEP_LOCK}" != 1 ] || echo "lock: ${RUN_LOCK}"
+    echo "timeouts: ${nto}"
+    echo "время: $(date -u +%FT%TZ); метка: ${RUN_LABEL}; область: ${CURRENT_AREA:--}"
+    for r in "$@"; do echo "причина: ${r}"; done
+    [ ! -s "${OP_TIMEOUTS}" ] || sed 's/^/операция: /' "${OP_TIMEOUTS}"
+    echo "контейнеры с меткой прогона: $(docker ps -aq --filter "label=${RUN_LABEL}" 2>&1 | tr '\n' ' ')"
+    echo "сети с меткой прогона: $(docker network ls -q --filter "label=${RUN_LABEL}" 2>&1 | tr '\n' ' ')"
+    echo "восстановление: bash web/scripts/area-check.sh cleanup (условия — в заголовке area-check.sh)"
+  } >"${f}" 2>/dev/null; then
+    # Fail-closed: без файла диагностики check не узнает о неподтверждённой очистке — сообщить громко; подтверждение
+    # области уже аннулировано, код 3.
+    echo "ВНИМАНИЕ: файл диагностики ${f} не записан — до ручной проверки Docker не запускайте check" >&2
+  fi
+  echo "ОЧИСТКА НЕ ПОДТВЕРЖДЕНА: $*; подтверждение области ${CURRENT_AREA:--} аннулировано; диагностика: ${f}" >&2
+}
 on_exit() {
-  local rc=$?
+  local rc=$? unclean=()
   set +e
+  trap '' INT TERM  # повторный сигнал не прерывает очистку
+  # Ждать завершения начатых операций docker (в т. ч. из прерванных подстановок команд).
+  if ! flock -x -w "${LOCK_WAIT_S}" "${RUN_LOCK}" true; then
+    unclean+=("начатые операции docker не завершились за ${LOCK_WAIT_S} с")
+    KEEP_LOCK=1
+  fi
+  local DOCKER_OP_TIMEOUT_S=20  # операции очистки: каждая ≤ 20 с (тайм-аут — очистка не подтверждена)
   cleanup_check
-  docker rm -f "${TMP}-extra" >/dev/null 2>&1
-  docker network rm "${TMP}-second" >/dev/null 2>&1
-  rm -f "/tmp/${TMP}.log" "/tmp/${TMP}-manifest.json"
+  if [ "${RUN_MUTATES}" = 1 ]; then
+    docker rm -f "${TMP}-extra" >/dev/null 2>&1
+    docker network rm "${TMP}-second" >/dev/null 2>&1
+    purge_label "${RUN_LABEL}" || unclean+=("удаление по метке прогона не подтверждено за ${PURGE_S} с (остатки или ошибка чтения Docker)")
+  fi
+  [ ! -s "${OP_TIMEOUTS}" ] || unclean+=("операции docker прерваны тайм-аутом: $(wc -l <"${OP_TIMEOUTS}")")
+  if [ "${#unclean[@]}" -ne 0 ]; then
+    [ -z "${CURRENT_AREA}" ] || rm -f "$(attest_file "${CURRENT_AREA}")"
+    unclean_report "${unclean[@]}"
+    rc=3
+  fi
+  rm -f "/tmp/${TMP}.log" "/tmp/${TMP}-manifest.json" "${OP_TIMEOUTS}"
   if [ "${SELFTEST_ACTIVE}" = 1 ]; then
     local a; for a in "${AREAS[@]}"; do cmd_down "${a}"; done
   fi
+  [ "${KEEP_LOCK}" = 1 ] || rm -f "${RUN_LOCK}"
   exit "${rc}"
 }
 trap on_exit EXIT
@@ -124,14 +277,56 @@ leftovers() {  # остатки проверок и областей (пусто
     [ -e "$(attest_file "${a}")" ] && echo "attestation ${a}"
   done
   pgrep -f "${CANARY_RE}" | sed 's/^/canary pid /' || true
+  unclean_markers | sed 's/^/unclean /'
+}
+unclean_markers() {  # файлы неподтверждённой очистки; каталог есть, но не читается — fail-closed
+  [ -e "${ATTEST_DIR}" ] || return 0
+  find "${ATTEST_DIR}" -maxdepth 1 -name 'unclean-*.txt' 2>/dev/null || echo "${ATTEST_DIR} (каталог не читается)"
+}
+marker_field() { sed -n "s/^$2: //p" "$1" 2>/dev/null | head -n 1; }  # файл, поле
+dockerd_started_after() {  # epoch — демон Docker запущен позже (незавершённые запросы прежнего демона потеряны)
+  local pid start
+  pid="$(pgrep -xo dockerd)" || return 1
+  start="$(date -d "$(ps -o lstart= -p "${pid}")" +%s 2>/dev/null)" || return 1
+  [ "${start}" -gt "$1" ]
+}
+clear_markers() {  # снять файлы диагностики, условия восстановления которых выполнены; иначе — причина в stderr
+  local m run lock nto epoch ok
+  while read -r m; do
+    [ -n "${m}" ] || continue
+    ok=1; run="$(marker_field "${m}" run)"; lock="$(marker_field "${m}" lock)"
+    nto="$(marker_field "${m}" timeouts)"; epoch="$(marker_field "${m}" epoch)"
+    if [ ! -f "${m}" ] || [ -z "${run}" ] || [ -z "${epoch}" ] || [ -z "${nto}" ]; then
+      echo "cleanup: ${m}: не читается или неполон — снимается только вручную после проверки" >&2; ok=0
+    fi
+    if [ "${ok}" = 1 ] && [ -n "${lock}" ] && [ -e "${lock}" ] && ! flock -x -n "${lock}" true; then
+      echo "cleanup: ${m}: операция прогона ${run} ещё выполняется (блокировка занята)" >&2; ok=0
+    fi
+    if [ "${ok}" = 1 ] && [ "${nto}" != 0 ] && ! dockerd_started_after "${epoch}" \
+        && [ "${AREA_CHECK_ACK_UNCONFIRMED:-}" != "${run}" ]; then
+      echo "cleanup: ${m}: ${nto} операций прервано тайм-аутом — состояние демона не определено; перезапустите" \
+        "демон Docker или после проверки: AREA_CHECK_ACK_UNCONFIRMED=${run}" >&2; ok=0
+    fi
+    if [ "${ok}" = 1 ]; then
+      rm -f "${m}" && { [ -z "${lock}" ] || rm -f "${lock}"; }
+      [ "${nto}" = 0 ] || [ "${AREA_CHECK_ACK_UNCONFIRMED:-}" != "${run}" ] \
+        || echo "cleanup: ${m}: снят по явному решению оператора (AREA_CHECK_ACK_UNCONFIRMED)" >&2
+    fi
+  done < <(unclean_markers)
 }
 
 cmd_cleanup() {
   set +e
-  local a; for a in "${AREAS[@]}"; do cmd_down "${a}"; done
+  local a c n; for a in "${AREAS[@]}"; do cmd_down "${a}"; done
   docker ps -aq --filter "label=${TEST_LABEL}" | xargs -r docker rm -f >/dev/null
   docker network ls -q --filter "label=${TEST_LABEL}" | xargs -r docker network rm >/dev/null
   pkill -f "${CANARY_RE}"
+  # Диагностика неподтверждённой очистки снимается, только если Docker прочитан без ошибок, остатков нет и
+  # выполнены условия восстановления каждого файла (clear_markers).
+  if [ -n "$(unclean_markers)" ] && c="$(docker ps -aq --filter "label=${TEST_LABEL}")" \
+      && n="$(docker network ls -q --filter "label=${TEST_LABEL}")" && [ -z "${c}${n}" ]; then
+    clear_markers
+  fi
   set -e
   local left; left="$(leftovers)"
   if [ -n "${left}" ]; then echo "FAIL: остались ресурсы:"; echo "${left}"; return 1; fi
@@ -142,9 +337,14 @@ cmd_cleanup() {
 cmd_check() {
   local a="$1" md json rc fails=0 undet=0 total=0 since
   need_area "${a}"
+  CURRENT_AREA="${a}"
   since="$(python3 -c 'import time; print(f"{time.time():.6f}")')"
   mkdir -p "${ATTEST_DIR}"
   rm -f "$(attest_file "${a}")"  # аннулирование прежнего подтверждения до новой проверки
+  if [ -n "$(unclean_markers)" ]; then
+    echo "НЕ ПОДТВЕРЖДЕНО (${a}): очистка прежней проверки не подтверждена ($(unclean_markers | tr '\n' ' ')) — выполните cleanup" >&2
+    return 2
+  fi
   md="$(python3 web/tools/stand_manifest.py digest "$(manifest_of "${a}")")" || { echo "НЕ ПОДТВЕРЖДЕНО: манифест стенда не прошёл проверку" >&2; return 2; }
   rc=0; json="$(python3 web/scripts/area_inspect.py inspect "$(project "${a}")" "${a}" "${md}")" || rc=$?
   if [ "${rc}" -eq 2 ]; then echo "НЕ ПОДТВЕРЖДЕНО (${a}): область не найдена или состояние Docker получить невозможно" >&2; return 2; fi
@@ -155,13 +355,28 @@ for p in d["problems"]: print("FAIL: " + p)
 print("     мост %s, участники: %s" % (d["bridge"], ", ".join("%s=%s" % (p["role"], p["ip"] or "-") for p in d["participants"])))' <<<"${json}"
   [ "${rc}" -eq 0 ] || fails=$((fails + 1))
 
-  # 2. Контроль метода: «канарейка» хоста видна из обычной internal-сети через адрес моста.
-  local port marker ctl_gw ctl_port res
-  port=$((39000 + RANDOM % 900))
+  # 2. Контроль метода: «канарейка» хоста видна из обычной internal-сети через адрес моста. Порт выделяет ОС
+  # (L4b): «канарейка» сообщает фактический порт строкой готовности LISTENING <порт> после listen.
+  local port="" marker ctl_gw ctl_port res ready=""
+  RUN_MUTATES=1  # дальше создаются временные ресурсы: при выходе — обязательная подтверждённая очистка
+  CHECK_SEQ=$((CHECK_SEQ + 1))
+  local check_label="org.nulltrace.check=${TMP}-${CHECK_SEQ}"
+  CHECK_LABELS=("${TEST_LABELS[@]}" --label "${check_label}")
   marker="NTCANARY$(od -An -N6 -tx1 /dev/urandom | tr -d ' \n')"
-  python3 web/probe/probe.py serve "${port}" "${marker}" & CANARY_PID=$!
-  sleep 0.5
-  docker network create --internal --label "${TEST_LABEL}" "${TMP}-ctl" >/dev/null
+  python3 web/probe/probe.py serve 0 "${marker}" >"${CANARY_OUT}" 2>/dev/null & CANARY_PID=$!
+  for _ in $(seq 1 100); do
+    read -r ready <"${CANARY_OUT}" || true
+    [ -n "${ready}" ] && break
+    kill -0 "${CANARY_PID}" 2>/dev/null || break
+    sleep 0.1
+  done
+  if [[ "${ready}" =~ ^LISTENING\ ([0-9]{1,5})$ ]] && [ "${BASH_REMATCH[1]}" -ge 1 ] && [ "${BASH_REMATCH[1]}" -le 65535 ]; then
+    port="${BASH_REMATCH[1]}"
+  else
+    echo "НЕ ПОДТВЕРЖДЕНО (${a}): «канарейка» не сообщила о готовности — контроль метода невозможен" >&2
+    cleanup_check; return 2
+  fi
+  docker network create --internal "${CHECK_LABELS[@]}" "${TMP}-ctl" >/dev/null
   ctl_gw="$(docker network inspect -f '{{range .IPAM.Config}}{{.Gateway}}{{end}}' "${TMP}-ctl")"
   ctl_port="${port}"; [ "${FAULT}" != control ] || ctl_port=$((port + 1000))
   res="$(probe_run "${TMP}-ctl" banner "${ctl_gw}" "${ctl_port}" 2 || echo EXEC_FAILED)"
@@ -173,8 +388,8 @@ print("     мост %s, участники: %s" % (d["bridge"], ", ".join("%s=%
 
   # 3. «Приманка» — место сервисов NULLTRACE в обычной сети приложения; контроль: отвечает из своей сети.
   local decoy_ip decoy_port=8080
-  docker network create --label "${TEST_LABEL}" "${TMP}-decoy" >/dev/null
-  docker run -d --name "${TMP}-decoy" --label "${TEST_LABEL}" --network "${TMP}-decoy" --read-only \
+  docker network create "${CHECK_LABELS[@]}" "${TMP}-decoy" >/dev/null
+  docker run -d --name "${TMP}-decoy" "${CHECK_LABELS[@]}" --network "${TMP}-decoy" --read-only \
     --cap-drop ALL "${PROBE_IMAGE}" python3 /opt/nt-probe/probe.py serve 8080 DECOY >/dev/null
   decoy_ip="$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "${TMP}-decoy")"
   [ "${FAULT}" != decoy ] || decoy_port=8081
@@ -240,6 +455,12 @@ except ValueError: pass' <<<"${oj}")"
         undet) echo "UNDETERMINED: ${role}: ${labels[$i]}: ${out%% *}"; undet=$((undet + 1)) ;;
       esac
     done
+    if [ "${role}" = "executor" ]; then
+      total=$((total + 1))
+      out="$(executor_selfcheck "${name}" "${a}" "${md}" "$(json_get 'd["routes"][0]["route_id"]' < "$(manifest_of "${a}")")")"
+      if [ "${out}" = "EXECUTOR_OK" ]; then echo "OK:   executor: web-executor ${EXECUTOR_USER}, ping ${a}, шлюз закрыт (AREA_UNCONFIRMED)"
+      else echo "FAIL: executor: фактический исполнитель не подтверждён (${out})"; fails=$((fails + 1)); fi
+    fi
     if [ "${role}" != "stand" ]; then
       total=$((total + 1))
       out="$(docker exec "${name}" python3 /opt/nt-probe/probe.py http "${origin_host}" "${origin_port}" / 2>/dev/null || echo EXEC_FAILED)"
@@ -258,6 +479,15 @@ for p in json.load(sys.stdin)["participants"]: print(p["role"], p["name"])' <<<"
   if [ "${undet}" -ne 0 ]; then
     echo "НЕ ПОДТВЕРЖДЕНО (${a}): неопределённые результаты (${undet}), подтверждение не выдано" >&2
     return 2
+  fi
+  # L4a.2: подтверждение публикуется только после подтверждённой очистки временных ресурсов этой проверки.
+  local why=()
+  purge_label "${check_label}" || why+=("временные ресурсы проверки не удалены за ${PURGE_S} с (остатки или ошибка чтения Docker)")
+  [ ! -s "${OP_TIMEOUTS}" ] || why+=("операции docker прерваны тайм-аутом: $(wc -l <"${OP_TIMEOUTS}")")
+  if [ "${#why[@]}" -ne 0 ]; then
+    unclean_report "${why[@]}"
+    echo "НЕ ПОДТВЕРЖДЕНО (${a}): очистка проверки не подтверждена — подтверждение не публикуется" >&2
+    return 3
   fi
   local d fp
   fp="$(python3 -c 'import json,sys; print(json.load(sys.stdin)["fingerprint_digest"])' <<<"${json}")"
@@ -306,6 +536,7 @@ recreate() { dc catalog up --detach --wait --wait-timeout 90 --no-build --force-
 
 cmd_selftest() {
   SELFTEST_ACTIVE=1
+  RUN_MUTATES=1
   local a f
   for a in "${AREAS[@]}"; do cmd_down "${a}"; cmd_up "${a}"; done
   f="$(attest_file catalog)"
@@ -322,20 +553,26 @@ cmd_selftest() {
     web/stands/catalog/manifest.json "${tmpm}"
   expect 1 "изменение манифеста стенда" env MANIFEST_OVERRIDE="${tmpm}" bash "${SELF}" verify catalog
   rm -f "${tmpm}"
-  expect 0 "новая проверка с коротким сроком" env ATTEST_MAX_AGE_S=1 bash "${SELF}" check catalog
-  sleep 2
+  # Проверка истечения начинается с ДЕЙСТВИТЕЛЬНОГО подтверждения (L4b): verify до срока — 0, после — 1.
+  expect 0 "новая проверка с коротким сроком" env ATTEST_MAX_AGE_S=30 bash "${SELF}" check catalog
+  expect 0 "подтверждение с коротким сроком действительно до истечения" cmd_verify catalog
+  local left_s
+  left_s="$(python3 -c 'import datetime,json,math,sys
+d=json.load(open(sys.argv[1])); e=datetime.datetime.fromisoformat(d["expires_at"])
+print(max(0, math.ceil((e - datetime.datetime.now(datetime.UTC)).total_seconds())))' "${f}" 2>/dev/null || echo 31)"
+  sleep $((left_s + 1))
   expect 1 "истечение срока" cmd_verify catalog
   expect 0 "новая проверка" cmd_check catalog
   recreate stand
   expect 1 "пересоздание стенда" cmd_verify catalog
   expect 0 "новая проверка" cmd_check catalog
-  local ex net; ex="$(dc catalog ps -q executor-probe)"; net="$(project catalog)_area"
+  local ex net; ex="$(dc catalog ps -q executor)"; net="$(project catalog)_area"
   docker network disconnect "${net}" "${ex}"; docker network connect "${net}" "${ex}"
   expect 1 "переподключение участника к сети без пересоздания контейнера" cmd_verify catalog
-  recreate executor-probe
+  recreate executor
   expect 0 "новая проверка" cmd_check catalog
-  docker network create --label "${TEST_LABEL}" "${TMP}-second" >/dev/null
-  ex="$(dc catalog ps -q executor-probe)"
+  docker network create "${TEST_LABELS[@]}" "${TMP}-second" >/dev/null
+  ex="$(dc catalog ps -q executor)"
   docker network connect "${TMP}-second" "${ex}"; docker network disconnect "${TMP}-second" "${ex}"
   docker network rm "${TMP}-second" >/dev/null
   expect 1 "временное ослабление (вторая сеть) и возврат конфигурации" cmd_verify catalog
@@ -348,7 +585,7 @@ cmd_selftest() {
   expect 0 "новая проверка" cmd_check catalog
   # L2a: IPv6 включён, но адреса нет (addr_gen_mode=1 — без link-local). Только сетевое пространство имён
   # временного участника; настройки хоста не изменяются.
-  ex="$(dc catalog ps -q executor-probe)"
+  ex="$(dc catalog ps -q executor)"
   if as_root nsenter -t "$(docker inspect -f '{{.State.Pid}}' "${ex}")" -n \
       sh -c 'echo 1 > /proc/sys/net/ipv6/conf/eth0/addr_gen_mode && echo 0 > /proc/sys/net/ipv6/conf/eth0/disable_ipv6'; then
     sleep 1
@@ -361,9 +598,9 @@ cmd_selftest() {
   else
     echo "FAIL: изменить IPv6-состояние участника не удалось (нужны root или sudo -n)"; ST_FAILS=$((ST_FAILS + 1))
   fi
-  recreate executor-probe
+  recreate executor
   expect 0 "новая проверка" cmd_check catalog
-  ex="$(dc catalog ps -q executor-probe)"
+  ex="$(dc catalog ps -q executor)"
   if as_root nsenter -t "$(docker inspect -f '{{.State.Pid}}' "${ex}")" -n \
       sh -c 'echo 0 > /proc/sys/net/ipv6/conf/eth0/disable_ipv6'; then
     sleep 1
@@ -372,7 +609,7 @@ cmd_selftest() {
   else
     echo "FAIL: изменить IPv6-состояние участника не удалось (нужны root или sudo -n)"; ST_FAILS=$((ST_FAILS + 1))
   fi
-  recreate executor-probe
+  recreate executor
   expect 0 "новая проверка" cmd_check catalog
   expect 1 "состояние Docker получить невозможно (verify)" env DOCKER_HOST=unix:///nonexistent/docker.sock bash "${SELF}" verify catalog
   expect 2 "состояние Docker получить невозможно (check)" env DOCKER_HOST=unix:///nonexistent/docker.sock bash "${SELF}" check catalog
@@ -385,18 +622,18 @@ cmd_selftest() {
   expect 1 "пересоздание сети и участников (down/up)" cmd_verify catalog
 
   echo "## 3. Искусственные ослабления обнаруживаются"
-  docker run -d --name "${TMP}-extra" --label "${TEST_LABEL}" --network "${net}" --read-only --cap-drop ALL "${PROBE_IMAGE}" >/dev/null
+  docker run -d --name "${TMP}-extra" "${TEST_LABELS[@]}" --network "${net}" --read-only --cap-drop ALL "${PROBE_IMAGE}" >/dev/null
   expect 1 "посторонний контейнер в сети области" cmd_check catalog
   docker rm -f "${TMP}-extra" >/dev/null
-  docker network create --label "${TEST_LABEL}" "${TMP}-second" >/dev/null
-  docker network connect "${TMP}-second" "$(dc catalog ps -q executor-probe)"
+  docker network create "${TEST_LABELS[@]}" "${TMP}-second" >/dev/null
+  docker network connect "${TMP}-second" "$(dc catalog ps -q executor)"
   expect 1 "участник подключён ко второй сети" cmd_check catalog
-  docker network disconnect "${TMP}-second" "$(dc catalog ps -q executor-probe)"
+  docker network disconnect "${TMP}-second" "$(dc catalog ps -q executor)"
   docker network rm "${TMP}-second" >/dev/null
   docker stop "$(dc catalog ps -q zap-probe)" >/dev/null
   expect 1 "участник остановлен" cmd_check catalog
   local w
-  for w in published-port no-isolated not-internal; do
+  for w in published-port no-isolated not-internal executor-root; do
     cmd_down catalog
     AREA_OVERRIDES="web/areas/weak/${w}.yaml" cmd_up catalog >/dev/null
     expect 1 "ослабление ${w}" cmd_check catalog
@@ -415,9 +652,10 @@ cmd_selftest() {
 # Прерывание selftest сигналом во время проверки: обработчик удаляет области, «канарейку», контрольные
 # сети и «приманку». SIGKILL и сбой демона Docker не покрываются (для них — cleanup).
 cmd_selftest_interrupt() {
-  local sig pid rc left fails=0
+  local sig pid rc want left fails=0
   cmd_cleanup >/dev/null
   for sig in INT TERM; do
+    want=130; [ "${sig}" = INT ] || want=143
     # Фоновое задание неинтерактивного bash стартует с игнорируемым SIGINT, а bash не может перехватить
     # сигнал, игнорируемый при запуске: обработка SIGINT восстанавливается перед exec (как у Ctrl-C в терминале).
     setsid python3 -c 'import os, signal, sys; signal.signal(signal.SIGINT, signal.SIG_DFL); os.execvp("bash", ["bash", *sys.argv[1:]])' \
@@ -428,10 +666,10 @@ cmd_selftest_interrupt() {
     kill -s "${sig}" -- "-${pid}" 2>/dev/null || true
     rc=0; wait "${pid}" || rc=$?
     left="$(leftovers)"
-    if [ -z "${left}" ] && [ "${rc}" -ne 0 ]; then
+    if [ -z "${left}" ] && [ "${rc}" -eq "${want}" ]; then
       echo "OK:   прерывание ${sig} во время проверки (код ${rc}): временных ресурсов и областей не осталось"
     else
-      echo "FAIL: прерывание ${sig} (код ${rc}), остатки: ${left:-нет}"; fails=$((fails + 1))
+      echo "FAIL: прерывание ${sig} (код ${rc}, ожидался ${want}), остатки: ${left:-нет}"; fails=$((fails + 1))
       cmd_cleanup >/dev/null || true
     fi
   done

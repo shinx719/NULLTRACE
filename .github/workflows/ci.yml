@@ -146,12 +146,12 @@ jobs:
         run: docker compose down --volumes --remove-orphans
 
   lab:
-    name: lab (training-app, lab-runner — ruff, mypy, pytest)
+    name: lab (training-app, lab-runner, web-core, web-executor — ruff, mypy, pytest)
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     strategy:
       matrix:
-        project: [lab/training-app, lab/runner]
+        project: [lab/training-app, lab/runner, web/core, web/executor]
     defaults:
       run:
         working-directory: ${{ matrix.project }}
@@ -264,6 +264,10 @@ jobs:
         run: bash web/scripts/area-check.sh selftest
       - name: Assessment areas — selftest interrupted by INT/TERM leaves no resources
         run: bash web/scripts/area-check.sh selftest-interrupt
+      # L4a (T-027): прерывание в момент незавершённой операции Docker (клиент убит между create и start;
+      # демон завершает создание позже) — детерминированно, через подмену CLI docker.
+      - name: Assessment areas — interrupt during unfinished Docker operation leaves no resources (L4a regression)
+        run: bash web/scripts/test-area-check-interrupt.sh
       - name: v0.1.0 finding — expected observations asserted (synthetic canary)
         run: bash web/scripts/finding-host-access.sh --assert
       - if: always()

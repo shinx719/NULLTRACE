@@ -1,0 +1,6 @@
+# Искусственное ослабление для selftest (T-027): web-executor запущен от root (uid 0) вместо uid 10021.
+# Группа сокета 10020 сохранена, чтобы процесс без capabilities стартовал (каталог сокета 2770);
+# ожидается: area-check.sh check — НАРУШЕНИЕ (executor_selfcheck: USER 0:10020).
+services:
+  executor:
+    user: "0:10020"
