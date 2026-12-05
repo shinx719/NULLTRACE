@@ -12,7 +12,8 @@
     python3 probe.py route                        # DEFAULT_ROUTE | NO_DEFAULT_ROUTE
     python3 probe.py ipv6                         # IPV6_DISABLED | IPV6_ENABLED | IPV6_UNKNOWN
     python3 probe.py batch                        # проверки построчно из stdin → результаты
-    python3 probe.py serve PORT MARKER            # «канарейка» на хосте: TCP, отвечает маркером
+    python3 probe.py serve PORT MARKER            # «канарейка» на хосте: TCP, отвечает маркером;
+                                                  # PORT 0 — порт от ОС; готовность LISTENING <порт>
 
 Для отрицательных проверок REFUSED тоже означает нарушение: адрес достижим на сетевом уровне.
 Неопределённые исходы (HOSTUNREACH, TIMEOUT, DNSERROR:*, ERROR:*) не считаются недостижимостью:
@@ -240,11 +241,27 @@ def ipv6(proc: str = "/proc") -> str:
     return "IPV6_UNKNOWN" if unknown else "IPV6_DISABLED"
 
 
-def serve(port: int, marker: str) -> None:
+def listen(port: int) -> socket.socket:
+    """Слушающий сокет TCP на всех адресах; `port` 0 — порт выделяет ОС (ревью T-026 #2, L4b)."""
     srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    srv.bind(("0.0.0.0", port))  # noqa: S104 - синтетическая «канарейка» проверки изоляции
-    srv.listen(16)
+    try:
+        srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        srv.bind(("0.0.0.0", port))  # noqa: S104 - синтетическая «канарейка» проверки изоляции
+        srv.listen(16)
+    except OSError:
+        srv.close()
+        raise
+    return srv
+
+
+def serve(port: int, marker: str) -> None:
+    """Отвечает маркером каждому соединению; готовность — `LISTENING <фактический порт>` на stdout.
+
+    Строка выводится только после `listen`: получив её, вызывающий знает, что порт занят этим
+    процессом. Ошибка привязки — исключение до строки готовности (ненулевой код процесса).
+    """
+    srv = listen(port)
+    print(f"LISTENING {srv.getsockname()[1]}", flush=True)
     while True:
         conn, _ = srv.accept()
         with conn:

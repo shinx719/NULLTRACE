@@ -40,6 +40,16 @@
 # после их подключения (T-027/T-028). Внешние системы и реальные службы хоста не используются: «канарейка» и
 # «приманка» создаются этим скриптом (метка org.nulltrace.test=area-check) и удаляются при любом исходе,
 # включая INT/TERM; после SIGKILL или сбоя демона — `cleanup`.
+#
+# Прерывание (L4a, T-027). `docker run` — последовательность create → attach → start на стороне клиента;
+# клиент, убитый сигналом группе процессов между create и start, оставляет контейнер в состоянии created
+# (не завершается — `--rm` его не удаляет), а демон может завершить начатое создание после очистки. Поэтому:
+# каждый вызов docker выполняется в отдельной сессии (setsid) под разделяемой блокировкой прогона (flock) —
+# сигнал группе его не прерывает; обработчик выхода берёт блокировку монопольно (ждёт завершения начатых
+# операций), затем удаляет ресурсы по имени и сходящимся циклом — все ресурсы с меткой прогона
+# org.nulltrace.run=<TMP> (в т. ч. безымянные контейнеры зондов), пока два наблюдения подряд не пусты.
+# Регрессия — web/scripts/test-area-check-interrupt.sh. Цена: Ctrl-C ждёт завершения текущей операции docker
+# (ограничена тайм-аутами зонда и Compose).
 set -euo pipefail
 SELF="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
 cd "$(dirname "$0")/../.."
@@ -50,9 +60,15 @@ PROBE_IMAGE="nulltrace-area-probe:v02dev"
 NULLTRACE_NAMES="backend frontend migrate lab-runner zap training-app web-executor web-zap"
 TMP="nt-v02dev-areacheck-$$"
 TEST_LABEL="org.nulltrace.test=area-check"
+RUN_LABEL="org.nulltrace.run=${TMP}"
+TEST_LABELS=(--label "${TEST_LABEL}" --label "${RUN_LABEL}")
+RUN_LOCK="/tmp/${TMP}.lock"
 FAULT="${AREA_CHECK_FAULT:-}"
 CANARY_RE='probe\.py serve [0-9]+ NTCANARY'
 
+# Все вызовы docker этого скрипта: отдельная сессия (сигнал группе процессов не прерывает начатую операцию) и
+# разделяемая блокировка прогона (обработчик выхода ждёт завершения операций). area_inspect.py только читает.
+docker() { setsid -w flock -s "${RUN_LOCK}" docker "$@"; }
 project() { echo "nulltrace-v02dev-area-$1"; }
 manifest_of() { echo "${MANIFEST_OVERRIDE:-web/stands/$1/manifest.json}"; }
 attest_file() { echo "${ATTEST_DIR}/$1.json"; }
@@ -67,7 +83,7 @@ need_area() {
 }
 json_get() { python3 -c 'import json,sys; d=json.load(sys.stdin); print(eval(sys.argv[1], {}, {"d": d}))' "$1"; }
 probe_run() {  # сеть, команда зонда... — одноразовый контейнер-зонд с меткой теста
-  docker run --rm --label "${TEST_LABEL}" --network "$1" --read-only --cap-drop ALL \
+  docker run --rm "${TEST_LABELS[@]}" --network "$1" --read-only --cap-drop ALL \
     --security-opt no-new-privileges:true "${PROBE_IMAGE}" python3 /opt/nt-probe/probe.py "${@:2}"
 }
 
@@ -93,22 +109,50 @@ cmd_down() {
 # --- временные ресурсы и очистка ----------------------------------------------------------------------------
 CANARY_PID=""
 SELFTEST_ACTIVE=0
+CANARY_OUT="/tmp/${TMP}-canary"
 cleanup_check() {  # «канарейка», контрольная сеть, «приманка» одной проверки; ошибки не прерывают очистку
   if [ -n "${CANARY_PID}" ]; then kill "${CANARY_PID}" 2>/dev/null || true; wait "${CANARY_PID}" 2>/dev/null || true; fi
   CANARY_PID=""
+  rm -f "${CANARY_OUT}"
   docker rm -f "${TMP}-decoy" >/dev/null 2>&1 || true
   docker network rm "${TMP}-ctl" "${TMP}-decoy" >/dev/null 2>&1 || true
+}
+purge_run() {  # сходящееся удаление всех ресурсов с меткой прогона; ошибка чтения — не «пусто»
+  local i quiet=0 c n
+  for i in $(seq 1 120); do
+    if c="$(docker ps -aq --filter "label=${RUN_LABEL}")" && n="$(docker network ls -q --filter "label=${RUN_LABEL}")"; then
+      if [ -z "${c}${n}" ]; then
+        quiet=$((quiet + 1)); [ "${quiet}" -ge 2 ] && return 0
+      else
+        quiet=0
+        # shellcheck disable=SC2086 # списки идентификаторов
+        [ -z "${c}" ] || docker rm -f ${c} >/dev/null 2>&1
+        # shellcheck disable=SC2086
+        [ -z "${n}" ] || docker network rm ${n} >/dev/null 2>&1
+      fi
+    else
+      quiet=0
+    fi
+    sleep 0.5
+  done
+  echo "ВНИМАНИЕ: ресурсы прогона ${TMP} не удалены (метка ${RUN_LABEL}); выполните: area-check.sh cleanup" >&2
+  return 1
 }
 on_exit() {
   local rc=$?
   set +e
+  trap '' INT TERM  # повторный сигнал не прерывает очистку
+  # Ждать завершения начатых операций docker (в т. ч. из прерванных подстановок команд), не дольше 300 с.
+  flock -x -w 300 "${RUN_LOCK}" true || echo "ВНИМАНИЕ: операции docker не завершились за 300 с" >&2
   cleanup_check
   docker rm -f "${TMP}-extra" >/dev/null 2>&1
   docker network rm "${TMP}-second" >/dev/null 2>&1
+  purge_run || rc=$((rc == 0 ? 1 : rc))
   rm -f "/tmp/${TMP}.log" "/tmp/${TMP}-manifest.json"
   if [ "${SELFTEST_ACTIVE}" = 1 ]; then
     local a; for a in "${AREAS[@]}"; do cmd_down "${a}"; done
   fi
+  rm -f "${RUN_LOCK}"
   exit "${rc}"
 }
 trap on_exit EXIT
@@ -155,13 +199,24 @@ for p in d["problems"]: print("FAIL: " + p)
 print("     мост %s, участники: %s" % (d["bridge"], ", ".join("%s=%s" % (p["role"], p["ip"] or "-") for p in d["participants"])))' <<<"${json}"
   [ "${rc}" -eq 0 ] || fails=$((fails + 1))
 
-  # 2. Контроль метода: «канарейка» хоста видна из обычной internal-сети через адрес моста.
-  local port marker ctl_gw ctl_port res
-  port=$((39000 + RANDOM % 900))
+  # 2. Контроль метода: «канарейка» хоста видна из обычной internal-сети через адрес моста. Порт выделяет ОС
+  # (L4b): «канарейка» сообщает фактический порт строкой готовности LISTENING <порт> после listen.
+  local port="" marker ctl_gw ctl_port res ready=""
   marker="NTCANARY$(od -An -N6 -tx1 /dev/urandom | tr -d ' \n')"
-  python3 web/probe/probe.py serve "${port}" "${marker}" & CANARY_PID=$!
-  sleep 0.5
-  docker network create --internal --label "${TEST_LABEL}" "${TMP}-ctl" >/dev/null
+  python3 web/probe/probe.py serve 0 "${marker}" >"${CANARY_OUT}" 2>/dev/null & CANARY_PID=$!
+  for _ in $(seq 1 100); do
+    read -r ready <"${CANARY_OUT}" || true
+    [ -n "${ready}" ] && break
+    kill -0 "${CANARY_PID}" 2>/dev/null || break
+    sleep 0.1
+  done
+  if [[ "${ready}" =~ ^LISTENING\ ([0-9]{1,5})$ ]] && [ "${BASH_REMATCH[1]}" -ge 1 ] && [ "${BASH_REMATCH[1]}" -le 65535 ]; then
+    port="${BASH_REMATCH[1]}"
+  else
+    echo "НЕ ПОДТВЕРЖДЕНО (${a}): «канарейка» не сообщила о готовности — контроль метода невозможен" >&2
+    cleanup_check; return 2
+  fi
+  docker network create --internal "${TEST_LABELS[@]}" "${TMP}-ctl" >/dev/null
   ctl_gw="$(docker network inspect -f '{{range .IPAM.Config}}{{.Gateway}}{{end}}' "${TMP}-ctl")"
   ctl_port="${port}"; [ "${FAULT}" != control ] || ctl_port=$((port + 1000))
   res="$(probe_run "${TMP}-ctl" banner "${ctl_gw}" "${ctl_port}" 2 || echo EXEC_FAILED)"
@@ -173,8 +228,8 @@ print("     мост %s, участники: %s" % (d["bridge"], ", ".join("%s=%
 
   # 3. «Приманка» — место сервисов NULLTRACE в обычной сети приложения; контроль: отвечает из своей сети.
   local decoy_ip decoy_port=8080
-  docker network create --label "${TEST_LABEL}" "${TMP}-decoy" >/dev/null
-  docker run -d --name "${TMP}-decoy" --label "${TEST_LABEL}" --network "${TMP}-decoy" --read-only \
+  docker network create "${TEST_LABELS[@]}" "${TMP}-decoy" >/dev/null
+  docker run -d --name "${TMP}-decoy" "${TEST_LABELS[@]}" --network "${TMP}-decoy" --read-only \
     --cap-drop ALL "${PROBE_IMAGE}" python3 /opt/nt-probe/probe.py serve 8080 DECOY >/dev/null
   decoy_ip="$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "${TMP}-decoy")"
   [ "${FAULT}" != decoy ] || decoy_port=8081
@@ -322,8 +377,14 @@ cmd_selftest() {
     web/stands/catalog/manifest.json "${tmpm}"
   expect 1 "изменение манифеста стенда" env MANIFEST_OVERRIDE="${tmpm}" bash "${SELF}" verify catalog
   rm -f "${tmpm}"
-  expect 0 "новая проверка с коротким сроком" env ATTEST_MAX_AGE_S=1 bash "${SELF}" check catalog
-  sleep 2
+  # Проверка истечения начинается с ДЕЙСТВИТЕЛЬНОГО подтверждения (L4b): verify до срока — 0, после — 1.
+  expect 0 "новая проверка с коротким сроком" env ATTEST_MAX_AGE_S=30 bash "${SELF}" check catalog
+  expect 0 "подтверждение с коротким сроком действительно до истечения" cmd_verify catalog
+  local left_s
+  left_s="$(python3 -c 'import datetime,json,math,sys
+d=json.load(open(sys.argv[1])); e=datetime.datetime.fromisoformat(d["expires_at"])
+print(max(0, math.ceil((e - datetime.datetime.now(datetime.UTC)).total_seconds())))' "${f}" 2>/dev/null || echo 31)"
+  sleep $((left_s + 1))
   expect 1 "истечение срока" cmd_verify catalog
   expect 0 "новая проверка" cmd_check catalog
   recreate stand
@@ -334,7 +395,7 @@ cmd_selftest() {
   expect 1 "переподключение участника к сети без пересоздания контейнера" cmd_verify catalog
   recreate executor-probe
   expect 0 "новая проверка" cmd_check catalog
-  docker network create --label "${TEST_LABEL}" "${TMP}-second" >/dev/null
+  docker network create "${TEST_LABELS[@]}" "${TMP}-second" >/dev/null
   ex="$(dc catalog ps -q executor-probe)"
   docker network connect "${TMP}-second" "${ex}"; docker network disconnect "${TMP}-second" "${ex}"
   docker network rm "${TMP}-second" >/dev/null
@@ -385,10 +446,10 @@ cmd_selftest() {
   expect 1 "пересоздание сети и участников (down/up)" cmd_verify catalog
 
   echo "## 3. Искусственные ослабления обнаруживаются"
-  docker run -d --name "${TMP}-extra" --label "${TEST_LABEL}" --network "${net}" --read-only --cap-drop ALL "${PROBE_IMAGE}" >/dev/null
+  docker run -d --name "${TMP}-extra" "${TEST_LABELS[@]}" --network "${net}" --read-only --cap-drop ALL "${PROBE_IMAGE}" >/dev/null
   expect 1 "посторонний контейнер в сети области" cmd_check catalog
   docker rm -f "${TMP}-extra" >/dev/null
-  docker network create --label "${TEST_LABEL}" "${TMP}-second" >/dev/null
+  docker network create "${TEST_LABELS[@]}" "${TMP}-second" >/dev/null
   docker network connect "${TMP}-second" "$(dc catalog ps -q executor-probe)"
   expect 1 "участник подключён ко второй сети" cmd_check catalog
   docker network disconnect "${TMP}-second" "$(dc catalog ps -q executor-probe)"
