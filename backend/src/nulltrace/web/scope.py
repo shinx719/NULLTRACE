@@ -24,7 +24,7 @@ from __future__ import annotations
 
 import logging
 import uuid
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
 from sqlalchemy import CursorResult, func, select, update
@@ -86,6 +86,8 @@ class ScopeService:
         self._factory = factory
         self._registry = registry
         self._runner = runner
+        # Точка для детерминированных тестов: после commit отзыва, до запроса остановки (M1a).
+        self.after_revoke_commit: Callable[[uuid.UUID], None] | None = None
 
     @property
     def registry(self) -> ManifestRegistry:
@@ -323,6 +325,9 @@ class ScopeService:
             revision.revoked_at = now
             revision.revocation_code = REVOCATION_CODE
             s.flush()
+        hook = self.after_revoke_commit
+        if hook is not None:
+            hook(revision_id)
         # После фиксации отзыва: ни один новый переход в RUNNING по этой ревизии невозможен.
         with session_scope(self._factory) as s:
             running = list(

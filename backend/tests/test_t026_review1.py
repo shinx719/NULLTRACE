@@ -6,6 +6,7 @@ M3 (воспроизводимость `plan_digest` через API), M4 (стр
 
 from __future__ import annotations
 
+import logging
 import shutil
 import threading
 import uuid
@@ -550,3 +551,117 @@ def test_training_lab_api_unchanged_with_web_executor(db_url: str, manifests: Pa
     lab.finish.set()
     assert _final(client, audit["id"])[0] == "COMPLETED"
     assert_error(client.get(f"/v1/audits/{audit['id']}/plan"), 404, "NOT_FOUND")
+
+
+# --- ревью #2, M1a: отзыв зафиксирован, запрос остановки ещё не дошёл до runner'а -------------
+
+
+def test_revoke_committed_before_request_does_not_start_executor(
+    db_url: str, manifests: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """commit REVOKED → поток отзыва остановлен до `request_revoke` → запуск продолжается.
+
+    Перед передачей задания исполнителю runner сверяет сохранённый статус ревизии: исполнитель не
+    вызывается, итог FAILED/SCOPE_REVOKED, результатов нет, слот занят до записи итога.
+    """
+    caplog.set_level(logging.INFO, logger="nulltrace.audits.runner")
+    web = FakeWebExecutor()
+    lab = FakeExecutor()
+    client = client_for(db_url, manifests, web, lab)
+    service = service_of(client.app)  # type: ignore[arg-type]
+    runner = service.runner
+    committed, resume = threading.Event(), threading.Event()
+
+    def hold_after_commit(_revision_id: uuid.UUID) -> None:
+        committed.set()
+        resume.wait(15)
+
+    service.scope.after_revoke_commit = hold_after_commit
+    fin_entered, fin_release = _hold_hook(runner, "before_finalize")
+    revoked: dict[str, Any] = {}
+    try:
+        target, rev = approved_target(client)
+        audit = create_audit(client, target["id"]).json()
+        lab_audit = client.post(
+            "/v1/audits", json={"target_id": new_target(client)["id"], "mode": "BLACK_BOX"}
+        ).json()
+        original = runner.launch
+        revoker = threading.Thread(
+            target=lambda: revoked.update(
+                r=service.scope.revoke(uuid.UUID(target["id"]), uuid.UUID(rev["id"]))
+            )
+        )
+
+        def launch_after_revoke_commit(job: Any) -> None:
+            revoker.start()
+            assert committed.wait(5)  # REVOKED зафиксирован, request_revoke ещё не вызван
+            original(job)
+
+        runner.launch = launch_after_revoke_commit  # type: ignore[method-assign]
+        assert client.post(f"/v1/audits/{audit['id']}/start").status_code == 202
+        assert fin_entered.wait(5)
+        # Итог ещё не записан: слот занят, аудит RUNNING.
+        assert _audit(client, audit["id"])["status"] == "RUNNING"
+        assert runner.active_audit_id() == uuid.UUID(audit["id"])
+        assert_error(
+            client.post(f"/v1/audits/{lab_audit['id']}/start"), 409, "AUDIT_ALREADY_RUNNING"
+        )
+        fin_release.set()
+        assert _final(client, audit["id"]) == ("FAILED", "SCOPE_REVOKED")
+        assert web.jobs == []  # executor.execute не вызывался
+        assert _endpoints(client, audit["id"]) == 0
+        assert runner.wait_idle(5)
+        resume.set()
+        revoker.join(10)
+        assert revoked["r"].stop_requested == 0  # задание уже завершено runner'ом
+        assert lab.calls == 0
+        assert any("finished: FAILED SCOPE_REVOKED" in r.getMessage() for r in caplog.records)
+    finally:
+        resume.set()
+        fin_release.set()
+        web.finish.set()
+
+
+def test_start_admission_check_fails_closed(
+    db_url: str, manifests: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Сбой чтения статуса ревизии перед запуском — исполнитель не вызывается (fail-closed)."""
+    web = FakeWebExecutor()
+    client = client_for(db_url, manifests, web)
+    runner = service_of(client.app).runner  # type: ignore[arg-type]
+    target, _ = approved_target(client)
+    audit = create_audit(client, target["id"]).json()
+
+    def broken(_audit_id: uuid.UUID) -> bool:
+        raise RuntimeError("synthetic db failure")
+
+    monkeypatch.setattr(runner, "_web_start_allowed", broken, raising=False)
+    assert client.post(f"/v1/audits/{audit['id']}/start").status_code == 202
+    assert _final(client, audit["id"]) == ("FAILED", "EXECUTOR_START_FAILED")
+    assert web.jobs == []
+    assert runner.wait_idle(5)
+
+
+def test_final_log_reports_stored_status(
+    db_url: str, manifests: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Итог заменён на SCOPE_REVOKED в транзакции — журнал сообщает сохранённый статус."""
+    caplog.set_level(logging.INFO, logger="nulltrace.audits.runner")
+    web = FakeWebExecutor()
+    client = client_for(db_url, manifests, web)
+    runner = service_of(client.app).runner  # type: ignore[arg-type]
+    entered, release = _hold_hook(runner, "before_finalize")
+    try:
+        target, rev = approved_target(client)
+        audit = create_audit(client, target["id"]).json()
+        assert client.post(f"/v1/audits/{audit['id']}/start").status_code == 202
+        web.finish.set()
+        assert entered.wait(5)
+        assert revoke(client, target["id"], rev["id"]).status_code == 200
+        release.set()
+        assert _final(client, audit["id"]) == ("FAILED", "SCOPE_REVOKED")
+        messages = [r.getMessage() for r in caplog.records if "finished:" in r.getMessage()]
+        assert messages == [f"audit {audit['id']} finished: FAILED SCOPE_REVOKED"]
+    finally:
+        release.set()
+        web.finish.set()
