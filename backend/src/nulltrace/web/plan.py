@@ -5,11 +5,22 @@ digest; пользовательского ввода, кроме выбора �
 GRAY_BOX — `AUTH_LOGIN`, `AUTH_VERIFY`, маршруты, `AUTH_LOGOUT`, `AUTH_POST_LOGOUT_VERIFY`;
 BLACK_BOX — только маршруты. Маршруты — в порядке манифеста.
 
-Digest — SHA-256 канонического JSON (сортировка ключей, без пробелов, UTF-8), как у манифеста:
-- `route_set_digest` — набор маршрутов ревизии (`route_id`, метод, шаблон) по порядку `route_id`;
+Digest — `"sha256:" + hex(SHA-256(C(doc)))`, где `C(doc)` — UTF-8 от
+`json.dumps(doc, ensure_ascii=False, sort_keys=True, separators=(",", ":"))`
+(та же канонизация, что у манифеста):
+- `route_set_digest` — маршруты ревизии `[[route_id, method, path_template], …]` по `route_id`;
 - `auth_context_digest` — вид аутентификации, имя слота и действия манифеста (только GRAY_BOX);
-- `plan_digest` — версия формата, политика, режим, стенд, digest манифеста, ревизия, контекст
-  аутентификации и все шаги.
+- `plan_digest` (формат `nulltrace-plan/1`; ревью T-026 #1 M3, архитектура §10) — содержательный
+  digest:
+
+      {"format": "nulltrace-plan/1", "policy_version": …, "mode": "BLACK_BOX"|"GRAY_BOX",
+       "stand_id": …, "manifest_digest": …, "secret_slot": null|…,
+       "steps": [[ordinal, role, route_id|null, method, path_template, expected_status|null], …]}
+
+  Идентификатор ревизии и производные digest в него **не входят**: все поля есть в задании
+  `WebExecutionJob`, и исполнитель пересчитывает digest сам (`plan_digest_of_job`), а сверку плана
+  со своим манифестом делает `verify_job_against_manifest` (перестроение плана, не копирование
+  полученного digest). Одинаковый содержательный план — одинаковый digest при любых UUID ревизий.
 Значений параметров, источника и секретов в плане нет.
 """
 
@@ -17,8 +28,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-import uuid
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -97,12 +107,38 @@ def resolve_routes(manifest: StandManifest, route_ids: Iterable[str]) -> tuple[M
     return tuple(r for r in manifest.routes if r.route_id in chosen)
 
 
+def plan_digest(
+    *,
+    mode: str,
+    stand_id: str,
+    manifest_digest: str,
+    policy_version: str,
+    secret_slot: str | None,
+    steps: Sequence[PlannedStep],
+) -> str:
+    """Содержательный digest плана `nulltrace-plan/1` (формула — в документации модуля)."""
+    return _digest(
+        {
+            "format": PLAN_FORMAT,
+            "policy_version": policy_version,
+            "mode": mode,
+            "stand_id": stand_id,
+            "manifest_digest": manifest_digest,
+            "secret_slot": secret_slot,
+            "steps": [
+                [s.ordinal, s.role.value, s.route_id, s.method, s.path_template, s.expected_status]
+                for s in steps
+            ],
+        }
+    )
+
+
 def build_plan(
     *,
     manifest: StandManifest,
-    revision_id: uuid.UUID,
     mode: AuditMode,
     routes: tuple[ManifestRoute, ...],
+    policy_version: str = POLICY_VERSION,
 ) -> BuiltPlan:
     if not routes or len(routes) > MAX_PLAN_ROUTES:
         raise AppError(ErrorCode.ROUTE_LIMIT_EXCEEDED)
@@ -132,25 +168,18 @@ def build_plan(
     if sum(1 for s in steps if s.role is not PlanStepRole.ROUTE) > MAX_AUTH_STEPS:
         raise AppError(ErrorCode.INTERNAL_ERROR)  # pragma: no cover - манифест даёт ровно 4
 
-    rs_digest = route_set_digest(routes)
-    plan_doc = {
-        "format": PLAN_FORMAT,
-        "policy_version": POLICY_VERSION,
-        "mode": mode.value,
-        "stand_id": manifest.stand_id,
-        "manifest_digest": manifest.digest,
-        "revision_id": str(revision_id),
-        "route_set_digest": rs_digest,
-        "auth_context_digest": auth_digest,
-        "steps": [
-            [s.ordinal, s.role.value, s.route_id, s.method, s.path_template, s.expected_status]
-            for s in steps
-        ],
-    }
+    secret_slot = manifest.auth.secret_slot if auth_digest and manifest.auth else None
     return BuiltPlan(
-        policy_version=POLICY_VERSION,
-        route_set_digest=rs_digest,
+        policy_version=policy_version,
+        route_set_digest=route_set_digest(routes),
         auth_context_digest=auth_digest,
-        plan_digest=_digest(plan_doc),
+        plan_digest=plan_digest(
+            mode=mode.value,
+            stand_id=manifest.stand_id,
+            manifest_digest=manifest.digest,
+            policy_version=policy_version,
+            secret_slot=secret_slot,
+            steps=steps,
+        ),
         steps=tuple(steps),
     )

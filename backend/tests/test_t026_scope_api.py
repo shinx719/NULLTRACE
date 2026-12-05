@@ -401,7 +401,6 @@ def test_black_box_plan_routes_only(db_url: str, manifests: Path, web: FakeWebEx
 
     built = build_plan(
         manifest=manifest,
-        revision_id=uuid.UUID(rev["id"]),
         mode=AuditMode.BLACK_BOX,
         routes=tuple(r for r in manifest.routes if r.route_id in CATALOG_ROUTES),
     )
@@ -539,26 +538,6 @@ def test_revoke_during_running_fails_after_confirmed_stop(db_url: str, manifests
         assert done["error_code"] == "SCOPE_REVOKED"
         assert_error(client.get(f"/v1/audits/{audit['id']}/summary"), 409, "RESULTS_NOT_AVAILABLE")
         assert_error(client.post(f"/v1/audits/{queued['id']}/start"), 409, "SCOPE_NOT_APPROVED")
-    finally:
-        web.ack_stop.set()
-        web.finish.set()
-
-
-def test_cancel_reason_is_kept_when_revoked_later(db_url: str, manifests: Path) -> None:
-    web = FakeWebExecutor(hold_stop=True)
-    try:
-        client = client_for(db_url, manifests, web)
-        target, rev = approved_target(client)
-        audit = create_audit(client, target["id"]).json()
-        assert client.post(f"/v1/audits/{audit['id']}/start").status_code == 202
-        assert web.started.wait(5)
-        assert client.post(f"/v1/audits/{audit['id']}/cancel").status_code == 202
-        r = revoke(client, target["id"], rev["id"])
-        assert r.status_code == 200 and r.json()["stop_requested"] == 0
-        web.ack_stop.set()
-        assert wait_for(
-            lambda: client.get(f"/v1/audits/{audit['id']}").json()["status"] == "CANCELLED"
-        )
     finally:
         web.ack_stop.set()
         web.finish.set()

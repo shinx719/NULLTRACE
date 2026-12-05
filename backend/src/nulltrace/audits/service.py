@@ -41,6 +41,7 @@ from nulltrace.db.types import finish_time_expr, utcnow
 from nulltrace.lab.policy import require_registered_profile, require_runnable
 from nulltrace.web.executor import WebExecutionJob, WebJobStep
 from nulltrace.web.manifest import ManifestRegistry
+from nulltrace.web.revocation import revoked_final_update
 from nulltrace.web.scope import ScopeService
 
 log = logging.getLogger("nulltrace.audits.service")
@@ -430,9 +431,17 @@ class AuditService:
         raise AppError(ErrorCode.INVALID_STATE_TRANSITION)
 
     def _fail_running(self, audit_id: uuid.UUID, code: ErrorCode) -> bool:
-        """RUNNING → FAILED с кодом. True только при успешном commit и rowcount = 1."""
+        """RUNNING → FAILED с кодом. True только при успешном commit и rowcount = 1.
+
+        Вызывается, когда исполнитель достоверно не выполняется (не запускался или подтвердил
+        остановку). Зафиксированный отзыв области веб-аудита приоритетнее кода: первый оператор
+        транзакции — `revoked_final_update` (итог FAILED/SCOPE_REVOKED).
+        """
         try:
             with session_scope(self._factory) as s:
+                if _rowcount(s, revoked_final_update(audit_id, utcnow())) == 1:
+                    log.info("audit %s: scope revoked; finalized as SCOPE_REVOKED", audit_id)
+                    return True
                 changed = _rowcount(
                     s,
                     update(Audit)
@@ -454,9 +463,11 @@ class AuditService:
         """RUNNING-аудиты, оставшиеся после аварийного завершения backend.
 
         Вызывается только под блокировкой управляющего процесса (A1). Аудит переводится в
-        FAILED/AUDIT_INTERRUPTED, только если исполнитель подтверждает, что его задание не
-        выполняется. Без подтверждения запись остаётся RUNNING и уникальный индекс блокирует
-        новые запуски (внешний исполнитель — T-014). QUEUED не затрагиваются.
+        FAILED/AUDIT_INTERRUPTED, только если исполнитель его типа цели подтверждает, что задание не
+        выполняется; если ревизия плана веб-аудита отозвана — в FAILED/SCOPE_REVOKED (T-026, M2).
+        Без подтверждения запись остаётся RUNNING и уникальный индекс блокирует новые запуски
+        (внешний исполнитель — T-014). Недоступность исполнителя подтверждением не является
+        (`UnavailableWebExecutor.confirm_not_running` — False). QUEUED не затрагиваются.
         """
         with session_scope(self._factory) as s:
             running = list(

@@ -304,15 +304,39 @@ def parse(doc: Any) -> StandManifest:
     )
 
 
+def _pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    obj: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in obj:
+            raise ManifestError("повторяющийся ключ JSON")
+        obj[key] = value
+    return obj
+
+
+def _constant(_name: str) -> Any:
+    raise ManifestError("NaN и Infinity в JSON не допускаются")
+
+
+def loads(text: str) -> Any:
+    """Строгий разбор JSON манифеста — как `loads` инструмента оператора (паритет, T-026 M4):
+    повторяющиеся ключи (обычный json.loads молча оставляет последний) и NaN/Infinity — отказ."""
+    try:
+        return json.loads(text, object_pairs_hook=_pairs, parse_constant=_constant)
+    except ManifestError:
+        raise
+    except ValueError:
+        raise ManifestError("файл не является JSON") from None
+
+
 def load_file(path: Path) -> StandManifest:
     data = path.read_bytes()
     if len(data) > MAX_MANIFEST_BYTES:
         raise ManifestError(f"файл больше {MAX_MANIFEST_BYTES} байт")
     try:
-        doc = json.loads(data.decode("utf-8"))
-    except (UnicodeDecodeError, ValueError):
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
         raise ManifestError("файл не является JSON в UTF-8") from None
-    return parse(doc)
+    return parse(loads(text))
 
 
 class ManifestRegistry:

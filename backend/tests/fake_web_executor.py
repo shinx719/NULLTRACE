@@ -22,6 +22,8 @@ class FakeWebExecutor:
     admit_answer: bool = True
     outcome: ExecutionOutcome = ExecutionOutcome.COMPLETED
     hold_stop: bool = False  # подтверждение остановки ждёт ack_stop
+    not_running: bool = True  # ответ confirm_not_running при восстановлении
+    grace_s: float = 2.0
 
     started: threading.Event = field(default_factory=threading.Event)
     finish: threading.Event = field(default_factory=threading.Event)
@@ -29,6 +31,7 @@ class FakeWebExecutor:
     stop_seen: threading.Event = field(default_factory=threading.Event)
     admits: list[AdmitRequest] = field(default_factory=list)
     jobs: list[WebExecutionJob] = field(default_factory=list)
+    confirms: list[uuid.UUID] = field(default_factory=list)
     _lock: threading.Lock = field(default_factory=threading.Lock)
 
     @property
@@ -37,7 +40,7 @@ class FakeWebExecutor:
 
     @property
     def stop_grace_s(self) -> float:
-        return 2.0
+        return self.grace_s
 
     def available(self) -> bool:
         return self.is_available
@@ -61,4 +64,6 @@ class FakeWebExecutor:
                 return ExecutionResult(self.outcome, FAKE_WEB_ENGINE)
 
     def confirm_not_running(self, audit_id: uuid.UUID) -> bool:
-        return True
+        with self._lock:
+            self.confirms.append(audit_id)
+        return self.not_running

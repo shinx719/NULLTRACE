@@ -376,7 +376,7 @@ class ScopeService:
             audit = Audit(target_id=target.id, mode=mode, status=AuditStatus.QUEUED)
             s.add(audit)
             s.flush()
-            built = build_plan(manifest=manifest, revision_id=revision.id, mode=mode, routes=routes)
+            built = build_plan(manifest=manifest, mode=mode, routes=routes)
             plan = AuditPlan(
                 audit_id=audit.id,
                 target_id=target.id,

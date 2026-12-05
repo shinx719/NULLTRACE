@@ -7,9 +7,17 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
-from typing import Annotated, Literal
+from typing import Annotated
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictBool,
+    StringConstraints,
+    field_validator,
+    model_validator,
+)
 
 from nulltrace.analysis.comparison_schemas import DiffGroup
 from nulltrace.analysis.schemas import ResponseClass
@@ -68,7 +76,8 @@ class TargetCreate(StrictInput):
     lab_profile_id: LabProfileId | None = None
     stand_id: ManifestId | None = None
     route_ids: RouteIds | None = None
-    declaration: bool | None = None
+    # Только JSON `true`: StrictBool не преобразует 1, 1.0, "true", "yes" (ревью T-026 #1, M4).
+    declaration: StrictBool | None = None
 
     @model_validator(mode="after")
     def _by_type(self) -> TargetCreate:
@@ -89,7 +98,15 @@ class TargetCreate(StrictInput):
 
 class RevisionCreate(StrictInput):
     route_ids: RouteIds
-    declaration: Literal[True]
+    # Literal[True] без строгого режима принимает 1 и 1.0; StrictBool + проверка — только `true`.
+    declaration: StrictBool
+
+    @field_validator("declaration")
+    @classmethod
+    def _declared(cls, value: bool) -> bool:
+        if value is not True:
+            raise ValueError("нужна декларация (declaration = true)")
+        return value
 
 
 class TargetUpdate(StrictInput):

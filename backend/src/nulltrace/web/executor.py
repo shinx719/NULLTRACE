@@ -20,7 +20,10 @@ from dataclasses import dataclass
 from typing import Protocol, runtime_checkable
 
 from nulltrace.audits.executor import ExecutionResult
+from nulltrace.core.errors import AppError
 from nulltrace.db.models import AuditMode, PlanStepRole
+from nulltrace.web.manifest import StandManifest
+from nulltrace.web.plan import PlannedStep, build_plan, plan_digest, resolve_routes
 
 
 @dataclass(frozen=True, slots=True)
@@ -43,6 +46,51 @@ class WebExecutionJob:
     policy_version: str
     steps: tuple[WebJobStep, ...]
     secret_slot: str | None  # только GRAY_BOX
+
+
+def _planned(steps: tuple[WebJobStep, ...]) -> tuple[PlannedStep, ...]:
+    return tuple(
+        PlannedStep(s.ordinal, s.role, s.route_id, s.method, s.path_template, s.expected_status)
+        for s in steps
+    )
+
+
+def plan_digest_of_job(job: WebExecutionJob) -> str:
+    """Digest плана, пересчитанный только из полей задания (`nulltrace-plan/1`)."""
+    return plan_digest(
+        mode=job.mode.value,
+        stand_id=job.stand_id,
+        manifest_digest=job.manifest_digest,
+        policy_version=job.policy_version,
+        secret_slot=job.secret_slot,
+        steps=_planned(job.steps),
+    )
+
+
+def verify_job_against_manifest(job: WebExecutionJob, manifest: StandManifest) -> bool:
+    """Независимая проверка задания исполнителем по **своему** манифесту (для T-027).
+
+    План перестраивается из манифеста исполнителя, режима, политики и `route_id` шагов задания;
+    совпасть должны стенд, digest манифеста, все шаги и `plan_digest`. Полученный digest не
+    копируется: он сравнивается с пересчитанным.
+    """
+    if job.stand_id != manifest.stand_id or job.manifest_digest != manifest.digest:
+        return False
+    route_ids = [s.route_id for s in job.steps if s.role is PlanStepRole.ROUTE and s.route_id]
+    try:
+        rebuilt = build_plan(
+            manifest=manifest,
+            mode=job.mode,
+            routes=resolve_routes(manifest, route_ids),
+            policy_version=job.policy_version,
+        )
+    except AppError:
+        return False
+    return (
+        rebuilt.steps == _planned(job.steps)
+        and rebuilt.plan_digest == job.plan_digest
+        and plan_digest_of_job(job) == job.plan_digest
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -96,4 +144,6 @@ class UnavailableWebExecutor:
         raise RuntimeError("web executor is not available")
 
     def confirm_not_running(self, audit_id: uuid.UUID) -> bool:
-        return True
+        # Недоступность — не доказательство остановки (ревью T-026 #1, M2): неизвестное
+        # RUNNING-веб-задание остаётся RUNNING, глобальная блокировка сохраняется.
+        return False

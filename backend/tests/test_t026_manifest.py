@@ -147,3 +147,55 @@ def test_parsed_manifest_has_no_origin_or_parameter_values(tmp_path: Path) -> No
     assert doc["origin"]["host"] not in text
     values = [v for r in doc["routes"] for v in r["params"].values()]
     assert values and not any(f"'{v}'" in text for v in values)
+
+
+# --- сырые JSON-файлы: повторяющиеся ключи, NaN/Infinity (ревью T-026 #1, M4) ------------------
+
+RAW_VARIANTS = [
+    ("dup-top", '"stand_id": "helpdesk",', '"stand_id": "other", "stand_id": "helpdesk",'),
+    (
+        "dup-origin-host",
+        '"host": "stand-helpdesk"',
+        '"host": "169.254.169.254", "host": "stand-helpdesk"',
+    ),
+    (
+        "dup-route-method",
+        '{"route_id": "home", "method": "GET"',
+        '{"route_id": "home", "method": "POST", "method": "GET"',
+    ),
+    ("dup-auth-status", '"expected_status": 401', '"expected_status": 200, "expected_status": 401'),
+    ("nan", "65536", "NaN"),
+    ("infinity", "65536", "Infinity"),
+    ("minus-infinity", "65536", "-Infinity"),
+    ("bom", "{", "\ufeff{"),
+]
+
+
+def _raw_variant(tmp_path: Path, old: str, new: str) -> Path:
+    text = (STANDS / "helpdesk" / "manifest.json").read_text("utf-8")
+    assert text.count(old) >= 1
+    path = tmp_path / "helpdesk.json"
+    path.write_text(text.replace(old, new, 1), encoding="utf-8")
+    return path
+
+
+@pytest.mark.parametrize(("what", "old", "new"), RAW_VARIANTS, ids=[v[0] for v in RAW_VARIANTS])
+def test_raw_json_rejected_like_operator_tool(
+    tmp_path: Path, what: str, old: str, new: str
+) -> None:
+    """Паритет на сырых файлах: обычный json.loads принял бы их, оба загрузчика отклоняют."""
+    path = _raw_variant(tmp_path, old, new)
+    if what != "bom":
+        json.loads(path.read_text("utf-8"))  # стандартный разбор принимает — дефект был реальным
+    with pytest.raises(ManifestError):
+        load_file(path)
+    with pytest.raises(tool.ManifestError):
+        tool.load(str(path))
+    with pytest.raises(ManifestError):
+        ManifestRegistry.from_directory(tmp_path)
+
+
+@pytest.mark.parametrize("stand", ["catalog", "helpdesk"])
+def test_raw_project_files_load_identically(stand: str) -> None:
+    path = STANDS / stand / "manifest.json"
+    assert load_file(path).digest == tool.digest(tool.load(str(path)))

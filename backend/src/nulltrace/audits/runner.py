@@ -19,6 +19,12 @@
 Отмена принимается, только пока исполнитель не вернул результат, остановка не запрошена по другой
 причине и финализация не началась. Иначе отмена отклоняется, и ложного 202 нет.
 
+Отзыв области веб-цели (T-026, REQ-110). Отзыв, зафиксированный в БД до терминального commit,
+приоритетнее любого итога (в том числе отмены): первый оператор транзакции финализации —
+`revoked_final_update` (`nulltrace.web.revocation`), он и решает итог под блокировкой записи
+SQLite. Признак `StopReason.SCOPE_REVOKED` в памяти нужен только для запроса остановки исполнителя.
+Если отзыв пришёл до запуска рабочего потока, исполнитель не вызывается.
+
 Транзакция SQLite во время выполнения не удерживается. Частичные результаты не сохраняются.
 Наблюдения анализа (T-015) записываются в той же транзакции, что и переход RUNNING → COMPLETED:
 либо аудит COMPLETED вместе со всеми endpoint и находками, либо ничего. Если записать наблюдения
@@ -55,6 +61,7 @@ from nulltrace.db.models import Audit, AuditStatus, Endpoint, Finding, FindingOc
 from nulltrace.db.types import finish_time_expr, utcnow
 from nulltrace.lab.registry import get_profile
 from nulltrace.web.executor import UnavailableWebExecutor, WebAuditExecutor, WebExecutionJob
+from nulltrace.web.revocation import revoked_final_update
 
 log = logging.getLogger("nulltrace.audits.runner")
 
@@ -150,8 +157,10 @@ class AuditRunner:
         self._closing = False
         self._idle = threading.Event()
         self._idle.set()
-        # Точка для детерминированных тестов гонок: вызывается после выбора итога, до записи в БД.
+        # Точки для детерминированных тестов гонок: после выбора итога, до записи в БД;
+        # внутри транзакции финализации, после UPDATE, до commit.
         self.before_finalize: Callable[[uuid.UUID], None] | None = None
+        self.before_final_commit: Callable[[uuid.UUID], None] | None = None
 
     # --- состояние ----------------------------------------------------------------------------
 
@@ -274,6 +283,18 @@ class AuditRunner:
         thread.start()
 
     def _supervise(self, run: _ActiveRun, job: ExecutionJob | WebExecutionJob) -> None:
+        with self._lock:
+            preempted = run.reason is StopReason.SCOPE_REVOKED
+            if preempted:
+                run.done = True
+                run.finalizing = True
+        if preempted:
+            # Отзыв пришёл до запуска рабочего потока: исполнитель достоверно не запускался.
+            log.info("audit %s: scope revoked before executor start", job.audit_id)
+            fin = Finalization(AuditStatus.FAILED, ErrorCode.SCOPE_REVOKED)
+            self._complete(job.audit_id, fin, None)
+            return
+
         outcome: dict[str, object] = {}
 
         def work() -> None:
@@ -369,9 +390,18 @@ class AuditRunner:
     ) -> int:
         """Один атомарный UPDATE RUNNING → итог и вставка наблюдений в той же транзакции.
 
+        Первый оператор транзакции — приоритет зафиксированного отзыва области (веб-аудит): если
+        ревизия плана REVOKED, итог FAILED/SCOPE_REVOKED, наблюдения не записываются.
         Возвращает rowcount после успешного commit.
         """
         with session_scope(self._factory) as s:
+            revoked = s.execute(revoked_final_update(audit_id, self._clock()))
+            if not isinstance(revoked, CursorResult):  # pragma: no cover
+                raise TypeError("unexpected result type")
+            if revoked.rowcount == 1:
+                log.info("audit %s: scope revoked before final commit", audit_id)
+                self._before_final_commit(audit_id)
+                return 1
             result = s.execute(
                 update(Audit)
                 .where(Audit.id == audit_id, Audit.status == AuditStatus.RUNNING)
@@ -390,7 +420,13 @@ class AuditRunner:
                 if occurrence_rows:
                     s.execute(insert(FindingOccurrence), occurrence_rows)
                 self.before_commit_observations(audit_id)
+            self._before_final_commit(audit_id)
         return rowcount  # commit выполнен: session_scope завершился без исключения
+
+    def _before_final_commit(self, audit_id: uuid.UUID) -> None:
+        hook = self.before_final_commit
+        if hook is not None:
+            hook(audit_id)
 
     def before_commit_observations(self, audit_id: uuid.UUID) -> None:
         """Точка инъекции сбоя записи наблюдений в тестах (вызывается до commit)."""
