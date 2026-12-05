@@ -17,6 +17,9 @@ AUDIT_TIMEOUT_ENV = "NULLTRACE_AUDIT_TIMEOUT_S"
 TRUSTED_ORIGINS_ENV = "NULLTRACE_TRUSTED_ORIGINS"
 ALLOWED_HOSTS_ENV = "NULLTRACE_ALLOWED_HOSTS"
 EXECUTOR_ENV = "NULLTRACE_EXECUTOR"
+# Каталог манифестов стендов `web-stand/1` (T-026): файлы оператора, только чтение. Не задан — веб-
+# стендов нет (регистрация веб-целей отклоняется UNKNOWN_STAND).
+WEB_MANIFESTS_DIR_ENV = "NULLTRACE_WEB_MANIFESTS_DIR"
 
 # Исполнитель аудита: по умолчанию «недоступен» (503); `lab` — lab-runner в Compose лаборатории.
 EXECUTORS = ("unavailable", "lab")
@@ -49,6 +52,7 @@ class Settings:
     trusted_origins: tuple[str, ...] = field(default=DEFAULT_TRUSTED_ORIGINS)
     allowed_hosts: tuple[str, ...] = field(default=DEFAULT_ALLOWED_HOSTS)
     executor: str = "unavailable"
+    web_manifests_dir: Path | None = None
 
 
 def sqlite_url_for(path: Path) -> str:
@@ -108,4 +112,5 @@ def load_settings(environ: Mapping[str, str] | None = None) -> Settings:
             env.get(ALLOWED_HOSTS_ENV), DEFAULT_ALLOWED_HOSTS, ALLOWED_HOSTS_ENV
         ),
         executor=_parse_executor(env.get(EXECUTOR_ENV)),
+        web_manifests_dir=Path(raw_dir) if (raw_dir := env.get(WEB_MANIFESTS_DIR_ENV)) else None,
     )

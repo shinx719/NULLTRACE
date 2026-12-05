@@ -234,13 +234,36 @@ def digest(doc: Any) -> str:
     return "sha256:" + hashlib.sha256(canonical(doc)).hexdigest()
 
 
+def _pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    obj: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in obj:
+            raise ManifestError("повторяющийся ключ JSON")
+        obj[key] = value
+    return obj
+
+
+def _constant(_name: str) -> Any:
+    raise ManifestError("NaN и Infinity в JSON не допускаются")
+
+
+def loads(text: str) -> Any:
+    """Строгий разбор JSON манифеста: повторяющиеся ключи и NaN/Infinity — отказ (T-026, M4)."""
+    try:
+        return json.loads(text, object_pairs_hook=_pairs, parse_constant=_constant)
+    except ManifestError:
+        raise
+    except ValueError:
+        raise ManifestError("файл не является JSON") from None
+
+
 def load(path: str) -> dict[str, Any]:
     with open(path, encoding="utf-8") as fh:
         try:
-            doc = json.load(fh)
+            text = fh.read()
         except ValueError:
             raise ManifestError("файл не является JSON") from None
-    return validate(doc)
+    return validate(loads(text))
 
 
 def main(argv: list[str]) -> int:

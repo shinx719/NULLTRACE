@@ -19,6 +19,19 @@
 Отмена принимается, только пока исполнитель не вернул результат, остановка не запрошена по другой
 причине и финализация не началась. Иначе отмена отклоняется, и ложного 202 нет.
 
+Отзыв области веб-цели (T-026, REQ-110). Отзыв, зафиксированный в БД до терминального commit,
+приоритетнее любого итога (в том числе отмены): первый оператор транзакции финализации —
+`revoked_final_update` (`nulltrace.web.revocation`), он и решает итог под блокировкой записи
+SQLite. Признак `StopReason.SCOPE_REVOKED` в памяти нужен только для запроса остановки исполнителя.
+Точка допуска запуска веб-задания (ревью T-026 #2, M1a) — непосредственно перед созданием рабочего
+потока: runner читает **сохранённый** статус ревизии плана короткой транзакцией (без удержания во
+время выполнения). Не APPROVED — исполнитель не вызывается, итог FAILED/SCOPE_REVOKED; ошибка
+чтения — fail-closed, исполнитель не вызывается, итог FAILED/EXECUTOR_START_FAILED (зафиксированный
+отзыв всё равно победит в транзакции итога). Так закрыт промежуток «REVOKED зафиксирован,
+`request_revoke` ещё не вызван». Гонка между этой проверкой и внешней отправкой задания —
+транспортная гарантия T-027 (уже выставленный stop, поздний submit, подтверждение остановки,
+tombstone по D-017).
+
 Транзакция SQLite во время выполнения не удерживается. Частичные результаты не сохраняются.
 Наблюдения анализа (T-015) записываются в той же транзакции, что и переход RUNNING → COMPLETED:
 либо аудит COMPLETED вместе со всеми endpoint и находками, либо ничего. Если записать наблюдения
@@ -38,7 +51,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 
-from sqlalchemy import CursorResult, insert, update
+from sqlalchemy import CursorResult, insert, select, update
 from sqlalchemy.orm import Session, sessionmaker
 
 from nulltrace.analysis.normalization import NormalizationError, normalize
@@ -51,9 +64,20 @@ from nulltrace.audits.executor import (
 )
 from nulltrace.core.errors import AUDIT_RESULT_CODES, AppError, ErrorCode
 from nulltrace.db.engine import session_scope
-from nulltrace.db.models import Audit, AuditStatus, Endpoint, Finding, FindingOccurrence
+from nulltrace.db.models import (
+    Audit,
+    AuditPlan,
+    AuditStatus,
+    Endpoint,
+    Finding,
+    FindingOccurrence,
+    ScopePolicyRevision,
+    ScopeStatus,
+)
 from nulltrace.db.types import finish_time_expr, utcnow
 from nulltrace.lab.registry import get_profile
+from nulltrace.web.executor import UnavailableWebExecutor, WebAuditExecutor, WebExecutionJob
+from nulltrace.web.revocation import revoked_final_update
 
 log = logging.getLogger("nulltrace.audits.runner")
 
@@ -62,6 +86,7 @@ class StopReason(enum.StrEnum):
     CANCEL = "CANCEL"
     TIMEOUT = "TIMEOUT"
     SHUTDOWN = "SHUTDOWN"
+    SCOPE_REVOKED = "SCOPE_REVOKED"  # область веб-цели отозвана (REQ-110, T-026)
 
 
 class CancelOutcome(enum.StrEnum):
@@ -111,6 +136,8 @@ def decide_final_state(
         return Finalization(AuditStatus.FAILED, ErrorCode.AUDIT_TIMEOUT)
     if reason is StopReason.SHUTDOWN:
         return Finalization(AuditStatus.FAILED, ErrorCode.AUDIT_INTERRUPTED)
+    if reason is StopReason.SCOPE_REVOKED:
+        return Finalization(AuditStatus.FAILED, ErrorCode.SCOPE_REVOKED)
     if crashed or result is None:
         return Finalization(AuditStatus.FAILED, ErrorCode.EXECUTOR_ERROR)
     if result.outcome is ExecutionOutcome.COMPLETED:
@@ -129,8 +156,12 @@ class AuditRunner:
         clock: Callable[[], datetime] = utcnow,
         finalize_attempts: int = 3,
         retry_delay_s: float = 0.2,
+        web_executor: WebAuditExecutor | None = None,
     ) -> None:
         self.executor = executor
+        # Веб-исполнитель (T-026: только контракт и тестовый исполнитель; реальный — T-027).
+        # Веб-задание никогда не передаётся лабораторному исполнителю.
+        self.web_executor: WebAuditExecutor = web_executor or UnavailableWebExecutor()
         self._factory = factory
         self._timeout_s = timeout_s
         self._clock = clock
@@ -142,8 +173,12 @@ class AuditRunner:
         self._closing = False
         self._idle = threading.Event()
         self._idle.set()
-        # Точка для детерминированных тестов гонок: вызывается после выбора итога, до записи в БД.
+        # Точки для детерминированных тестов гонок: после выбора итога, до записи в БД;
+        # внутри транзакции финализации, после UPDATE, до commit.
         self.before_finalize: Callable[[uuid.UUID], None] | None = None
+        self.before_final_commit: Callable[[uuid.UUID], None] | None = None
+        # Аудиты, итог которых в транзакции заменён на SCOPE_REVOKED (для журнала итога).
+        self._revoked_on_final: set[uuid.UUID] = set()
 
     # --- состояние ----------------------------------------------------------------------------
 
@@ -192,7 +227,7 @@ class AuditRunner:
 
     # --- запуск, отмена, завершение ------------------------------------------------------------
 
-    def launch(self, job: ExecutionJob) -> None:
+    def launch(self, job: ExecutionJob | WebExecutionJob) -> None:
         """Запустить супервизор. Если поток супервизора не создан, исполнитель точно не запущен."""
         with self._lock:
             run = self._active
@@ -214,6 +249,25 @@ class AuditRunner:
             if run.done or run.finalizing or run.reason is not None:
                 return CancelOutcome.TOO_LATE
             run.reason = StopReason.CANCEL
+            run.stop.set()
+            return CancelOutcome.ACCEPTED
+
+    def request_revoke(self, audit_id: uuid.UUID) -> CancelOutcome:
+        """Остановка по отзыву области (REQ-110): итог FAILED/SCOPE_REVOKED после подтверждения.
+
+        Действует и на зарезервированный, но ещё не запущенный слот: исполнитель получит уже
+        выставленный запрос остановки. Если причина остановки уже выбрана (отмена, тайм-аут,
+        shutdown) или идёт финализация — TOO_LATE, прежняя причина сохраняется.
+        """
+        with self._lock:
+            run = self._active
+            if run is None or run.audit_id != audit_id:
+                return CancelOutcome.NOT_ACTIVE
+            if run.reason is StopReason.SCOPE_REVOKED:
+                return CancelOutcome.ACCEPTED
+            if run.done or run.finalizing or run.reason is not None:
+                return CancelOutcome.TOO_LATE
+            run.reason = StopReason.SCOPE_REVOKED
             run.stop.set()
             return CancelOutcome.ACCEPTED
 
@@ -246,12 +300,63 @@ class AuditRunner:
         """Точка инъекции ошибок создания потоков в тестах."""
         thread.start()
 
-    def _supervise(self, run: _ActiveRun, job: ExecutionJob) -> None:
+    def _web_start_allowed(self, audit_id: uuid.UUID) -> bool:
+        """Сохранённый статус ревизии плана веб-аудита — APPROVED (короткая транзакция чтения)."""
+        with session_scope(self._factory) as s:
+            status = s.scalar(
+                select(ScopePolicyRevision.status)
+                .join(AuditPlan, AuditPlan.revision_id == ScopePolicyRevision.id)
+                .where(AuditPlan.audit_id == audit_id)
+            )
+        return status is ScopeStatus.APPROVED
+
+    def _start_preemption(
+        self, run: _ActiveRun, job: ExecutionJob | WebExecutionJob
+    ) -> Finalization | None:
+        """Точка допуска запуска: итог без вызова исполнителя или None — запускать."""
+        if self._revoke_requested(run):
+            return Finalization(AuditStatus.FAILED, ErrorCode.SCOPE_REVOKED)
+        if not isinstance(job, WebExecutionJob):
+            return None
+        try:
+            allowed = self._web_start_allowed(job.audit_id)
+        except Exception as exc:
+            log.warning(
+                "audit %s: start admission check failed: %s", job.audit_id, type(exc).__name__
+            )
+            return Finalization(AuditStatus.FAILED, ErrorCode.EXECUTOR_START_FAILED)
+        if not allowed:
+            return Finalization(AuditStatus.FAILED, ErrorCode.SCOPE_REVOKED)
+        if self._revoke_requested(run):  # запрос остановки мог прийти во время проверки
+            return Finalization(AuditStatus.FAILED, ErrorCode.SCOPE_REVOKED)
+        return None
+
+    def _revoke_requested(self, run: _ActiveRun) -> bool:
+        with self._lock:
+            return run.reason is StopReason.SCOPE_REVOKED
+
+    def _supervise(self, run: _ActiveRun, job: ExecutionJob | WebExecutionJob) -> None:
+        preempted = self._start_preemption(run, job)
+        if preempted is not None:
+            # Исполнитель достоверно не запускался: отзыв зафиксирован или допуск не подтверждён.
+            with self._lock:
+                run.done = True
+                run.finalizing = True
+            log.info("audit %s: executor not started (%s)", job.audit_id, preempted.error_code)
+            hook = self.before_finalize
+            if hook is not None:
+                hook(job.audit_id)
+            self._complete(job.audit_id, preempted, None)
+            return
+
         outcome: dict[str, object] = {}
 
         def work() -> None:
             try:
-                outcome["result"] = self.executor.execute(job, run.stop)
+                if isinstance(job, WebExecutionJob):
+                    outcome["result"] = self.web_executor.execute(job, run.stop)
+                else:
+                    outcome["result"] = self.executor.execute(job, run.stop)
             except Exception as exc:  # исполнитель не должен ронять супервизор
                 outcome["crashed"] = True
                 log.warning("audit %s: executor raised %s", job.audit_id, type(exc).__name__)
@@ -299,10 +404,18 @@ class AuditRunner:
             if isinstance(result, ExecutionResult) and fin.status is AuditStatus.COMPLETED
             else None
         )
+        if isinstance(job, WebExecutionJob) and fin.status is AuditStatus.COMPLETED:
+            # Приём результатов веб-аудита (сверка с планом, нормализация v2) — T-028/T-029.
+            # До этого успешный итог веб-задания не принимается: отказ без результатов.
+            fin, observations = Finalization(AuditStatus.FAILED, ErrorCode.EXECUTOR_ERROR), None
         hook = self.before_finalize
         if hook is not None:
             hook(job.audit_id)
-        allowed = registered_endpoints(job.lab_profile_id, job.mode.value)
+        allowed = (
+            frozenset()
+            if isinstance(job, WebExecutionJob)
+            else registered_endpoints(job.lab_profile_id, job.mode.value)
+        )
         self._complete(job.audit_id, fin, engine_version, observations, allowed)
 
     def _complete(
@@ -314,7 +427,12 @@ class AuditRunner:
         allowed: frozenset[tuple[str, str]] | None = None,
     ) -> None:
         if self._finalize(audit_id, fin, engine_version, observations, allowed):
-            log.info("audit %s finished: %s %s", audit_id, fin.status, fin.error_code or "")
+            with self._lock:
+                revoked = audit_id in self._revoked_on_final
+                self._revoked_on_final.discard(audit_id)
+            # Журнал сообщает сохранённый итог: в транзакции он мог быть заменён отзывом.
+            stored = Finalization(AuditStatus.FAILED, ErrorCode.SCOPE_REVOKED) if revoked else fin
+            log.info("audit %s finished: %s %s", audit_id, stored.status, stored.error_code or "")
             with self._lock:
                 self._active = None
                 self._idle.set()
@@ -331,9 +449,20 @@ class AuditRunner:
     ) -> int:
         """Один атомарный UPDATE RUNNING → итог и вставка наблюдений в той же транзакции.
 
+        Первый оператор транзакции — приоритет зафиксированного отзыва области (веб-аудит): если
+        ревизия плана REVOKED, итог FAILED/SCOPE_REVOKED, наблюдения не записываются.
         Возвращает rowcount после успешного commit.
         """
         with session_scope(self._factory) as s:
+            revoked = s.execute(revoked_final_update(audit_id, self._clock()))
+            if not isinstance(revoked, CursorResult):  # pragma: no cover
+                raise TypeError("unexpected result type")
+            if revoked.rowcount == 1:
+                log.info("audit %s: scope revoked before final commit", audit_id)
+                self._before_final_commit(audit_id)
+                with self._lock:
+                    self._revoked_on_final.add(audit_id)
+                return 1
             result = s.execute(
                 update(Audit)
                 .where(Audit.id == audit_id, Audit.status == AuditStatus.RUNNING)
@@ -352,7 +481,13 @@ class AuditRunner:
                 if occurrence_rows:
                     s.execute(insert(FindingOccurrence), occurrence_rows)
                 self.before_commit_observations(audit_id)
+            self._before_final_commit(audit_id)
         return rowcount  # commit выполнен: session_scope завершился без исключения
+
+    def _before_final_commit(self, audit_id: uuid.UUID) -> None:
+        hook = self.before_final_commit
+        if hook is not None:
+            hook(audit_id)
 
     def before_commit_observations(self, audit_id: uuid.UUID) -> None:
         """Точка инъекции сбоя записи наблюдений в тестах (вызывается до commit)."""

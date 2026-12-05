@@ -8,6 +8,7 @@ from __future__ import annotations
 import copy
 import json
 import pathlib
+import tempfile
 import unittest
 
 from stand_manifest import ManifestError, digest, load, validate
@@ -27,6 +28,26 @@ def mutated(fn) -> dict:  # type: ignore[no-untyped-def]
     doc = copy.deepcopy(base())
     fn(doc)
     return doc
+
+
+RAW_VARIANTS = [
+    ("dup-top", '"stand_id": "helpdesk",', '"stand_id": "other", "stand_id": "helpdesk",'),
+    (
+        "dup-origin-host",
+        '"host": "stand-helpdesk"',
+        '"host": "169.254.169.254", "host": "stand-helpdesk"',
+    ),
+    (
+        "dup-route-method",
+        '{"route_id": "home", "method": "GET"',
+        '{"route_id": "home", "method": "POST", "method": "GET"',
+    ),
+    ("dup-auth-status", '"expected_status": 401', '"expected_status": 200, "expected_status": 401'),
+    ("nan", "65536", "NaN"),
+    ("infinity", "65536", "Infinity"),
+    ("minus-infinity", "65536", "-Infinity"),
+    ("bom", "{", "\ufeff{"),
+]
 
 
 class StandManifestTest(unittest.TestCase):
@@ -155,6 +176,19 @@ class StandManifestTest(unittest.TestCase):
         route = schema["$defs"]["route"]
         self.assertEqual(set(route["required"]), {"route_id", "method", "path_template", "params"})
         self.assertEqual(route["properties"]["method"]["enum"], ["GET", "HEAD"])
+
+
+class RawJsonTest(unittest.TestCase):
+    """Повторяющиеся ключи и NaN/Infinity отклоняются (T-026, ревью #1 M4)."""
+
+    def test_raw_variants_rejected(self) -> None:
+        text = (ROOT / "web" / "stands" / "helpdesk" / "manifest.json").read_text(encoding="utf-8")
+        for what, old, new in RAW_VARIANTS:
+            with self.subTest(what), tempfile.TemporaryDirectory() as tmp:
+                path = pathlib.Path(tmp) / "m.json"
+                path.write_text(text.replace(old, new, 1), encoding="utf-8")
+                with self.assertRaises(ManifestError):
+                    load(str(path))
 
 
 if __name__ == "__main__":
