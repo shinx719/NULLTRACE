@@ -47,19 +47,23 @@ class RunReport:
     steps_done: int
 
 
-# Прогон задания: (задание, событие остановки, отчёт о ходе (done, total)) → итог. Выполняется в
-# отдельном потоке без блокировки движка; обязан завершиться вскоре после выставления остановки.
-# Итог (в т. ч. исключение) — только после завершения или подтверждённой отмены **всех** своих
-# сетевых операций и закрытия ресурсов: после конечного состояния фоновых задач не остаётся (V2-07).
-Runner = Callable[[Job, threading.Event, Callable[[int, int], None]], RunReport]
-
-
 @dataclass(frozen=True, slots=True)
 class Ticket:
-    """Снимок проверенного билета: `commit` потребляет именно его, не опубликованный позже."""
+    """Снимок допуска: `commit` потребляет именно его (не опубликованный позже билет), Runner
+    получает этот же объект — проверенный план и адрес стенда без повторного чтения (review #7)."""
 
     ticket_id: str
     snapshot: str  # отпечаток проверенного содержимого билета
+    stand_address: str | None = None  # ожидаемый IPv4 стенда из проверенного билета
+    plan: object | None = None  # проверенный шлюзом план (`stand.VerifiedPlan`)
+
+
+# Прогон задания: (задание, потреблённый снимок допуска, событие остановки, отчёт о ходе (done,
+# total)) → итог. Выполняется в отдельном потоке без блокировки движка; обязан завершиться вскоре
+# после выставления остановки. Итог (в т. ч. исключение) — только после завершения или
+# подтверждённой отмены **всех** своих сетевых операций и закрытия ресурсов: после конечного
+# состояния фоновых задач не остаётся (V2-07).
+Runner = Callable[[Job, Ticket, threading.Event, Callable[[int, int], None]], RunReport]
 
 
 class Gate(Protocol):
@@ -203,7 +207,10 @@ class WebEngine:
                 stop=threading.Event(),
             )
             record.thread = threading.Thread(
-                target=self._run, args=(job, record), name=f"web-job-{job.audit_id}", daemon=True
+                target=self._run,
+                args=(job, ticket, record),
+                name=f"web-job-{job.audit_id}",
+                daemon=True,
             )
             self._records[job.audit_id] = record
             self._active = job.audit_id
@@ -306,7 +313,7 @@ class WebEngine:
             "ticket_id": ticket,
         }
 
-    def _run(self, job: Job, record: Record) -> None:
+    def _run(self, job: Job, ticket: Ticket, record: Record) -> None:
         stop = record.stop
         assert stop is not None  # noqa: S101 - запись задания всегда со событием остановки
         expected = record.steps_total
@@ -317,7 +324,7 @@ class WebEngine:
                     record.steps_done = done
 
         try:
-            report: RunReport | None = self._runner(job, stop, progress)
+            report: RunReport | None = self._runner(job, ticket, stop, progress)
         except Exception as exc:  # прогон не должен ронять исполнитель
             log.warning("job %s failed: %s", job.audit_id, type(exc).__name__)
             report = None

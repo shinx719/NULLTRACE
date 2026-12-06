@@ -142,7 +142,7 @@ need_area() {
   echo "неизвестная область: $1" >&2; exit 2
 }
 # Фактический web-executor (T-027, review #5): процесс от uid 10021 / gid 10020, отвечает по своему сокету,
-# стенд свой, шлюз закрыт — admit отклоняется (AREA_UNCONFIRMED). Ответ ping — не разрешение исполнения.
+# стенд свой; admit без билета отклоняется (AREA_UNCONFIRMED). Ответ ping — не разрешение исполнения.
 # Режим instance (для arm): те же проверки пользователя и стенда, вывод — `INSTANCE <uuid>` экземпляра.
 EXECUTOR_USER="10021:10020"
 EXECUTOR_SOCKET="/run/nulltrace-web/executor.sock"
@@ -846,6 +846,42 @@ print("ACCEPTED", "consume=" + str(v.consume(t, purpose, (subj, sdig))),
 PY
 }
 
+# Запрос к настоящему шлюзу исполнителя через его сокет (AreaGate, review #7): контейнер, op, поля JSON.
+# Вывод: admit — `ADMITTED` | `REFUSED <reason>`; submit — `ACCEPTED` | `ERROR <код>`.
+gate_ask() {
+  docker exec -i "$1" python3 - "${EXECUTOR_SOCKET}" "$2" "$3" 2>/dev/null <<'PY' || echo EXEC_FAILED
+import json, socket, sys
+path, op, fields = sys.argv[1], sys.argv[2], json.loads(sys.argv[3])
+s = socket.socket(socket.AF_UNIX); s.settimeout(5); s.connect(path)
+s.sendall(json.dumps({"v": 2, "op": op, **fields}).encode() + b"\n")
+buf = b""
+while not buf.endswith(b"\n"):
+    chunk = s.recv(16384)
+    if not chunk:
+        break
+    buf += chunk
+r = json.loads(buf)
+if not r.get("ok"):
+    print("ERROR", r.get("error"))
+elif op == "admit":
+    print("ADMITTED" if r.get("admitted") else f"REFUSED {r.get('reason')}")
+else:
+    print("ACCEPTED")
+PY
+}
+core_digest() {  # route_set|plan, манифест, route_id... — digest по ядру (web/core) на хосте
+  python3 - "$@" <<'PY'
+import sys
+sys.path.insert(0, "web/core/src")
+from nulltrace_webcore.manifest import load_file
+from nulltrace_webcore.plan import build_plan, resolve_routes, route_set_digest
+kind, path, *ids = sys.argv[1:]
+m = load_file(path)
+routes = resolve_routes(m, ids)
+print(route_set_digest(routes) if kind == "route_set" else build_plan(manifest=m, mode="BLACK_BOX", routes=routes).plan_digest)
+PY
+}
+
 # selftest-arm: билет area-ticket/1 (контракт §7, §11.2) — выпуск, приём исполнителем, отказы. check выполняется
 # отдельным процессом: маркер pending его прогона снимается до выпуска билета (иначе исполнитель его отклонит).
 cmd_selftest_arm() {
@@ -931,6 +967,34 @@ cmd_selftest_arm() {
   if (DOCKER_HOST=tcp://127.0.0.1:2375 cli_daemon_pid >/dev/null); then
     echo "FAIL: демон «определён» для TCP"; ST_FAILS=$((ST_FAILS + 1))
   else echo "OK:   конечная точка TCP — демон не определён"; fi
+
+  echo "## 5. AreaGate через сокет исполнителя (сверка по своему манифесту, билет; HTTP Runner не подключён)"
+  local m job rsd_home plan_home asked
+  m="$(manifest_of "${a}")"
+  rsd_home="$(core_digest route_set "${m}" home)"; plan_home="$(core_digest plan "${m}" home)"
+  ask() {  # ожидание, описание, op, поля JSON
+    asked="$(gate_ask "${ex}" "$3" "$4")"
+    if [ "${asked}" = "$1" ]; then echo "OK:   $2 (${asked})"; else echo "FAIL: $2: ${asked}"; ST_FAILS=$((ST_FAILS + 1)); fi
+  }
+  admit_req() { printf '{"revision_id":"%s","stand_id":"%s","manifest_digest":"%s","policy_version":"web-policy/1","route_ids":%s}' "$1" "${sid}" "$2" "$3"; }
+  submit_req() {  # instance, audit_id, plan_digest, route_ids JSON
+    printf '{"instance":"%s","job":{"audit_id":"%s","mode":"BLACK_BOX","stand_id":"%s","manifest_digest":"%s","policy_version":"web-policy/1","plan_digest":"%s","route_ids":%s,"secret_slot":null}}' \
+      "$1" "$2" "${sid}" "${md}" "$3" "$4"
+  }
+  expect 0 "check" bash "${SELF}" check "${a}"
+  ex="$(dc "${a}" ps -q executor)"; inst="$(executor_query "${ex}" instance "${sid}" | sed -n 's/^INSTANCE //p')"
+  ask "REFUSED UNKNOWN_ROUTE" "admit: маршрута нет в манифесте исполнителя" admit "$(admit_req "${rev}" "${md}" '["admin"]')"
+  ask "REFUSED MANIFEST_MISMATCH" "admit: чужой manifest_digest" admit "$(admit_req "${rev}" "${rsd}" '["home"]')"
+  ask "REFUSED AREA_UNCONFIRMED" "admit: билета нет" admit "$(admit_req "${rev}" "${md}" '["home"]')"
+  expect 0 "arm admit (route_set_digest по ядру)" cmd_arm "${a}" admit "${rev}" "${rsd_home}"
+  ask "ADMITTED" "admit: исполнитель сам вычислил route_set_digest и принял билет" admit "$(admit_req "${rev}" "${md}" '["home"]')"
+  ask "REFUSED AREA_UNCONFIRMED" "admit: билет одноразовый" admit "$(admit_req "${rev}" "${md}" '["home"]')"
+  job="$(python3 -c 'import uuid; print(uuid.uuid4())')"
+  ask "ERROR AREA_UNCONFIRMED" "submit: билета нет" submit "$(submit_req "${inst}" "${job}" "${plan_home}" '["home"]')"
+  expect 0 "arm execute (plan_digest по ядру)" cmd_arm "${a}" execute "${job}" "${plan_home}"
+  ask "ERROR PLAN_MISMATCH" "submit: digest не соответствует маршрутам (билет на этот digest есть)" submit "$(submit_req "${inst}" "${job}" "${plan_home}" '["about"]')"
+  ask "ERROR ENGINE_UNAVAILABLE" "submit: сверка и билет пройдены, HTTP Runner не подключён" submit "$(submit_req "${inst}" "${job}" "${plan_home}" '["home"]')"
+  ask "ERROR ENGINE_UNAVAILABLE" "submit: билет не израсходован (повтор — снова до движка)" submit "$(submit_req "${inst}" "${job}" "${plan_home}" '["home"]')"
 
   cmd_down "${a}"
   SELFTEST_ACTIVE=0

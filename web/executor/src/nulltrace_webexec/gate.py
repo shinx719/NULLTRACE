@@ -1,4 +1,4 @@
-"""Файловый шлюз исполнителя: билет `area-ticket/1` и подтверждение области (§7, §11.2, §11.2a).
+"""Шлюз исполнителя: сверка задания, билет `area-ticket/1` и подтверждение области (§4, §7, §11.2).
 
 Каталог подтверждений смонтирован только для чтения; билет выпускает оператор (`area-check.sh arm`).
 Все операции — чтение небольших файлов с ограничением размера: под блокировкой движка нет сетевых и
@@ -12,13 +12,14 @@
 
 from __future__ import annotations
 
+import dataclasses
 import datetime
 import os
 import time
 import uuid
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 from nulltrace_webcore.protocol import Admit, ErrorCode, Job, loads_strict
 from nulltrace_webcore.ticket import AreaTicket, TicketError, file_digest, parse_ticket
@@ -83,7 +84,7 @@ class TicketVerifier:
         if found is None:
             return UNCONFIRMED
         ticket, snapshot = found
-        return Ticket(ticket.ticket_id, snapshot)
+        return Ticket(ticket.ticket_id, snapshot, stand_address=ticket.stand_address)
 
     def consume(self, ticket: Ticket, purpose: str, subject: tuple[str, str]) -> ErrorCode | None:
         """Повторная проверка непосредственно перед запуском и потребление **этого** снимка."""
@@ -196,37 +197,43 @@ def netns_isolated(proc: Path = Path("/proc")) -> bool:
     return True
 
 
-class AreaGate:
-    """Пп. 5–6 §4: проверка задания (`validate_job`) и билет области. Реализует `engine.Gate`."""
+class StandChecks(Protocol):
+    """Независимая сверка по своему манифесту (`stand.TrustedStand`)."""
 
-    def __init__(
-        self,
-        verifier: TicketVerifier,
-        validate_job: Callable[[Job], ErrorCode | None],
-        validate_admit: Callable[[Admit], ErrorCode | None],
-        route_set_digest: Callable[[tuple[str, ...]], str | None],
-    ) -> None:
+    def check_job(self, job: Job) -> ErrorCode | object: ...
+
+    def check_admit(self, request: Admit) -> ErrorCode | str: ...
+
+
+class AreaGate:
+    """Пп. 5–6 §4: сверка задания по своему манифесту, затем билет области. Реализует `engine.Gate`.
+
+    `check` возвращает снимок билета вместе с проверенным планом; `commit` потребляет этот снимок,
+    Runner получает его же — план и адрес стенда не перечитываются и не подменяются (review #7).
+    """
+
+    def __init__(self, verifier: TicketVerifier, stand: StandChecks) -> None:
         self._verifier = verifier
-        self._validate_job = validate_job
-        self._validate_admit = validate_admit
-        self._route_set_digest = route_set_digest
+        self._stand = stand
 
     def check(self, job: Job) -> ErrorCode | Ticket:
-        reason = self._validate_job(job)
-        if reason is not None:
-            return reason
-        return self._verifier.verify("execute", (str(job.audit_id), job.plan_digest))
+        plan = self._stand.check_job(job)
+        if isinstance(plan, ErrorCode):
+            return plan
+        ticket = self._verifier.verify("execute", (str(job.audit_id), job.plan_digest))
+        if isinstance(ticket, ErrorCode):
+            return ticket
+        return dataclasses.replace(ticket, plan=plan)
 
     def commit(self, job: Job, ticket: Ticket) -> ErrorCode | None:
+        if ticket.plan is None:
+            return UNCONFIRMED  # снимок не из `check` этого шлюза
         return self._verifier.consume(ticket, "execute", (str(job.audit_id), job.plan_digest))
 
     def admit(self, request: Admit) -> tuple[ErrorCode | None, str | None]:
-        reason = self._validate_admit(request)
-        if reason is not None:
-            return reason, None
-        digest = self._route_set_digest(request.route_ids)
-        if digest is None:
-            return ErrorCode.UNKNOWN_ROUTE, None
+        digest = self._stand.check_admit(request)
+        if isinstance(digest, ErrorCode):
+            return digest, None
         subject = (str(request.revision_id), digest)
         ticket = self._verifier.verify("admit", subject)
         if isinstance(ticket, ErrorCode):

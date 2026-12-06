@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 from nulltrace_webcore.protocol import ResultError, State
 
+from nulltrace_webexec.engine import Ticket
 from nulltrace_webexec.lifecycle import finish_shutdown
 from tests.test_engine import make_job
 
@@ -50,6 +51,6 @@ def test_refuse_run_executes_nothing() -> None:
     pytest.importorskip("fcntl")  # точка входа импортирует блокировку экземпляра (только Linux)
     from nulltrace_webexec.__main__ import refuse_run
 
-    report = refuse_run(make_job(), threading.Event(), lambda _d, _t: None)
+    report = refuse_run(make_job(), Ticket("0" * 32, "s"), threading.Event(), lambda _d, _t: None)
     assert (report.state, report.error) == (State.FAILED, ResultError.INTERNAL)
     assert report.steps_total == 0

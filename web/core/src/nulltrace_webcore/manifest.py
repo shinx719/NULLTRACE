@@ -15,7 +15,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
+import stat
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -320,13 +322,25 @@ def loads(text: str) -> Any:
         return json.loads(text, object_pairs_hook=_pairs, parse_constant=_constant)
     except ManifestError:
         raise
+    except RecursionError:
+        raise ManifestError("чрезмерная вложенность JSON") from None
     except ValueError:
         raise ManifestError("файл не является JSON") from None
 
 
 def read_document(path: str | Path) -> dict[str, Any]:
-    """Прочитать файл манифеста: ≤ 256 КиБ, UTF-8, строгий JSON, проверка; документ целиком."""
-    data = Path(path).read_bytes()
+    """Прочитать файл манифеста: обычный файл (не ссылка, не FIFO/устройство), ≤ 256 КиБ (читается
+    не больше лимита + 1 байт), UTF-8, строгий JSON, проверка; документ целиком."""
+    if Path(
+        path
+    ).is_symlink():  # в Linux подмену после проверки отсекает O_NOFOLLOW (ошибка открытия)
+        raise ManifestError("манифест должен быть обычным файлом")
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    fd = os.open(path, flags | getattr(os, "O_BINARY", 0))
+    with os.fdopen(fd, "rb") as fh:
+        if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
+            raise ManifestError("манифест должен быть обычным файлом")
+        data = fh.read(MAX_MANIFEST_BYTES + 1)
     if len(data) > MAX_MANIFEST_BYTES:
         raise ManifestError(f"файл больше {MAX_MANIFEST_BYTES} байт")
     try:

@@ -286,12 +286,11 @@ T-027 — `null` (web-zap не подключается), `issued_at`/`expires_a
 `attestation_digest` — SHA-256 байтов файла подтверждения. Шлюз исполнителя — `nulltrace_webexec.gate`
 (`TicketVerifier`, `AreaGate`): маркеры `unclean-*`/`pending-*` или нечитаемый каталог — отказ; подтверждение не
 старше 900 с и не истекло, с тем же отпечатком; допуск расхождения часов — 5 с; локальная проверка
-`/proc/net/route` и `disable_ipv6`. Пока проверка задания по манифесту не подключена к шлюзу (`AreaGate`),
-исполнитель запускается с `ClosedGate`.
+`/proc/net/route` и `disable_ipv6`. Сверка задания по манифесту — §11.2e.
 
 **11.2c. Контейнер исполнителя (review #5 п. 2).** `python -m nulltrace_webexec` (скрипт `nulltrace-web-executor`):
-блокировка экземпляра `executor.lock` → движок с `ClosedGate` (admit/submit — `AREA_UNCONFIRMED`; исполнение не
-подключено) → сервер на `/run/nulltrace-web/executor.sock`; SIGTERM/SIGINT — приём заданий прекращается, ожидание
+доверенный манифест (§11.2e) → блокировка экземпляра `executor.lock` → движок с `AreaGate` (до §11.2e —
+`ClosedGate`) → сервер на `/run/nulltrace-web/executor.sock`; SIGTERM/SIGINT — приём заданий прекращается, ожидание
 прогона `stop_grace_s`; блокировка снимается только при подтверждённой остановке (`lifecycle.finish_shutdown`, истечение
 срока — не доказательство). Образ `nulltrace-web-executor:v02dev` (`web/executor/Dockerfile`, контекст `web/`, список
 файлов — `Dockerfile.dockerignore`): uid 10021, gid 10020, каталог сокета 2770. В областях `catalog`/`helpdesk` сервис
@@ -299,7 +298,7 @@ T-027 — `null` (web-zap не подключается), `issued_at`/`expires_a
 сеть области, портов нет, Docker socket нет, volume `web-socket` (подключение backend — далее). Имя сервиса не
 `web-executor`: имена служб NULLTRACE не должны разрешаться в области. `area-check.sh check` проверяет фактический
 исполнитель: пользователь контейнера и процесса 10021:10020, `ping` по своему сокету со `stand_id` области,
-`admit` → `AREA_UNCONFIRMED` (шлюз закрыт); ослабление `weak/executor-root.yaml` (root) — нарушение.
+`admit` без билета → `AREA_UNCONFIRMED`; ослабление `weak/executor-root.yaml` (root) — нарушение.
 
 **11.2d. `arm` (review #5 п. 3).** `area-check.sh arm AREA execute AUDIT_ID PLAN_DIGEST | admit REVISION_ID
 ROUTE_SET_DIGEST`: прежний билет удаляется сразу; аргументы — только UUID и `sha256:<64 hex>`; маркеры `unclean-*`/
@@ -313,9 +312,24 @@ ROUTE_SET_DIGEST`: прежний билет удаляется сразу; ар
 равен 0 из-за `lo`). Регрессии — `area-check.sh selftest-arm`: приём билета `TicketVerifier` внутри исполнителя
 (реальные файлы и сетевое пространство) ровно один раз; чужие `audit_id`/`plan_digest`/назначение; перезапуск
 исполнителя; пересоздание и перезапуск участников; изменённое и подменённое подтверждение; Docker недоступен; маркеры.
-Шлюз исполнителя пока закрыт (`ClosedGate`): `AreaGate` подключается следующим шагом. Проверка манифеста и плана для
-него — единая реализация `nulltrace_webcore.manifest` / `nulltrace_webcore.plan` (общая с backend и инструментом
-оператора; форматы `web-stand/1`, `nulltrace-plan/1` и golden vectors T-026 не изменены).
+
+**11.2e. `AreaGate` и доверенный манифест (review #7).** Манифест стенда смонтирован исполнителю только для чтения
+(`../stands/<область>/manifest.json` → `/etc/nulltrace-web/manifest.json`) и загружается **один раз** при старте
+(`nulltrace_webexec.stand.TrustedStand`; `read_document`: обычный файл — не ссылка, FIFO или каталог; читается не
+больше 256 КиБ + 1 байт; строгий JSON; чрезмерная вложенность — отказ). `stand_id` манифеста ≠ `WEB_EXECUTOR_STAND_ID`
+или манифест не загружен — процесс не запускается (код 2). Сверка `submit` — порядок §4 п. 5: `policy_version` до
+digest → `stand_id` → `manifest_digest` → `route_ids` по своему манифесту (пусто, повтор, > 200, неизвестный —
+`UNKNOWN_ROUTE`) → `mode` = BLACK_BOX и `secret_slot` = null (`MODE_NOT_SUPPORTED`) → план строится ядром
+(`nulltrace_webcore.plan`) в порядке манифеста, `plan_digest` пересчитывается и сравнивается (`PLAN_MISMATCH`). `admit` —
+те же первые проверки и `route_set_digest`, вычисленный исполнителем (субъект билета `admit`). Ошибки ядра отображаются
+только в коды протокола v2. Затем — билет (§11.2b). `check` возвращает снимок допуска `engine.Ticket` (билет,
+`stand_address` из проверенного билета, проверенный план `VerifiedPlan`: origin, конкретные пути с синтетическими
+значениями параметров, лимит ответа — из того же документа, что дал digest); `commit` потребляет этот снимок (без
+плана — отказ), Runner получает **этот же объект**: повторного чтения манифеста или билета нет. HTTP Runner не
+подключён: движок `available: false`, `submit` после сверки и билета → `ENGINE_UNAVAILABLE`, билет не расходуется,
+сетевого исполнения нет. Регрессии: `tests/test_stand.py` (порядок проверок, независимая формула digest, снимок
+документа, ссылка/FIFO/вложенность/размер), `tests/test_gate.py` (сверка до билета, снимок для Runner),
+`area-check.sh selftest-arm` §5 — `admit`/`submit` через сокет настоящего исполнителя с билетами `arm`.
 
 **11.3. Очистка `area-check.sh` (L4a.2).** Подтверждение области публикуется только после подтверждённой очистки
 временных ресурсов этой проверки; восстановление (`cleanup`) снимает файл неподтверждённой очистки, только если

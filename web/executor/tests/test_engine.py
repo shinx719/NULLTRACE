@@ -101,15 +101,21 @@ class FakeRunner:
     def __init__(self, report: RunReport | None = None, hold: bool = True) -> None:
         self.release = threading.Event()
         self.started: list[uuid.UUID] = []
+        self.tickets: list[Ticket] = []
         self.report = report or RunReport(p.State.COMPLETED, None, 2, 2)
         self.hold = hold
         self.lock = threading.Lock()
 
     def __call__(
-        self, job: p.Job, stop: threading.Event, progress: Callable[[int, int], None]
+        self,
+        job: p.Job,
+        ticket: Ticket,
+        stop: threading.Event,
+        progress: Callable[[int, int], None],
     ) -> RunReport:
         with self.lock:
             self.started.append(job.audit_id)
+            self.tickets.append(ticket)
         progress(0, self.report.steps_total)
         while self.hold and not self.release.is_set() and not stop.is_set():
             stop.wait(0.01)
@@ -167,6 +173,18 @@ def test_submit_runs_once_and_completes() -> None:
         "steps_done": 2,
     }
     assert runner.started == [job.audit_id]
+
+
+def test_runner_gets_the_checked_and_committed_snapshot() -> None:
+    """Review #7: Runner получает тот же снимок допуска, что проверен и потреблён, без подмены."""
+    gate = FakeGate()
+    checked = gate.current
+    engine, runner = engine_with(gate)
+    job = make_job()
+    assert submit(engine, job).ok
+    gate.replace()  # опубликован новый билет — прогон его не видит
+    finish(engine, runner)
+    assert runner.tickets == [checked] and runner.tickets[0] is checked
 
 
 def test_duplicate_submit_never_restarts() -> None:
@@ -381,7 +399,9 @@ def test_invalid_report_after_stop_is_not_hidden_as_stopped() -> None:
 
 
 def test_runner_exception_is_failed_internal_and_slot_is_released() -> None:
-    def boom(job: p.Job, stop: threading.Event, progress: Callable[[int, int], None]) -> RunReport:
+    def boom(
+        job: p.Job, ticket: Ticket, stop: threading.Event, progress: Callable[[int, int], None]
+    ) -> RunReport:
         raise RuntimeError("boom")
 
     cfg = EngineConfig("catalog", ("web-policy/1",), "web-executor-0.2.0", 10)
@@ -576,7 +596,11 @@ class SteppingRunner:
         self.report_state = report_state
 
     def __call__(
-        self, job: p.Job, stop: threading.Event, progress: Callable[[int, int], None]
+        self,
+        job: p.Job,
+        ticket: Ticket,
+        stop: threading.Event,
+        progress: Callable[[int, int], None],
     ) -> RunReport:
         total = len(job.route_ids)
         done = 0

@@ -163,6 +163,11 @@ def test_read_document_is_strict(tmp_path: Path) -> None:
     path.write_bytes(b" " * (MAX_MANIFEST_BYTES + 1))
     with pytest.raises(ManifestError):
         read_document(path)
+    path.write_text("[" * 100_000 + "]" * 100_000, "utf-8")  # вложенность глубже предела
+    with pytest.raises(ManifestError):
+        read_document(path)
+    with pytest.raises((ManifestError, OSError)):
+        read_document(tmp_path)  # каталог — не обычный файл
 
 
 @pytest.mark.parametrize("stand", ["catalog", "helpdesk"])

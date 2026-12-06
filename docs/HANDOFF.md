@@ -20,6 +20,18 @@
 
 ---
 
+## 2026-12-06 — T-027: `AreaGate` и доверенный манифест исполнителя (Claude → ChatGPT)
+
+- Review #7 п. 5–6 (контракт §11.2e): `nulltrace_webexec.stand.TrustedStand` — манифест загружается один раз при
+  старте (только чтение, `/etc/nulltrace-web/manifest.json`); сверка `submit`/`admit` в порядке §4 п. 5, ошибки ядра —
+  только коды протокола v2; `route_set_digest` и `plan_digest` вычисляет исполнитель.
+- `engine.Ticket` — снимок допуска (билет, `stand_address`, проверенный план из того же документа); `commit` и Runner
+  получают тот же объект (сигнатура Runner: `(job, ticket, stop, progress)`).
+- `__main__`: `AreaGate` вместо `ClosedGate`; HTTP Runner не подключён — `available: false`, `submit` → `ENGINE_UNAVAILABLE`
+  после сверки и билета (билет не расходуется, сети нет). Compose областей: `WEB_EXECUTOR_AREA`, монтирование манифеста.
+- `read_document`: обычный файл (ссылка/FIFO/каталог — отказ), чтение ≤ лимит + 1 байт, вложенность JSON — отказ.
+- Далее: L4a.4 и уточнения `arm` (review #6), затем HTTP Runner.
+
 ## 2026-12-06 — T-027: перенос manifest/plan в `nulltrace_webcore` (Claude → ChatGPT)
 
 - Review #6, порядок п. 1 (условия review #3). `nulltrace_webcore.manifest` — единая проверка `web-stand/1`, digest,

@@ -311,9 +311,23 @@ def test_netns_check_reads_proc(tmp_path: Path) -> None:
 # --- интеграция с движком ----------------------------------------------------------------------
 
 
+class FakeStand:
+    """Сверка по манифесту (`stand.TrustedStand`): план — метка задания; отказ — `reason`."""
+
+    def __init__(self, reason: p.ErrorCode | None = None, rsd: str | None = None) -> None:
+        self.reason = reason
+        self.rsd = rsd or "sha256:" + "e" * 64
+
+    def check_job(self, job: p.Job) -> p.ErrorCode | object:
+        return self.reason or ("plan", job.audit_id)
+
+    def check_admit(self, request: p.Admit) -> p.ErrorCode | str:
+        return self.reason or self.rsd
+
+
 def area_engine(area: Area) -> tuple[WebEngine, FakeRunner]:
     runner = FakeRunner()
-    gate = g.AreaGate(area.verifier(), lambda job: None, lambda req: None, lambda r: None)
+    gate = g.AreaGate(area.verifier(), FakeStand())
     cfg = EngineConfig("catalog", ("web-policy/1",), "web-executor-0.2.0", 10)
     return WebEngine(cfg, gate, runner, instance=area.instance), runner
 
@@ -338,12 +352,51 @@ def test_engine_with_area_gate(area: Area) -> None:
 
 def test_admit_ticket(area: Area) -> None:
     rsd = "sha256:" + "e" * 64
-    gate = g.AreaGate(area.verifier(), lambda j: None, lambda r: None, lambda routes: rsd)
+    gate = g.AreaGate(area.verifier(), FakeStand(rsd=rsd))
     revision = uuid.uuid4()
     req = p.Admit(revision, "catalog", MANIFEST, "web-policy/1", ("home",))
     assert gate.admit(req) == (p.ErrorCode.AREA_UNCONFIRMED, None)
     tid = area.arm(revision, rsd, purpose="admit")
     assert gate.admit(req) == (None, tid)
     assert gate.admit(req) == (p.ErrorCode.AREA_UNCONFIRMED, None)  # одноразовый
-    unknown = g.AreaGate(area.verifier(), lambda j: None, lambda r: None, lambda routes: None)
+    unknown = g.AreaGate(area.verifier(), FakeStand(p.ErrorCode.UNKNOWN_ROUTE))
     assert unknown.admit(req) == (p.ErrorCode.UNKNOWN_ROUTE, None)
+
+
+def test_stand_refusal_comes_first_and_consumes_no_ticket(area: Area) -> None:
+    """Сверка по манифесту — до билета (§4 пп. 5–6): отказ не расходует билет."""
+    stand = FakeStand(p.ErrorCode.PLAN_MISMATCH)
+    cfg = EngineConfig("catalog", ("web-policy/1",), "web-executor-0.2.0", 10)
+    runner = FakeRunner()
+    engine = WebEngine(cfg, g.AreaGate(area.verifier(), stand), runner, instance=area.instance)
+    job = make_job()
+    tid = area.arm(job.audit_id, job.plan_digest)
+    assert submit(engine, job).error is p.ErrorCode.PLAN_MISMATCH
+    stand.reason = None
+    assert submit(engine, job).fields["ticket_id"] == tid  # тот же билет
+    finish(engine, runner)
+
+
+def test_runner_gets_verified_plan_and_ticket_stand_address(area: Area) -> None:
+    """Review #7: план и адрес стенда — из проверенного и потреблённого снимка; новый билет с
+    другим адресом, опубликованный после допуска, прогон не видит."""
+    engine, runner = area_engine(area)
+    job = make_job()
+    area.arm(job.audit_id, job.plan_digest)
+    assert submit(engine, job).ok
+    area.arm(uuid.uuid4(), stand_address="172.30.0.9")
+    finish(engine, runner)
+    (ticket,) = runner.tickets
+    assert ticket.plan == ("plan", job.audit_id)
+    assert ticket.stand_address == "172.30.0.2"
+
+
+def test_commit_refuses_snapshot_without_plan(area: Area) -> None:
+    gate = g.AreaGate(area.verifier(), FakeStand())
+    job = make_job()
+    area.arm(job.audit_id, job.plan_digest)
+    ticket = gate.check(job)
+    assert isinstance(ticket, Ticket) and ticket.plan is not None
+    bare = Ticket(ticket.ticket_id, ticket.snapshot, ticket.stand_address)
+    assert gate.commit(job, bare) is p.ErrorCode.AREA_UNCONFIRMED
+    assert gate.commit(job, ticket) is None

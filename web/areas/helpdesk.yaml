@@ -59,9 +59,12 @@ services:
     networks: [area]
     environment:
       WEB_EXECUTOR_STAND_ID: helpdesk
+      WEB_EXECUTOR_AREA: helpdesk
     volumes:
       - web-socket:/run/nulltrace-web
       - ../probe/probe.py:/opt/nt-probe/probe.py:ro
+      # Доверенный манифест стенда — только чтение; исполнитель загружает его один раз при старте.
+      - ../stands/helpdesk/manifest.json:/etc/nulltrace-web/manifest.json:ro
       # Каталог подтверждений и билетов (контракт §7 п. 3) — только чтение; путь задаёт area-check.sh.
       - ${NT_ATTEST_DIR:?запуск через web/scripts/area-check.sh}:/run/nulltrace-attest:ro
     cpus: 0.5
