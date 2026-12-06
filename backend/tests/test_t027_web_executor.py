@@ -324,6 +324,19 @@ def test_stop_during_run() -> None:
     assert fake.stops == [(fake.instance, job.audit_id)]
 
 
+@pytest.mark.parametrize("refusal", ["BAD_REQUEST", "TOO_LARGE", "INTERNAL", "transport"])
+def test_refused_stop_is_retried(refusal: str) -> None:
+    """V2-12: отказ или неопределённый ответ на `stop` — не принятие: `stop` повторяется."""
+    fake = FakeV2(polls_to_finish=100)
+    fake.inject["stop"] = [refusal]
+    stop = threading.Event()
+    job = make_job()
+    result = adapter(fake, stop.set).execute(job, stop)
+    assert result.outcome is ExecutionOutcome.STOPPED  # не COMPLETED после 100 опросов
+    assert fake.stops == [(fake.instance, job.audit_id)]  # принят повторный stop
+    assert fake.inject["stop"] == []  # первый stop получил отказ
+
+
 @pytest.mark.parametrize(
     ("code", "expected"),
     [

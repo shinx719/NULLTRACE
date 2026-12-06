@@ -323,6 +323,21 @@ v0.1.0) — покрыт только отрицательными случая�
 - Не сделано в этом блоке: Compose-подключение backend в режиме `web` (том сокета), процедура переключения lab/web
   на стенде, L4a.4-G, V2-07 в Docker во время начатого запроса, негативные стенды — следующие шаги review #12.
 
+## 1j. Уточнения review #13 (V2-12, V2-11, recovery; REVIEW)
+
+- **V2-12.** `SocketWebExecutor.execute`: `stop_sent` ставился при любом ответе, кроме неопределённого, — отказ
+  операции `stop` (`BAD_REQUEST`, `TOO_LARGE`) считался принятием, и задание могло дойти до `COMPLETED`. Теперь
+  принятие — только ответ адресата с состоянием задания; иначе `stop` повторяется. Регрессия
+  `test_refused_stop_is_retried` (`BAD_REQUEST`, `TOO_LARGE`, `INTERNAL`, транспорт): на прежнем коде — 2 failed
+  (`BAD_REQUEST`, `TOO_LARGE`), после исправления — 4 passed.
+- **V2-11.** `resolve_a` различает отсутствие ответа за срок (`TimeoutError`) и прочие отказы (`None`). Runner:
+  `TIMEOUT` — только фактическое исчерпание общего срока; немедленная ошибка и неверный ответ при урезанном сроке —
+  `AREA_CHANGED` (раньше — `TIMEOUT`). Регрессии: `test_resolve_timeout_raises`, `test_resolve_malformed_answer_is_none`,
+  `test_refused_dns_under_capped_budget_is_area_changed`, `test_dns_timeout_with_full_budget_is_area_changed`,
+  `test_valid_dns_after_deadline_is_timeout`.
+- **Recovery-тесты.** Оба направления смены режима: точный ответ 503 `CONTROLLER_BLOCKED`, RUNNING сохраняется,
+  новый аудит QUEUED, у исполнителей нет заданий, допусков и запросов подтверждения (`FakeExecutor.confirms`).
+
 ## 2. L4b — коллизия порта «канарейки» (CLOSED, checkpoint review #1)
 
 - `web/probe/probe.py serve PORT MARKER`: `PORT` 0 — порт выделяет ОС; после `listen` выводится строка готовности

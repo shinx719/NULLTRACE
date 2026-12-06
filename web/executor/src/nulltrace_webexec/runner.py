@@ -20,6 +20,9 @@
   `COMPLETED` после его истечения не возвращается (`TIMEOUT`).
 - Промежуточные ответы 1xx (кроме 101) пропускаются, учитывается конечный ответ 2xx–5xx; 101 и
   ответ, состоящий только из 1xx, — отказ шага (review #12).
+- DNS и срок (V2-11, review #13): `TIMEOUT` — только фактическое исчерпание общего срока (до
+  запроса DNS, без ответа за срок, урезанный остатком, или после верного ответа); немедленная
+  ошибка, неверный или отказной ответ и тайм-аут полного срока DNS — `AREA_CHANGED`.
 - V2-07: все сетевые операции выполняются в потоке прогона, сокеты закрываются до возврата итога;
   фоновых потоков и операций после конечного состояния нет.
 - Ответы стенда (заголовки, тела) не журналируются и не сохраняются: проверяется только строка
@@ -68,7 +71,8 @@ class RunnerLimits:
     poll_s: float = 0.25  # период проверки остановки при ожидании сокета
 
 
-# Разрешение имени: (имя, срок, с) → IPv4 или None (нет ответа, неверный ответ, не одна запись).
+# Разрешение имени: (имя, срок, с) → IPv4 или None (неверное имя или ответ, ошибка сокета, не одна
+# запись); `TimeoutError` — ответа нет за срок (V2-11: отличается от отказа).
 Resolver = Callable[[str, float], str | None]
 SocketFactory = Callable[[], socket.socket]
 # Неблокирующее соединение ещё устанавливается (POSIX; Windows — WSAEWOULDBLOCK 10035).
@@ -122,7 +126,9 @@ def parse_a_response(packet: bytes, query_id: int, question: bytes) -> str | Non
 
 
 def resolve_a(name: str, timeout: float, server: tuple[str, int] = DOCKER_DNS) -> str | None:
-    """Один запрос A к встроенному DNS Docker; первый полученный ответ должен пройти проверку."""
+    """Один запрос A к встроенному DNS Docker; первый полученный ответ должен пройти проверку.
+
+    Нет ответа за `timeout` — `TimeoutError`; прочие отказы — None."""
     qname = _qname(name.lower())
     if qname is None:
         return None
@@ -135,6 +141,8 @@ def resolve_a(name: str, timeout: float, server: tuple[str, int] = DOCKER_DNS) -
             sock.connect(server)
             sock.send(query)
             packet = sock.recv(512)
+    except TimeoutError:
+        raise
     except OSError:
         return None
     return parse_a_response(packet, query_id, question)
@@ -200,25 +208,29 @@ class HttpRunner:
         def left() -> float:
             return deadline - self._clock()
 
-        def dns_ok() -> bool | None:
-            """Адрес совпал; None — срок прогона исчерпан (до или во время запроса DNS)."""
+        def dns_check() -> ResultError | None:
+            """None — адрес подтверждён в срок; `TIMEOUT` — общий срок исчерпан до ответа DNS или
+            после верного ответа; `AREA_CHANGED` — ответ получен, но не подтверждает адрес, либо
+            ответа нет за полный (не урезанный) срок DNS (V2-11, review #13)."""
             budget = left()
             if budget <= 0:
-                return None
-            capped = budget < limits.dns_timeout_s  # срок запроса DNS ограничен сроком прогона
-            answer = self._resolve(plan.host, min(limits.dns_timeout_s, budget))
-            if left() <= 0 or (answer is None and capped):
-                return None
-            return answer == address
+                return ResultError.TIMEOUT
+            capped = budget < limits.dns_timeout_s  # срок запроса DNS урезан сроком прогона
+            try:
+                answer = self._resolve(plan.host, min(limits.dns_timeout_s, budget))
+            except TimeoutError:
+                return ResultError.TIMEOUT if capped or left() <= 0 else ResultError.AREA_CHANGED
+            if answer != address:
+                return ResultError.AREA_CHANGED
+            return ResultError.TIMEOUT if left() <= 0 else None
 
         if stop.is_set():
             return report(State.STOPPED, None, 0)
-        before = dns_ok()
-        if before is None:
-            return report(State.FAILED, ResultError.TIMEOUT, 0)
-        if not before:
-            log.warning("job %s: stand address changed before the run", job.audit_id)
-            return report(State.FAILED, ResultError.AREA_CHANGED, 0)
+        before = dns_check()
+        if before is not None:
+            if before is ResultError.AREA_CHANGED:
+                log.warning("job %s: stand address not confirmed before the run", job.audit_id)
+            return report(State.FAILED, before, 0)
         host_header = plan.host if plan.port == 80 else f"{plan.host}:{plan.port}"
         done = 0
         for step in plan.requests:
@@ -245,12 +257,11 @@ class HttpRunner:
                 return report(State.FAILED, ResultError.STEP_FAILED, done)
             done += 1
             progress(done, total)
-        after = dns_ok()
-        if after is None:
-            return report(State.FAILED, ResultError.TIMEOUT, done)
-        if not after:
-            log.warning("job %s: stand address changed during the run", job.audit_id)
-            return report(State.FAILED, ResultError.AREA_CHANGED, done)
+        after = dns_check()
+        if after is not None:
+            if after is ResultError.AREA_CHANGED:
+                log.warning("job %s: stand address not confirmed after the run", job.audit_id)
+            return report(State.FAILED, after, done)
         return report(State.COMPLETED, None, done)
 
     def _exchange(

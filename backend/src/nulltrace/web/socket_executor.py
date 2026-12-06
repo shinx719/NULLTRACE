@@ -261,7 +261,11 @@ class SocketWebExecutor:
                 if res.verdict is Verdict.INSTANCE_CHANGED:
                     gone = self._result(ExecutionOutcome.FAILED, ErrorCode.AUDIT_INTERRUPTED)
                     continue
-                stop_sent = res.verdict is not Verdict.UNKNOWN
+                # V2-12: принятием остановки считается только ответ адресата с состоянием задания;
+                # отказ операции (`BAD_REQUEST`, `TOO_LARGE`) и неопределённость — повтор `stop`.
+                stop_sent = res.state is not None
+                if not stop_sent:
+                    log.warning("audit %s: stop not accepted (%s), will retry", aid, res.verdict)
             status = safe_call(self._call, Addressed("status", instance, aid), aid)
             verdict = classify(instance, status)
             if verdict is Verdict.INSTANCE_CHANGED:

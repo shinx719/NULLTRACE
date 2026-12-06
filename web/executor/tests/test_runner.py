@@ -496,10 +496,28 @@ def test_resolve_against_local_dns() -> None:
         t.join(5)
 
 
-def test_resolve_timeout_is_none() -> None:
+def test_resolve_timeout_raises() -> None:
+    """V2-11: нет ответа за срок — `TimeoutError`, а не None (отличается от отказа)."""
     with closing(socket.socket(socket.AF_INET, socket.SOCK_DGRAM)) as srv:
         srv.bind((LOCAL, 0))  # не отвечает
-        assert r.resolve_a("stand-catalog", 0.2, srv.getsockname()) is None
+        with pytest.raises(TimeoutError):
+            r.resolve_a("stand-catalog", 0.2, srv.getsockname())
+
+
+def test_resolve_malformed_answer_is_none() -> None:
+    """V2-11: полученный неверный ответ — None (отказ), а не тайм-аут."""
+    with closing(socket.socket(socket.AF_INET, socket.SOCK_DGRAM)) as srv:
+        srv.bind((LOCAL, 0))
+        srv.settimeout(5)
+
+        def answer() -> None:
+            query, peer = srv.recvfrom(512)
+            srv.sendto(dns_answer(qid=struct.unpack(">H", query[:2])[0] ^ 1), peer)
+
+        t = threading.Thread(target=answer)
+        t.start()
+        assert r.resolve_a("stand-catalog", 2, srv.getsockname()) is None
+        t.join(5)
 
 
 # --- V2-10: остановка при установке соединения и перед отправкой ---------------------------------
@@ -581,9 +599,9 @@ def slow_dns(delays: list[float], seen: list[float]) -> r.Resolver:
     def resolve(_name: str, timeout: float) -> str | None:
         seen.append(timeout)
         delay = delays.pop(0)
-        if delay >= timeout:  # как resolve_a: срок истёк — ответа нет
+        if delay >= timeout:  # как resolve_a: ответа нет за срок
             time.sleep(timeout)
-            return None
+            raise TimeoutError
         time.sleep(delay)
         return LOCAL
 
@@ -608,6 +626,52 @@ def test_no_completed_after_deadline_in_dns_after(stand: Stand) -> None:
     report, _ = run(runner, job, snapshot(job, stand.port))
     assert report == RunReport(p.State.FAILED, p.ResultError.TIMEOUT, 2, 2)
     assert seen[1] <= 1.0 + 1e-6
+
+
+def refused_dns(seen: list[float]) -> r.Resolver:
+    """Ответ получен, но не подтверждает адрес (неверный или отказной ответ)."""
+
+    def resolve(_name: str, timeout: float) -> str | None:
+        seen.append(timeout)
+        return None
+
+    return resolve
+
+
+def test_refused_dns_under_capped_budget_is_area_changed(stand: Stand) -> None:
+    """V2-11: отказной ответ при урезанном сроке DNS — `AREA_CHANGED`, не `TIMEOUT`."""
+    seen: list[float] = []
+    job = make_job()
+    limits = r.RunnerLimits(total_timeout_s=0.5, dns_timeout_s=2, poll_s=0.05)
+    runner = r.HttpRunner(limits, resolve=refused_dns(seen), new_socket=Sockets())
+    report, _ = run(runner, job, snapshot(job, stand.port))
+    assert report == RunReport(p.State.FAILED, p.ResultError.AREA_CHANGED, 2, 0)
+    assert seen[0] <= 0.5 + 1e-6 and stand.requests == []
+
+
+def test_dns_timeout_with_full_budget_is_area_changed(stand: Stand) -> None:
+    """V2-11: нет ответа за полный (не урезанный) срок DNS — `AREA_CHANGED`."""
+    seen: list[float] = []
+    job = make_job()
+    limits = r.RunnerLimits(total_timeout_s=10, dns_timeout_s=0.1, poll_s=0.05)
+    runner = r.HttpRunner(limits, resolve=slow_dns([5], seen), new_socket=Sockets())
+    report, _ = run(runner, job, snapshot(job, stand.port))
+    assert report == RunReport(p.State.FAILED, p.ResultError.AREA_CHANGED, 2, 0)
+    assert seen == [0.1] and stand.requests == []
+
+
+def test_valid_dns_after_deadline_is_timeout(stand: Stand) -> None:
+    """V2-11: верный ответ, полученный после истечения общего срока, — `TIMEOUT`."""
+    job = make_job()
+    limits = r.RunnerLimits(total_timeout_s=0.2, dns_timeout_s=2, poll_s=0.05)
+
+    def late(_name: str, _timeout: float) -> str | None:
+        time.sleep(0.3)  # разрешатель, не соблюдающий срок
+        return LOCAL
+
+    report, _ = run(r.HttpRunner(limits, resolve=late), job, snapshot(job, stand.port))
+    assert report == RunReport(p.State.FAILED, p.ResultError.TIMEOUT, 2, 0)
+    assert stand.requests == []
 
 
 def test_deadline_caps_pause(stand: Stand) -> None:

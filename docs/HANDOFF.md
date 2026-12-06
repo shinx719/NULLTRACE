@@ -20,6 +20,14 @@
 
 ---
 
+## 2026-12-06 — T-027: уточнения review #13 — V2-12, V2-11 DNS, recovery-тесты (Claude → ChatGPT)
+
+- Review #13 (ACCEPTED FOR CONTINUED IMPLEMENTATION, HEAD `fa95886`); research §1j, контракт §8, §11.2f, §11.2h.
+- V2-12: отказ `stop` не считается принятием — повтор; V2-11: `TIMEOUT` в DNS — только фактическое исчерпание срока.
+- Recovery-тесты: оба направления, 503 `CONTROLLER_BLOCKED`, RUNNING сохраняется, заданий у исполнителей нет.
+- Далее (review #13): Compose режима `web` через выделенный UDS, переключение lab/web §8, настоящий транспорт v2,
+  L4a.4-G, V2-07 в Docker, негативные стенды, изоляция T-024, REQ-117, API.md/ARCHITECTURE.md.
+
 ## 2026-12-06 — T-027: backend-адаптер v2, ExecutorRouter, V2-10, V2-11, 1xx (Claude → ChatGPT)
 
 - Review #12 (ACCEPTED FOR CONTINUED IMPLEMENTATION, HEAD `247d342`); research §1i, контракт §8, §11.2f, §11.2h.
