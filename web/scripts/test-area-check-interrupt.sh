@@ -20,6 +20,10 @@
 # изменяющих операций; доступ восстановлен — check проходит; файл диагностики не записан — маркер pending остаётся и
 # check/arm отказывают до cleanup; SIGKILL во время операции и удалённый файл блокировки — cleanup не снимает маркер,
 # пока операция прогона выполняется; отказ чтения Docker в cleanup — маркер сохраняется, остаток «ошибка чтения».
+# L4a.4: обёртка операции убита до op-end и до строки timeout: — процессов и ресурсов нет, но cleanup маркер не
+# снимает (только AREA_CHECK_ACK_UNCONFIRMED); поддельные маркеры (нет полей, pid не из имени, другая конечная точка,
+# тайм-аут при работающем исходном демоне, текущий демон запущен до прогона) — отказ; корректный маркер без операций —
+# снимается; AREA_CHECK_RUNS, AREA_CHECK_SERIAL и унаследованный дескриптор 9 не обходят сериализацию.
 # Проверяются только ресурсы с меткой теста и процессы «канарейки»;
 # область catalog поднимается и удаляется этим скриптом. AREA_CHECK — проверяемый скрипт (для «до/после»).
 set -euo pipefail
@@ -231,6 +235,78 @@ if wait_flag "${flag}" "${pid}"; then
 else
   echo "FAIL: kill: операция не наступила"; FAILS=$((FAILS + 1)); wait "${pid}" || true
 fi
+bash web/scripts/area-check.sh up catalog >/dev/null
+
+# --- L4a.4: снятие маркера только при доказанном завершении ------------------------------------------------------
+in_log() { if grep -q -- "$2" "${WORK}/log-l4a3"; then echo "OK:   $1"; else echo "FAIL: $1: нет «$2»"; FAILS=$((FAILS + 1)); fi; }
+no_pending() {
+  local left; left="$(test_leftovers; markers; pending)"
+  if [ -z "${left}" ]; then echo "OK:   $1: маркеров и остатков нет"; else echo "FAIL: $1: остатки: $(echo ${left})"; FAILS=$((FAILS + 1)); fi
+}
+# Обёртка операции убита до op-end (и до строки timeout:); сама операция завершается у демона позже. Процессов
+# прогона и ресурсов не остаётся, но завершение не доказано — только решение оператора.
+flag="${WORK}/flag-wrapkill"; rm -f "${flag}" "${flag}.done"
+launch "${WORK}/log-wrapkill" SHIM_MODE=late SHIM_MATCH='^network create --internal .*-ctl$' SHIM_FLAG="${flag}" SHIM_DELAY_S=15
+pid=$!
+if wait_flag "${flag}" "${pid}"; then
+  kill -KILL "${pid}"
+  pkill -KILL -f "pending-nt-v02dev-areacheck-${pid}\.txt|nt-v02dev-areacheck-${pid}\.lock" || true
+  wait "${pid}" 2>/dev/null || true
+  for _ in $(seq 1 120); do pgrep -f "nt-v02dev-areacheck-${pid}[.-]" >/dev/null || break; sleep 0.5; done
+  run="nt-v02dev-areacheck-${pid}"
+  if grep -q "^op-start: " "web/.attest-v02dev/pending-${run}.txt" && ! grep -q "^timeout: " "web/.attest-v02dev/pending-${run}.txt"; then
+    echo "OK:   wrapper-kill: в журнале op-start без op-end, строк timeout: нет"
+  else echo "FAIL: wrapper-kill: журнал $(cat "web/.attest-v02dev/pending-${run}.txt" 2>&1 | tr '\n' ' ')"; FAILS=$((FAILS + 1)); fi
+  expect_rc 1 "wrapper-kill: процессов и ресурсов нет, но cleanup маркер не снимает" bash web/scripts/area-check.sh cleanup
+  in_log "wrapper-kill: причина — операция без доказанного завершения" "без доказанного завершения"
+  in_log "wrapper-kill: указана процедура оператора" "AREA_CHECK_ACK_UNCONFIRMED=${run}"
+  expect_rc 0 "wrapper-kill: решение оператора снимает маркер" env AREA_CHECK_ACK_UNCONFIRMED="${run}" bash web/scripts/area-check.sh cleanup
+  no_pending "wrapper-kill"
+else
+  echo "FAIL: wrapper-kill: операция не наступила"; FAILS=$((FAILS + 1)); wait "${pid}" || true
+fi
+
+# Поддельные и неполные маркеры (прогон с несуществующим pid).
+FRUN="nt-v02dev-areacheck-999999"; FP="web/.attest-v02dev/pending-${FRUN}.txt"
+EP="${DOCKER_HOST:-$(docker context inspect --format '{{.Endpoints.docker.Host}}')}"
+INIT_START="$(date -d "$(ps -o lstart= -p 1)" +%s)"
+fake() { printf '%s\n' "run: ${FRUN}" "epoch: $(date +%s)" "pid: 999999" "pidstart: 1" "lock: /tmp/${FRUN}.lock" "$@" >"${FP}"; }
+refused() {  # описание, ожидаемая причина
+  expect_rc 1 "$1: cleanup отказывает" bash web/scripts/area-check.sh cleanup
+  in_log "$1: причина" "$2"
+  [ -e "${FP}" ] || { echo "FAIL: $1: маркер снят"; FAILS=$((FAILS + 1)); }
+  expect_rc 0 "$1: решение оператора" env AREA_CHECK_ACK_UNCONFIRMED="${FRUN}" bash web/scripts/area-check.sh cleanup
+  no_pending "$1"
+}
+if kill -0 999999 2>/dev/null; then echo "FAIL: pid 999999 существует — поддельные маркеры не проверены"; FAILS=$((FAILS + 1))
+else
+  fake; refused "fake: нет полей endpoint/daemon" "поля маркера отсутствуют или некорректны"
+  fake "endpoint: ${EP}" "daemon: unknown" "pid: 1"; sed -i '0,/^pid: 999999$/{/^pid: 999999$/d}' "${FP}"
+  refused "fake: pid не из имени прогона" "поля маркера отсутствуют или некорректны"
+  fake "endpoint: unix:///other.sock" "daemon: unknown"
+  refused "fake: другая конечная точка Docker" "не к исходной конечной точке"
+  fake "endpoint: ${EP}" "daemon: 1 ${INIT_START}" "timeout: 2 docker network create"
+  refused "fake: тайм-аут, исходный демон (pid 1) работает" "без доказанного завершения"
+  fake "endpoint: ${EP}" "daemon: 999998 1" "op-start: 1 docker network create"
+  refused "fake: исходного демона нет, текущий запущен до прогона" "без доказанного завершения"
+  fake "endpoint: ${EP}" "daemon: unknown"
+  expect_rc 2 "fake: AREA_CHECK_RUNS не делает чужой маркер своим" env AREA_CHECK_RUNS="${FRUN}" bash web/scripts/area-check.sh check catalog
+  expect_rc 0 "fake: поля корректны, операций нет, та же конечная точка — cleanup снимает" bash web/scripts/area-check.sh cleanup
+  no_pending "fake: доказанное завершение"
+fi
+
+# Сериализация: переменные окружения и унаследованный дескриптор 9 не обходят блокировку.
+mkdir -p web/.attest-v02dev
+flock -x web/.attest-v02dev/area-check.lock sleep 60 & holder=$!
+sleep 0.5
+for cmd in "verify catalog" "down catalog" "up catalog"; do
+  expect_rc 2 "serialize: ${cmd} при занятой блокировке (AREA_CHECK_SERIAL=1)" \
+    env AREA_CHECK_SERIAL=1 AREA_CHECK_SERIAL_WAIT_S=2 bash web/scripts/area-check.sh ${cmd}
+  in_log "serialize: ${cmd} — «другой запуск»" "другой запуск"
+done
+expect_rc 2 "serialize: дескриптор 9 на тот же файл блокировки (другое открытие) не обходит" env AREA_CHECK_SERIAL_WAIT_S=2 \
+  bash -c 'exec 9>>web/.attest-v02dev/area-check.lock; exec bash web/scripts/area-check.sh check catalog'
+pkill -P "${holder}" 2>/dev/null || true; kill "${holder}" 2>/dev/null || true; wait "${holder}" 2>/dev/null || true
 bash web/scripts/area-check.sh up catalog >/dev/null
 
 bash web/scripts/area-check.sh down catalog
