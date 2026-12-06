@@ -177,4 +177,3 @@ def build_ticket(
 def file_digest(raw: bytes) -> str:
     """SHA-256 содержимого файла (подтверждения или билета)."""
     return "sha256:" + hashlib.sha256(raw).hexdigest()
-
