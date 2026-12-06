@@ -161,18 +161,37 @@ class TicketVerifier:
         )
 
 
-def netns_isolated(
-    route: Path = Path("/proc/net/route"),
-    ipv6: Path = Path("/proc/sys/net/ipv6/conf/all/disable_ipv6"),
-) -> bool:
-    """Локальная проверка своего сетевого пространства: нет маршрута по умолчанию, IPv6 выключен."""
-    routes = _read(route, 64 * 1024)
-    flag = _read(ipv6, 16)
-    if routes is None or flag is None or flag.strip() != b"1":
+def netns_isolated(proc: Path = Path("/proc")) -> bool:
+    """Проверка своего сетевого пространства по критерию area-check (`probe.py route`, `ipv6`).
+
+    Нет маршрута IPv4 по умолчанию; у **каждого** интерфейса, кроме `lo`, `disable_ipv6` = 1 и ни у
+    одного из них нет адресов IPv6 (`conf/all` не используется: у `lo` IPv6 остаётся включённым).
+    Не прочитано, значение не 1 или интерфейсов кроме `lo` нет — не подтверждено (False).
+    """
+    routes = _read(proc / "net/route", 64 * 1024)
+    dev = _read(proc / "net/dev", 64 * 1024)
+    if routes is None or dev is None:
         return False
     for line in routes.decode("ascii", "replace").splitlines()[1:]:
         fields = line.split()
         if len(fields) > 1 and fields[1] == "00000000":
+            return False
+    lines = dev.decode("ascii", "replace").splitlines()[2:]
+    names = (ln.split(":", 1)[0].strip() for ln in lines if ":" in ln)
+    ifaces = [n for n in names if n and n != "lo"]
+    if not ifaces:
+        return False
+    inet6_path = proc / "net/if_inet6"
+    inet6 = _read(inet6_path, 64 * 1024) if inet6_path.exists() else b""
+    if inet6 is None:
+        return False
+    rows = (ln.split() for ln in inet6.decode("ascii", "replace").splitlines())
+    with_addr = {row[5] for row in rows if len(row) >= 6}
+    if with_addr - {"lo"}:
+        return False
+    for name in ifaces:
+        flag = _read(proc / "sys/net/ipv6/conf" / name / "disable_ipv6", 16)
+        if flag is None or flag.strip() != b"1":
             return False
     return True
 

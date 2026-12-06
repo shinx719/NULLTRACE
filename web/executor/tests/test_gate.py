@@ -273,18 +273,39 @@ def test_used_limit_and_expiry_purge(area: Area, monkeypatch: pytest.MonkeyPatch
     assert isinstance(t, Ticket) and v.consume(t, "execute", subject(audit)) is None
 
 
+def fake_proc(root: Path, eth0_disable: str = "1", lo_disable: str = "0") -> Path:
+    """Сетевое пространство контейнера области: lo (IPv6 включён, ::1) и eth0 без IPv6."""
+    (root / "net").mkdir(parents=True)
+    (root / "net/route").write_text(
+        "Iface\tDestination\tGateway\tFlags\neth0\t00001EAC\t00000000\t0001\n"
+    )
+    (root / "net/dev").write_text("Inter-|   Receive\n face |bytes\n    lo: 0 0\n  eth0: 0 0\n")
+    (root / "net/if_inet6").write_text("00000000000000000000000000000001 01 80 10 80       lo\n")
+    for name, value in (("all", "0"), ("lo", lo_disable), ("eth0", eth0_disable)):
+        conf = root / "sys/net/ipv6/conf" / name
+        conf.mkdir(parents=True)
+        (conf / "disable_ipv6").write_text(value + "\n")
+    return root
+
+
 def test_netns_check_reads_proc(tmp_path: Path) -> None:
-    route, ipv6 = tmp_path / "route", tmp_path / "ipv6"
-    header = "Iface\tDestination\tGateway\tFlags\n"
-    route.write_text(header + "eth0\t00001EAC\t00000000\t0001\n")
-    ipv6.write_text("1\n")
-    assert g.netns_isolated(route, ipv6)
-    route.write_text(header + "eth0\t00000000\t01001EAC\t0003\n")  # маршрут по умолчанию
-    assert not g.netns_isolated(route, ipv6)
-    route.write_text(header)
-    ipv6.write_text("0\n")
-    assert not g.netns_isolated(route, ipv6)
-    assert not g.netns_isolated(tmp_path / "none", ipv6)
+    proc = fake_proc(tmp_path / "ok")
+    assert g.netns_isolated(proc)  # conf/all = 0 из-за lo — не нарушение (как probe.py ipv6)
+    route = proc / "net/route"
+    route.write_text(route.read_text() + "eth0\t00000000\t01001EAC\t0003\n")  # маршрут по умолчанию
+    assert not g.netns_isolated(proc)
+    assert not g.netns_isolated(fake_proc(tmp_path / "eth0-on", eth0_disable="0"))
+    assert not g.netns_isolated(fake_proc(tmp_path / "eth0-odd", eth0_disable="2"))
+    addr = fake_proc(tmp_path / "addr")  # адрес IPv6 на eth0 при disable_ipv6 = 1 (состояние гонки)
+    (addr / "net/if_inet6").write_text("fe800000000000000000000000000001 02 40 20 80     eth0\n")
+    assert not g.netns_isolated(addr)
+    only_lo = fake_proc(tmp_path / "lo")
+    (only_lo / "net/dev").write_text("h\nh\n    lo: 0 0\n")
+    assert not g.netns_isolated(only_lo)
+    no_flag = fake_proc(tmp_path / "noflag")
+    (no_flag / "sys/net/ipv6/conf/eth0/disable_ipv6").unlink()
+    assert not g.netns_isolated(no_flag)
+    assert not g.netns_isolated(tmp_path / "none")
 
 
 # --- интеграция с движком ----------------------------------------------------------------------

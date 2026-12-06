@@ -5,8 +5,11 @@
 #   bash web/scripts/area-check.sh up|down AREA          # AREA: catalog | helpdesk
 #   bash web/scripts/area-check.sh check AREA            # полная проверка; при успехе — area_attestation
 #   bash web/scripts/area-check.sh verify AREA           # подтверждение действительно сейчас? (иначе аннулируется)
+#   bash web/scripts/area-check.sh arm AREA execute AUDIT_ID PLAN_DIGEST   # билет area-ticket/1 (120 с) —
+#   bash web/scripts/area-check.sh arm AREA admit REVISION_ID ROUTE_SET_DIGEST  # перед запуском / допуском
 #   bash web/scripts/area-check.sh selftest              # обе области, ослабления, аннулирование, отказы
 #   bash web/scripts/area-check.sh selftest-interrupt    # прерывание selftest (INT, TERM) не оставляет ресурсов
+#   bash web/scripts/area-check.sh selftest-arm          # билет: выпуск, приём исполнителем, отказы
 #   bash web/scripts/area-check.sh cleanup               # удалить остатки после аварийного завершения
 #
 # check:
@@ -34,7 +37,7 @@
 # (целостность файла, срок, структура, отпечаток, события Docker после начала проверки) и живые проверки
 # маршрута и IPv6 внутри каждого участника. Любое несоответствие — файл удаляется, код 1.
 #
-# AREA_CHECK_FAULT=control|decoy|dns — внедрение отказа контрольной проверки (только для selftest); может лишь
+# AREA_CHECK_FAULT=control|decoy|dns|pending|unclean-write — внедрение отказа контрольной проверки или записи маркера/диагностики (L4a.3; только для тестов); может лишь
 # привести к отказу (код 2), но не к выдаче подтверждения.
 #
 # Участник executor — фактический web-executor с закрытым шлюзом (T-027): сетевые проверки выполняются
@@ -64,11 +67,18 @@
 # аннулируется, диагностика пишется в ${ATTEST_DIR}/unclean-<прогон>.txt; пока такой файл есть (или каталог не
 # читается), `check` отказывает (код 2). Подтверждение публикуется только ПОСЛЕ подтверждённой очистки временных
 # ресурсов этой проверки (метка org.nulltrace.check=<прогон>-<номер>) — L4a.2.
-# Восстановление — `cleanup`: удаляет ресурсы по метке теста; файл диагностики снимает, только если (1) Docker
-# прочитан без ошибок и остатков нет; (2) блокировка прогона, ожидание которой истекло, теперь свободна — начатая
-# операция завершилась; (3) при операциях, прерванных тайм-аутом (демон мог не завершить запрос), — демон Docker
-# перезапущен после записи диагностики либо оператор явно принимает риск после проверки:
-# AREA_CHECK_ACK_UNCONFIRMED=<прогон> bash web/scripts/area-check.sh cleanup.
+# L4a.3: до первой изменяющей операции прогон записывает постоянный маркер ${ATTEST_DIR}/pending-<прогон>.txt
+# (не записан — изменяющие операции не начинаются, код 2); операции, прерванные тайм-аутом, дописываются в него.
+# Маркер снимается при выходе только после подтверждённой очистки, иначе его заменяет файл диагностики, а если и тот
+# не записан — маркер остаётся. Маркеры обоих видов: check и arm отказывают, исполнитель не принимает билет.
+# check, verify, arm, cleanup и selftest выполняются по одному (flock ${ATTEST_DIR}/area-check.lock).
+# Восстановление — `cleanup`: удаляет ресурсы по метке теста; маркер снимает, только если (1) Docker прочитан без
+# ошибок и остатков нет (ошибка чтения — остаток, не «пусто»); (2) прогон завершён: нет его основного процесса
+# (pid и время запуска из маркера), нет процессов с идентификатором прогона в аргументах (обёртки операций docker) и
+# не занята его блокировка — отсутствие файла блокировки само по себе не доказательство; (3) при операциях,
+# прерванных тайм-аутом (демон мог не завершить запрос), — перезапущен после записи маркера демон, с которым работает
+# CLI (сокет конечной точки текущего контекста слушает ровно один dockerd; иначе демон не определён), либо оператор
+# явно принимает риск после проверки: AREA_CHECK_ACK_UNCONFIRMED=<прогон> bash web/scripts/area-check.sh cleanup.
 # Не покрываются: SIGKILL самого скрипта (обработчик не выполняется), зависание или сбой демона Docker дольше
 # пределов выше (очистка не подтверждается — код 3), операции, начатые вне этого скрипта.
 set -euo pipefail
@@ -85,6 +95,10 @@ RUN_LABEL="org.nulltrace.run=${TMP}"
 TEST_LABELS=(--label "${TEST_LABEL}" --label "${RUN_LABEL}")
 RUN_LOCK="/tmp/${TMP}.lock"
 OP_TIMEOUTS="/tmp/${TMP}.optimeouts"  # операции docker, прерванные тайм-аутом (признак неподтверждённой очистки)
+PENDING="${ATTEST_DIR}/pending-${TMP}.txt"  # L4a.3: постоянный маркер незавершённой изменяющей операции
+SERIAL_LOCK="${ATTEST_DIR}/area-check.lock"  # L4a.3: check/verify/arm/cleanup/selftest — по одному
+SERIAL_WAIT_S="${AREA_CHECK_SERIAL_WAIT_S:-300}"
+export AREA_CHECK_RUNS="${AREA_CHECK_RUNS:-} ${TMP}"  # прогоны этой цепочки вызовов (selftest → check): их маркеры свои
 DOCKER_OP_TIMEOUT_S="${AREA_CHECK_DOCKER_TIMEOUT_S:-240}"
 LOCK_WAIT_S="${AREA_CHECK_LOCK_WAIT_S:-300}"
 PURGE_S=60
@@ -101,17 +115,25 @@ CANARY_RE='probe\.py serve [0-9]+ NTCANARY'
 # прерванная тайм-аутом (124/137), записывается в OP_TIMEOUTS. area_inspect.py только читает.
 docker() {
   # shellcheck disable=SC2016 # аргументы раскрывает внутренний bash
+  # fd 9 (блокировка сериализации) операциям не передаётся: пережившая скрипт операция учитывается маркером.
   setsid -w flock -s "${RUN_LOCK}" bash -c '
     timeout -k 10 "$1" docker "${@:3}"; rc=$?
-    if [ "${rc}" -eq 124 ] || [ "${rc}" -eq 137 ]; then echo "$(date -u +%FT%TZ) timeout ${1}s: docker ${3:-} ${4:-}" >>"$2"; fi
-    exit "${rc}"' _ "${DOCKER_OP_TIMEOUT_S}" "${OP_TIMEOUTS}" "$@"
+    if [ "${rc}" -eq 124 ] || [ "${rc}" -eq 137 ]; then echo "timeout: $(date -u +%FT%TZ) ${1}s: docker ${3:-} ${4:-}" >>"$2"; fi
+    exit "${rc}"' _ "${DOCKER_OP_TIMEOUT_S}" "${OP_TIMEOUTS}" "$@" 9>&-
+}
+op_timeouts() {  # число операций, прерванных тайм-аутом, в файле (по умолчанию — текущего прогона)
+  local n; n="$(grep -c '^timeout: ' "${1:-${OP_TIMEOUTS}}" 2>/dev/null)"; echo "${n:-0}"
 }
 project() { echo "nulltrace-v02dev-area-$1"; }
 manifest_of() { echo "${MANIFEST_OVERRIDE:-web/stands/$1/manifest.json}"; }
 attest_file() { echo "${ATTEST_DIR}/$1.json"; }
+ticket_file() { echo "${ATTEST_DIR}/$1.ticket.json"; }
+annul() { rm -f "$(attest_file "$1")" "$(ticket_file "$1")"; }  # подтверждение и билет области
 dc() {
   local a="$1"; shift
   local extra=(); for f in ${AREA_OVERRIDES:-}; do extra+=(-f "${f}"); done
+  # Каталог подтверждений монтируется исполнителю только для чтения (контракт §7 п. 3).
+  mkdir -p "${ATTEST_DIR}"; NT_ATTEST_DIR="$(cd "${ATTEST_DIR}" && pwd)"; export NT_ATTEST_DIR
   docker compose --progress quiet -p "$(project "${a}")" -f "web/areas/${a}.yaml" "${extra[@]}" "$@"
 }
 need_area() {
@@ -120,15 +142,17 @@ need_area() {
 }
 # Фактический web-executor (T-027, review #5): процесс от uid 10021 / gid 10020, отвечает по своему сокету,
 # стенд свой, шлюз закрыт — admit отклоняется (AREA_UNCONFIRMED). Ответ ping — не разрешение исполнения.
+# Режим instance (для arm): те же проверки пользователя и стенда, вывод — `INSTANCE <uuid>` экземпляра.
 EXECUTOR_USER="10021:10020"
 EXECUTOR_SOCKET="/run/nulltrace-web/executor.sock"
-executor_selfcheck() {  # контейнер, область, manifest_digest, route_id
+executor_selfcheck() { executor_query "$1" selfcheck "$2" "$3" "$4"; }  # контейнер, stand_id, manifest_digest, route_id
+executor_query() {  # контейнер, режим (selfcheck|instance), stand_id, [manifest_digest, route_id]
   local user
   user="$(docker inspect -f '{{.Config.User}}' "$1" 2>/dev/null || echo INSPECT_FAILED)"
   [ "${user}" = "${EXECUTOR_USER}" ] || { echo "USER ${user:-root}"; return 0; }
-  docker exec -i "$1" python3 - "${EXECUTOR_SOCKET}" "$2" "$3" "$4" 2>/dev/null <<'PY' || echo EXEC_FAILED
+  docker exec -i "$1" python3 - "${EXECUTOR_SOCKET}" "$2" "$3" "${4:-}" "${5:-}" 2>/dev/null <<'PY' || echo EXEC_FAILED
 import json, os, socket, sys, uuid
-path, area, md, route = sys.argv[1:5]
+path, mode, area, md, route = sys.argv[1:6]
 def ask(req):
     s = socket.socket(socket.AF_UNIX)
     s.settimeout(5)
@@ -146,6 +170,8 @@ if (os.getuid(), os.getgid()) != (10021, 10020):
 ping = ask({"v": 2, "op": "ping"})
 if not ping.get("ok") or ping.get("stand_id") != area:
     print("PING", ping.get("error") or ping.get("stand_id")); sys.exit()
+if mode == "instance":
+    print("INSTANCE", ping["instance"]); sys.exit()
 adm = ask({"v": 2, "op": "admit", "revision_id": str(uuid.uuid4()), "stand_id": area,
            "manifest_digest": md, "policy_version": "web-policy/1", "route_ids": [route]})
 if adm.get("ok") is not True or adm.get("admitted") is not False or adm.get("reason") != "AREA_UNCONFIRMED":
@@ -176,8 +202,46 @@ cmd_up() {
 cmd_down() {
   need_area "$1"
   dc "$1" down --volumes --remove-orphans >/dev/null 2>&1 || true
-  rm -f "$(attest_file "$1")"
+  annul "$1"
 }
+
+# L4a.3: check, verify, arm, cleanup и selftest выполняются по одному на каталог подтверждений (flock, fd 9).
+# Вложенные вызовы этой же цепочки (selftest → check) блокировку не берут повторно.
+serialize() {
+  [ -z "${AREA_CHECK_SERIAL:-}" ] || return 0
+  if ! { mkdir -p "${ATTEST_DIR}" && exec 9>>"${SERIAL_LOCK}" && flock -x -w "${SERIAL_WAIT_S}" 9; } 2>/dev/null; then
+    echo "НЕ ПОДТВЕРЖДЕНО: другой запуск area-check выполняется (${SERIAL_LOCK}) или блокировка недоступна" >&2
+    exit 2
+  fi
+  export AREA_CHECK_SERIAL=1
+}
+
+# L4a.3: до первой изменяющей операции Docker — постоянный маркер pending-<прогон>.txt в каталоге подтверждений;
+# не записан — изменяющие операции не начинаются. Операции, прерванные тайм-аутом, дописываются в маркер (строки
+# `timeout:`). Маркер снимается при выходе только после подтверждённой очистки (иначе его заменяет файл диагностики
+# unclean-*.txt, а если и он не записан — маркер остаётся). Пока маркер есть, check и arm отказывают, а исполнитель
+# не принимает билет; после SIGKILL снимается только `cleanup` (условия — clear_markers).
+begin_mutation() {
+  [ "${RUN_MUTATES}" = 1 ] && return 0
+  local tmp="${ATTEST_DIR}/.pending-${TMP}.tmp"
+  if [ "${FAULT}" = pending ] || ! mkdir -p "${ATTEST_DIR}" 2>/dev/null || ! {
+      echo "area-check: незавершённая изменяющая операция"
+      echo "run: ${TMP}"
+      echo "epoch: $(date +%s)"
+      echo "pid: $$"
+      echo "pidstart: $(proc_start $$)"
+      echo "lock: ${RUN_LOCK}"
+      grep '^timeout: ' "${OP_TIMEOUTS}" 2>/dev/null || true
+    } >"${tmp}" 2>/dev/null || ! mv -f "${tmp}" "${PENDING}" 2>/dev/null; then
+    rm -f "${tmp}" 2>/dev/null
+    echo "НЕ ПОДТВЕРЖДЕНО: маркер незавершённой операции ${PENDING} не записан — изменяющие операции Docker не начинаются" >&2
+    return 1
+  fi
+  rm -f "${OP_TIMEOUTS}"
+  OP_TIMEOUTS="${PENDING}"
+  RUN_MUTATES=1
+}
+proc_start() { cut -d' ' -f22 "/proc/$1/stat" 2>/dev/null; }  # время запуска процесса (такты с загрузки)
 
 # --- временные ресурсы и очистка ----------------------------------------------------------------------------
 CANARY_PID=""
@@ -213,10 +277,13 @@ purge_label() {  # метка — сходящееся удаление до с�
 unclean_report() {  # причины... — диагностика неподтверждённой очистки для оператора (без секретов)
   # Машиночитаемые строки (для cleanup): run:, epoch:, lock: (ожидание истекло — файл блокировки сохранён),
   # timeouts: (число операций, прерванных тайм-аутом).
-  local f="${ATTEST_DIR}/unclean-${TMP}.txt" DOCKER_OP_TIMEOUT_S=20 r nto=0
-  [ ! -s "${OP_TIMEOUTS}" ] || nto="$(wc -l <"${OP_TIMEOUTS}")"
+  # Возвращает 1, если файл не записан (тогда маркер pending прогона сохраняется — fail-closed между запусками).
+  local f="${ATTEST_DIR}/unclean-${TMP}.txt" DOCKER_OP_TIMEOUT_S=20 r nto written=0
+  nto="$(op_timeouts)"
   mkdir -p "${ATTEST_DIR}" 2>/dev/null
-  if ! {
+  rm -f "${ATTEST_DIR}"/*.ticket.json 2>/dev/null  # билеты всех областей недействительны
+  # AREA_CHECK_FAULT=unclean-write (регрессия L4a.3) — модель отказа записи файла диагностики.
+  if [ "${FAULT}" != unclean-write ] && {
     echo "area-check: ОЧИСТКА НЕ ПОДТВЕРЖДЕНА"
     echo "run: ${TMP}"
     echo "epoch: $(date +%s)"
@@ -224,16 +291,19 @@ unclean_report() {  # причины... — диагностика неподт�
     echo "timeouts: ${nto}"
     echo "время: $(date -u +%FT%TZ); метка: ${RUN_LABEL}; область: ${CURRENT_AREA:--}"
     for r in "$@"; do echo "причина: ${r}"; done
-    [ ! -s "${OP_TIMEOUTS}" ] || sed 's/^/операция: /' "${OP_TIMEOUTS}"
+    grep '^timeout: ' "${OP_TIMEOUTS}" 2>/dev/null | sed 's/^timeout: /операция: /'
     echo "контейнеры с меткой прогона: $(docker ps -aq --filter "label=${RUN_LABEL}" 2>&1 | tr '\n' ' ')"
     echo "сети с меткой прогона: $(docker network ls -q --filter "label=${RUN_LABEL}" 2>&1 | tr '\n' ' ')"
     echo "восстановление: bash web/scripts/area-check.sh cleanup (условия — в заголовке area-check.sh)"
   } >"${f}" 2>/dev/null; then
-    # Fail-closed: без файла диагностики check не узнает о неподтверждённой очистке — сообщить громко; подтверждение
-    # области уже аннулировано, код 3.
-    echo "ВНИМАНИЕ: файл диагностики ${f} не записан — до ручной проверки Docker не запускайте check" >&2
+    written=1
+  else
+    rm -f "${f}" 2>/dev/null
+    # Fail-closed (L4a.3): маркер pending прогона остаётся — check и arm отказывают и в следующих запусках.
+    echo "ВНИМАНИЕ: файл диагностики ${f} не записан — сохраняется маркер ${PENDING}" >&2
   fi
   echo "ОЧИСТКА НЕ ПОДТВЕРЖДЕНА: $*; подтверждение области ${CURRENT_AREA:--} аннулировано; диагностика: ${f}" >&2
+  [ "${written}" = 1 ]
 }
 on_exit() {
   local rc=$? unclean=()
@@ -251,13 +321,16 @@ on_exit() {
     docker network rm "${TMP}-second" >/dev/null 2>&1
     purge_label "${RUN_LABEL}" || unclean+=("удаление по метке прогона не подтверждено за ${PURGE_S} с (остатки или ошибка чтения Docker)")
   fi
-  [ ! -s "${OP_TIMEOUTS}" ] || unclean+=("операции docker прерваны тайм-аутом: $(wc -l <"${OP_TIMEOUTS}")")
+  [ "$(op_timeouts)" -eq 0 ] || unclean+=("операции docker прерваны тайм-аутом: $(op_timeouts)")
+  local keep_pending=0
   if [ "${#unclean[@]}" -ne 0 ]; then
-    [ -z "${CURRENT_AREA}" ] || rm -f "$(attest_file "${CURRENT_AREA}")"
-    unclean_report "${unclean[@]}"
+    [ -z "${CURRENT_AREA}" ] || annul "${CURRENT_AREA}"
+    unclean_report "${unclean[@]}" || keep_pending=1
     rc=3
   fi
-  rm -f "/tmp/${TMP}.log" "/tmp/${TMP}-manifest.json" "${OP_TIMEOUTS}"
+  [ "${keep_pending}" = 1 ] || rm -f "${PENDING}"
+  [ "${OP_TIMEOUTS}" = "${PENDING}" ] || rm -f "${OP_TIMEOUTS}"
+  rm -f "/tmp/${TMP}.log" "/tmp/${TMP}-manifest.json"
   if [ "${SELFTEST_ACTIVE}" = 1 ]; then
     local a; for a in "${AREAS[@]}"; do cmd_down "${a}"; done
   fi
@@ -268,39 +341,80 @@ trap on_exit EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-leftovers() {  # остатки проверок и областей (пусто — чисто)
-  docker ps -aq --filter "label=${TEST_LABEL}"
-  docker network ls -q --filter "label=${TEST_LABEL}"
+read_ids() {  # что, команда... — идентификаторы; ошибка чтения Docker — строка-остаток, а не «пусто» (L4a.3)
+  local out
+  if out="$("${@:2}" 2>/dev/null)"; then [ -z "${out}" ] || echo "${out}"; else echo "ошибка чтения Docker: $1"; fi
+}
+leftovers() {  # остатки проверок и областей (пусто — чисто; ошибка чтения — не пусто)
+  read_ids "контейнеры теста" docker ps -aq --filter "label=${TEST_LABEL}"
+  read_ids "сети теста" docker network ls -q --filter "label=${TEST_LABEL}"
   local a; for a in "${AREAS[@]}"; do
-    docker ps -aq --filter "label=com.docker.compose.project=$(project "${a}")"
-    docker network ls -q --filter "label=com.docker.compose.project=$(project "${a}")"
-    [ -e "$(attest_file "${a}")" ] && echo "attestation ${a}"
+    read_ids "контейнеры ${a}" docker ps -aq --filter "label=com.docker.compose.project=$(project "${a}")"
+    read_ids "сети ${a}" docker network ls -q --filter "label=com.docker.compose.project=$(project "${a}")"
+    [ ! -e "$(attest_file "${a}")" ] || echo "attestation ${a}"
+    [ ! -e "$(ticket_file "${a}")" ] || echo "ticket ${a}"
   done
   pgrep -f "${CANARY_RE}" | sed 's/^/canary pid /' || true
-  unclean_markers | sed 's/^/unclean /'
+  cleanup_markers | sed 's/^/marker /'
 }
-unclean_markers() {  # файлы неподтверждённой очистки; каталог есть, но не читается — fail-closed
+# Маркеры других прогонов: неподтверждённая очистка (unclean-*.txt) и незавершённая операция (pending-*.txt).
+# Каталог есть, но не читается — fail-closed. Маркеры прогонов своей цепочки (AREA_CHECK_RUNS) не учитываются.
+cleanup_markers() {
   [ -e "${ATTEST_DIR}" ] || return 0
-  find "${ATTEST_DIR}" -maxdepth 1 -name 'unclean-*.txt' 2>/dev/null || echo "${ATTEST_DIR} (каталог не читается)"
+  local out f r own
+  if ! out="$(find "${ATTEST_DIR}" -maxdepth 1 \( -name 'unclean-*.txt' -o -name 'pending-*.txt' \) 2>/dev/null)"; then
+    echo "${ATTEST_DIR} (каталог не читается)"; return 0
+  fi
+  while read -r f; do
+    [ -n "${f}" ] || continue
+    own=0
+    for r in ${AREA_CHECK_RUNS}; do case "${f##*/}" in *-"${r}".txt) own=1 ;; esac; done
+    [ "${own}" = 1 ] || echo "${f}"
+  done <<<"${out}"
 }
 marker_field() { sed -n "s/^$2: //p" "$1" 2>/dev/null | head -n 1; }  # файл, поле
-dockerd_started_after() {  # epoch — демон Docker запущен позже (незавершённые запросы прежнего демона потеряны)
+# Прогон жив, если жив его основной процесс (тот же pid и время запуска) или любой процесс, в аргументах которого
+# есть идентификатор прогона (обёртки операций docker: файлы блокировки и тайм-аутов), или занята его блокировка.
+# Отсутствие файла блокировки само по себе не доказывает завершения операций (L4a.3).
+run_alive() {  # прогон, pid, время запуска pid, файл блокировки
+  [ -z "$2" ] || [ "$(proc_start "$2")" != "$3" ] || return 0
+  pgrep -f -- "$1[.-]" >/dev/null && return 0
+  [ -n "$4" ] && [ -e "$4" ] && ! flock -x -n "$4" true
+}
+# Демон, с которым работает CLI: конечная точка текущего контекста (или DOCKER_HOST) — Unix-сокет, который слушает
+# ровно один процесс dockerd. Не определён — автоматическое восстановление по перезапуску демона не применяется.
+cli_daemon_pid() {
+  local host sock real pids
+  host="${DOCKER_HOST:-}"
+  if [ -z "${host}" ]; then host="$(docker context inspect --format '{{.Endpoints.docker.Host}}' 2>/dev/null)" || return 1; fi
+  [[ "${host}" == unix://* ]] || return 1
+  sock="${host#unix://}"; real="$(readlink -f "${sock}")" && [ -S "${real}" ] || return 1
+  pids="$(ss -xlpnH 2>/dev/null | awk -v a="${sock}" -v b="${real}" '$5 == a || $5 == b' \
+    | grep -o '("dockerd",pid=[0-9]*' | grep -o '[0-9]*$' | sort -u)"
+  [ -n "${pids}" ] && [ "$(wc -l <<<"${pids}")" -eq 1 ] || return 1
+  echo "${pids}"
+}
+dockerd_started_after() {  # epoch — демон CLI запущен позже (незавершённые запросы прежнего демона потеряны)
   local pid start
-  pid="$(pgrep -xo dockerd)" || return 1
+  pid="$(cli_daemon_pid)" || return 1
   start="$(date -d "$(ps -o lstart= -p "${pid}")" +%s 2>/dev/null)" || return 1
   [ "${start}" -gt "$1" ]
 }
-clear_markers() {  # снять файлы диагностики, условия восстановления которых выполнены; иначе — причина в stderr
-  local m run lock nto epoch ok
+clear_markers() {  # снять маркеры, условия восстановления которых выполнены; иначе — причина в stderr
+  local m run lock nto epoch pid pidstart ok
   while read -r m; do
     [ -n "${m}" ] || continue
-    ok=1; run="$(marker_field "${m}" run)"; lock="$(marker_field "${m}" lock)"
-    nto="$(marker_field "${m}" timeouts)"; epoch="$(marker_field "${m}" epoch)"
-    if [ ! -f "${m}" ] || [ -z "${run}" ] || [ -z "${epoch}" ] || [ -z "${nto}" ]; then
+    ok=1; run="$(marker_field "${m}" run)"; lock="$(marker_field "${m}" lock)"; epoch="$(marker_field "${m}" epoch)"
+    pid="$(marker_field "${m}" pid)"; pidstart="$(marker_field "${m}" pidstart)"
+    case "${m##*/}" in
+      pending-*) nto="$(op_timeouts "${m}")"; [ -n "${pid}" ] && [ -n "${pidstart}" ] || ok=0 ;;
+      *) nto="$(marker_field "${m}" timeouts)" ;;
+    esac
+    if [ "${ok}" = 0 ] || [ ! -f "${m}" ] || [ -z "${run}" ] || [ -z "${epoch}" ] || [ -z "${nto}" ]; then
       echo "cleanup: ${m}: не читается или неполон — снимается только вручную после проверки" >&2; ok=0
     fi
-    if [ "${ok}" = 1 ] && [ -n "${lock}" ] && [ -e "${lock}" ] && ! flock -x -n "${lock}" true; then
-      echo "cleanup: ${m}: операция прогона ${run} ещё выполняется (блокировка занята)" >&2; ok=0
+    if [ "${ok}" = 1 ] && run_alive "${run}" "${pid}" "${pidstart}" "${lock}"; then
+      echo "cleanup: ${m}: прогон ${run} ещё выполняется (процесс или блокировка)" >&2; ok=0
     fi
     if [ "${ok}" = 1 ] && [ "${nto}" != 0 ] && ! dockerd_started_after "${epoch}" \
         && [ "${AREA_CHECK_ACK_UNCONFIRMED:-}" != "${run}" ]; then
@@ -312,7 +426,7 @@ clear_markers() {  # снять файлы диагностики, услови�
       [ "${nto}" = 0 ] || [ "${AREA_CHECK_ACK_UNCONFIRMED:-}" != "${run}" ] \
         || echo "cleanup: ${m}: снят по явному решению оператора (AREA_CHECK_ACK_UNCONFIRMED)" >&2
     fi
-  done < <(unclean_markers)
+  done < <(cleanup_markers)
 }
 
 cmd_cleanup() {
@@ -321,9 +435,9 @@ cmd_cleanup() {
   docker ps -aq --filter "label=${TEST_LABEL}" | xargs -r docker rm -f >/dev/null
   docker network ls -q --filter "label=${TEST_LABEL}" | xargs -r docker network rm >/dev/null
   pkill -f "${CANARY_RE}"
-  # Диагностика неподтверждённой очистки снимается, только если Docker прочитан без ошибок, остатков нет и
-  # выполнены условия восстановления каждого файла (clear_markers).
-  if [ -n "$(unclean_markers)" ] && c="$(docker ps -aq --filter "label=${TEST_LABEL}")" \
+  # Маркеры снимаются, только если Docker прочитан без ошибок, остатков нет и выполнены условия восстановления
+  # каждого файла (clear_markers).
+  if [ -n "$(cleanup_markers)" ] && c="$(docker ps -aq --filter "label=${TEST_LABEL}")" \
       && n="$(docker network ls -q --filter "label=${TEST_LABEL}")" && [ -z "${c}${n}" ]; then
     clear_markers
   fi
@@ -340,9 +454,9 @@ cmd_check() {
   CURRENT_AREA="${a}"
   since="$(python3 -c 'import time; print(f"{time.time():.6f}")')"
   mkdir -p "${ATTEST_DIR}"
-  rm -f "$(attest_file "${a}")"  # аннулирование прежнего подтверждения до новой проверки
-  if [ -n "$(unclean_markers)" ]; then
-    echo "НЕ ПОДТВЕРЖДЕНО (${a}): очистка прежней проверки не подтверждена ($(unclean_markers | tr '\n' ' ')) — выполните cleanup" >&2
+  annul "${a}"  # аннулирование прежнего подтверждения и билета до новой проверки
+  if [ -n "$(cleanup_markers)" ]; then
+    echo "НЕ ПОДТВЕРЖДЕНО (${a}): очистка прежней проверки не подтверждена ($(cleanup_markers | tr '\n' ' ')) — выполните cleanup" >&2
     return 2
   fi
   md="$(python3 web/tools/stand_manifest.py digest "$(manifest_of "${a}")")" || { echo "НЕ ПОДТВЕРЖДЕНО: манифест стенда не прошёл проверку" >&2; return 2; }
@@ -358,12 +472,12 @@ print("     мост %s, участники: %s" % (d["bridge"], ", ".join("%s=%
   # 2. Контроль метода: «канарейка» хоста видна из обычной internal-сети через адрес моста. Порт выделяет ОС
   # (L4b): «канарейка» сообщает фактический порт строкой готовности LISTENING <порт> после listen.
   local port="" marker ctl_gw ctl_port res ready=""
-  RUN_MUTATES=1  # дальше создаются временные ресурсы: при выходе — обязательная подтверждённая очистка
+  begin_mutation || return 2  # дальше создаются временные ресурсы: при выходе — обязательная подтверждённая очистка
   CHECK_SEQ=$((CHECK_SEQ + 1))
   local check_label="org.nulltrace.check=${TMP}-${CHECK_SEQ}"
   CHECK_LABELS=("${TEST_LABELS[@]}" --label "${check_label}")
   marker="NTCANARY$(od -An -N6 -tx1 /dev/urandom | tr -d ' \n')"
-  python3 web/probe/probe.py serve 0 "${marker}" >"${CANARY_OUT}" 2>/dev/null & CANARY_PID=$!
+  python3 web/probe/probe.py serve 0 "${marker}" >"${CANARY_OUT}" 2>/dev/null 9>&- & CANARY_PID=$!
   for _ in $(seq 1 100); do
     read -r ready <"${CANARY_OUT}" || true
     [ -n "${ready}" ] && break
@@ -483,7 +597,7 @@ for p in json.load(sys.stdin)["participants"]: print(p["role"], p["name"])' <<<"
   # L4a.2: подтверждение публикуется только после подтверждённой очистки временных ресурсов этой проверки.
   local why=()
   purge_label "${check_label}" || why+=("временные ресурсы проверки не удалены за ${PURGE_S} с (остатки или ошибка чтения Docker)")
-  [ ! -s "${OP_TIMEOUTS}" ] || why+=("операции docker прерваны тайм-аутом: $(wc -l <"${OP_TIMEOUTS}")")
+  [ "$(op_timeouts)" -eq 0 ] || why+=("операции docker прерваны тайм-аутом: $(op_timeouts)")
   if [ "${#why[@]}" -ne 0 ]; then
     unclean_report "${why[@]}"
     echo "НЕ ПОДТВЕРЖДЕНО (${a}): очистка проверки не подтверждена — подтверждение не публикуется" >&2
@@ -500,21 +614,83 @@ for p in json.load(sys.stdin)["participants"]: print(p["role"], p["name"])' <<<"
 cmd_verify() {
   need_area "$1"
   local a="$1" md out rc=0 json role name live
-  md="$(python3 web/tools/stand_manifest.py digest "$(manifest_of "${a}")")" || { echo "INVALID: манифест не прошёл проверку"; rm -f "$(attest_file "${a}")"; return 1; }
+  md="$(python3 web/tools/stand_manifest.py digest "$(manifest_of "${a}")")" || { echo "INVALID: манифест не прошёл проверку"; annul "${a}"; return 1; }
   out="$(python3 web/scripts/area_inspect.py verify "$(project "${a}")" "${a}" "${md}" "$(attest_file "${a}")")" || rc=$?
-  if [ "${rc}" -ne 0 ]; then echo "${out}"; return 1; fi
+  if [ "${rc}" -ne 0 ]; then echo "${out}"; annul "${a}"; return 1; fi
   # Живые проверки: маршрут и IPv6 внутри каждого участника (состояние, не видимое docker inspect).
-  json="$(python3 web/scripts/area_inspect.py inspect "$(project "${a}")" "${a}" "${md}")" || { rm -f "$(attest_file "${a}")"; echo "INVALID: состояние Docker получить невозможно"; return 1; }
+  json="$(python3 web/scripts/area_inspect.py inspect "$(project "${a}")" "${a}" "${md}")" || { annul "${a}"; echo "INVALID: состояние Docker получить невозможно"; return 1; }
   while read -r role name; do
     live="$(printf 'route\nipv6\n' | docker exec -i "${name}" python3 /opt/nt-probe/probe.py batch 2>/dev/null | tr '\n' ' ' || true)"
     if [ "${live}" != "NO_DEFAULT_ROUTE IPV6_DISABLED " ]; then
-      rm -f "$(attest_file "${a}")"
+      annul "${a}"
       echo "INVALID: живая проверка участника ${role}: ${live:-сбой exec}"
       return 1
     fi
   done < <(python3 -c 'import json,sys
 for p in json.load(sys.stdin)["participants"]: print(p["role"], p["name"])' <<<"${json}")
   echo "${out}"
+}
+
+# --- arm ----------------------------------------------------------------------------------------------------
+# Билет области area-ticket/1 (контракт §7 п. 2, §11.2): непосредственно перед допуском ревизии (admit) или запуском
+# аудита (execute). Прежний билет области удаляется сразу; отказ на любом шаге — билета нет. Шаги: нет маркеров
+# неподтверждённой очистки и незавершённых операций; полный verify (при отказе подтверждение аннулируется);
+# instance и стенд исполнителя — ping по его сокету (docker exec); адреса участников — docker inspect; выпуск
+# схемой nulltrace_webcore.ticket (только stdlib); повторная проверка маркеров и файла подтверждения; атомарная
+# публикация (временный файл и rename), права 0444. Коды: 0 — билет выпущен; 1 — verify отказал; 2 — выпуск
+# невозможен (аргументы, маркеры, исполнитель, сбой записи).
+cmd_arm() {
+  local a="$1" purpose="$2" subject="$3" sdigest="$4" md json f tf tmp ex ex_ip st_ip stand_id fp inst out t0
+  need_area "${a}"
+  tf="$(ticket_file "${a}")"
+  rm -f "${tf}"
+  case "${purpose}" in admit|execute) ;; *) echo "arm: назначение — admit или execute" >&2; return 2 ;; esac
+  if ! [[ "${subject}" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] \
+      || ! [[ "${sdigest}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+    echo "arm: ожидаются UUID и sha256:<64 hex> (иные параметры не принимаются)" >&2; return 2
+  fi
+  if [ -n "$(cleanup_markers)" ]; then
+    echo "ОТКАЗ arm (${a}): очистка не подтверждена или операция не завершена ($(cleanup_markers | tr '\n' ' ')) — выполните cleanup" >&2
+    return 2
+  fi
+  cmd_verify "${a}" || { echo "ОТКАЗ arm (${a}): verify — подтверждение аннулировано, билет не выпущен" >&2; return 1; }
+  f="$(attest_file "${a}")"
+  md="$(python3 web/tools/stand_manifest.py digest "$(manifest_of "${a}")")" || return 2
+  stand_id="$(json_get 'd["stand_id"]' < "$(manifest_of "${a}")")"
+  json="$(python3 web/scripts/area_inspect.py inspect "$(project "${a}")" "${a}" "${md}")" \
+    || { annul "${a}"; echo "ОТКАЗ arm (${a}): состояние Docker получить невозможно" >&2; return 1; }
+  read -r ex ex_ip st_ip fp < <(python3 -c 'import json,sys
+d=json.load(sys.stdin); p={x["role"]: x for x in d["participants"]}
+print(p["executor"]["name"], p["executor"]["ip"], p["stand"]["ip"], d["fingerprint_digest"])' <<<"${json}") \
+    || { echo "ОТКАЗ arm (${a}): участники области не определены" >&2; return 2; }
+  out="$(executor_query "${ex}" instance "${stand_id}")"
+  [[ "${out}" =~ ^INSTANCE\ ([0-9a-f-]{36})$ ]] || { echo "ОТКАЗ arm (${a}): исполнитель не подтверждён (${out})" >&2; return 2; }
+  inst="${BASH_REMATCH[1]}"
+  t0="$(sha256sum "${f}" | cut -d' ' -f1)" || return 2
+  tmp="${ATTEST_DIR}/.ticket-${TMP}.tmp"
+  if ! PYTHONPATH=web/core/src python3 -c 'import json, secrets, sys, time
+from nulltrace_webcore.ticket import build_ticket, file_digest
+a, purpose, inst, stand_id, md, attest, fp, st_ip, ex_ip, subj, sdig, out = sys.argv[1:13]
+doc = json.loads(open(attest, "rb").read())
+if doc.get("fingerprint_digest") != fp:
+    sys.exit("fingerprint")
+raw = build_ticket(ticket_id=secrets.token_hex(16), purpose=purpose, area=a, instance=inst,
+                   stand_id=stand_id, manifest_digest=md, attestation_digest=file_digest(open(attest, "rb").read()),
+                   fingerprint_digest=fp, stand_address=st_ip, executor_address=ex_ip,
+                   issued_at=int(time.time()), subject=(subj, sdig))
+with open(out, "wb") as fh:
+    fh.write(raw)
+print(json.loads(raw)["ticket_id"])' "${a}" "${purpose}" "${inst}" "${stand_id}" "${md}" "${f}" "${fp}" \
+      "${st_ip}" "${ex_ip}" "${subject}" "${sdigest}" "${tmp}" >"${tmp}.id" 2>/dev/null; then
+    rm -f "${tmp}" "${tmp}.id"; echo "ОТКАЗ arm (${a}): билет не сформирован" >&2; return 2
+  fi
+  # Состояние не изменилось с verify: нет новых маркеров, файл подтверждения тот же; затем атомарная публикация.
+  if [ -n "$(cleanup_markers)" ] || [ "$(sha256sum "${f}" 2>/dev/null | cut -d' ' -f1)" != "${t0}" ] \
+      || ! chmod 0444 "${tmp}" || ! mv -f "${tmp}" "${tf}"; then
+    rm -f "${tmp}" "${tmp}.id" "${tf}"; echo "ОТКАЗ arm (${a}): состояние изменилось или публикация не удалась" >&2; return 2
+  fi
+  echo "OK:   билет ${purpose} ${a}: ticket_id $(cat "${tmp}.id"), instance ${inst}, срок 120 с — ${tf}"
+  rm -f "${tmp}.id"
 }
 
 # --- selftest -----------------------------------------------------------------------------------------------
@@ -536,7 +712,7 @@ recreate() { dc catalog up --detach --wait --wait-timeout 90 --no-build --force-
 
 cmd_selftest() {
   SELFTEST_ACTIVE=1
-  RUN_MUTATES=1
+  begin_mutation || return 2
   local a f
   for a in "${AREAS[@]}"; do cmd_down "${a}"; cmd_up "${a}"; done
   f="$(attest_file catalog)"
@@ -649,6 +825,118 @@ print(max(0, math.ceil((e - datetime.datetime.now(datetime.UTC)).total_seconds()
   echo "SELFTEST: ПРОЙДЕН"
 }
 
+# Билет глазами исполнителя: TicketVerifier внутри контейнера исполнителя — реальные файлы каталога
+# подтверждений (смонтирован только для чтения), своё сетевое пространство, свой адрес. Вывод: результат verify,
+# при успехе consume и повторный verify (одноразовость).
+ticket_seen() {  # контейнер, область, stand_id, manifest_digest, instance, назначение, идентификатор, digest
+  docker exec -i "$1" python3 - "${@:2}" 2>/dev/null <<'PY' || echo EXEC_FAILED
+import socket, sys, uuid
+from pathlib import Path
+from nulltrace_webexec.gate import TicketVerifier, netns_isolated
+area, stand_id, md, inst, purpose, subj, sdig = sys.argv[1:8]
+v = TicketVerifier(Path("/run/nulltrace-attest"), area=area, stand_id=stand_id, manifest_digest=md,
+                   instance=uuid.UUID(inst), own_address=lambda: socket.gethostbyname(socket.gethostname()),
+                   netns_ok=netns_isolated)
+t = v.verify(purpose, (subj, sdig))
+if not hasattr(t, "ticket_id"):
+    print("REFUSED"); sys.exit()
+print("ACCEPTED", "consume=" + str(v.consume(t, purpose, (subj, sdig))),
+      "reuse=" + ("REFUSED" if not hasattr(v.verify(purpose, (subj, sdig)), "ticket_id") else "ACCEPTED"))
+PY
+}
+
+# selftest-arm: билет area-ticket/1 (контракт §7, §11.2) — выпуск, приём исполнителем, отказы. check выполняется
+# отдельным процессом: маркер pending его прогона снимается до выпуска билета (иначе исполнитель его отклонит).
+cmd_selftest_arm() {
+  SELFTEST_ACTIVE=1
+  local a=catalog md sid inst ex tf aud plan rev rsd out mk
+  cmd_down "${a}"; cmd_up "${a}" >/dev/null
+  md="$(python3 web/tools/stand_manifest.py digest "$(manifest_of "${a}")")"
+  sid="$(json_get 'd["stand_id"]' < "$(manifest_of "${a}")")"
+  tf="$(ticket_file "${a}")"
+  aud="$(python3 -c 'import uuid; print(uuid.uuid4())')"; plan="sha256:$(printf 'plan' | sha256sum | cut -d' ' -f1)"
+  rev="$(python3 -c 'import uuid; print(uuid.uuid4())')"; rsd="sha256:$(printf 'routes' | sha256sum | cut -d' ' -f1)"
+  ex="$(dc "${a}" ps -q executor)"
+  seen() { inst="$(executor_query "${ex}" instance "${sid}" | sed -n 's/^INSTANCE //p')"; ticket_seen "${ex}" "${a}" "${sid}" "${md}" "${inst}" "$@"; }
+  saw() {  # ожидание, описание, аргументы seen...
+    out="$(seen "${@:3}")"
+    if [[ "${out}" == "$1"* ]]; then echo "OK:   $2 (${out})"; else echo "FAIL: $2: ${out}"; ST_FAILS=$((ST_FAILS + 1)); fi
+  }
+  no_ticket() { if [ -e "${tf}" ]; then echo "FAIL: $1: билет опубликован"; ST_FAILS=$((ST_FAILS + 1)); else echo "OK:   $1: билета нет"; fi; }
+
+  echo "## 1. Выпуск и приём билета"
+  expect 1 "arm без check (подтверждения нет)" cmd_arm "${a}" execute "${aud}" "${plan}"
+  expect 0 "check" bash "${SELF}" check "${a}"
+  expect 2 "arm: неверный идентификатор" cmd_arm "${a}" execute "not-a-uuid" "${plan}"
+  expect 2 "arm: URL вместо digest" cmd_arm "${a}" execute "${aud}" "http://example.invalid/"
+  expect 2 "arm: неизвестное назначение" cmd_arm "${a}" scan "${aud}" "${plan}"
+  expect 0 "arm execute" cmd_arm "${a}" execute "${aud}" "${plan}"
+  # Битов записи нет (0444; на drvfs WSL права отображаются как 555).
+  if [ -e "${tf}" ] && [ $((8#$(stat -c %a "${tf}") & 8#222)) -eq 0 ]; then echo "OK:   билет без прав записи ($(stat -c %a "${tf}"))"
+  else echo "FAIL: права билета $(stat -c %a "${tf}" 2>&1)"; ST_FAILS=$((ST_FAILS + 1)); fi
+  saw "ACCEPTED consume=None reuse=REFUSED" "исполнитель принимает билет один раз" execute "${aud}" "${plan}"
+  expect 0 "arm execute (новый билет)" cmd_arm "${a}" execute "${aud}" "${plan}"
+  saw REFUSED "чужой audit_id" execute "$(python3 -c 'import uuid; print(uuid.uuid4())')" "${plan}"
+  saw REFUSED "чужой plan_digest" execute "${aud}" "${rsd}"
+  saw REFUSED "другое назначение (admit)" admit "${aud}" "${plan}"
+  expect 0 "arm admit" cmd_arm "${a}" admit "${rev}" "${rsd}"
+  saw "ACCEPTED consume=None" "билет admit" admit "${rev}" "${rsd}"
+
+  echo "## 2. Билет недействителен после изменений области"
+  expect 0 "arm execute" cmd_arm "${a}" execute "${aud}" "${plan}"
+  recreate executor; ex="$(dc "${a}" ps -q executor)"
+  saw REFUSED "перезапуск исполнителя (другой instance, прежний билет)" execute "${aud}" "${plan}"
+  expect 1 "arm после пересоздания участника без check" cmd_arm "${a}" execute "${aud}" "${plan}"
+  no_ticket "arm после пересоздания участника"
+  expect 0 "check" bash "${SELF}" check "${a}"
+  expect 0 "arm execute" cmd_arm "${a}" execute "${aud}" "${plan}"
+  expect 0 "новый check" bash "${SELF}" check "${a}"
+  no_ticket "новый check удаляет билет"
+  expect 0 "arm execute" cmd_arm "${a}" execute "${aud}" "${plan}"
+  docker restart "$(dc "${a}" ps -q zap-probe)" >/dev/null
+  expect 1 "arm после перезапуска участника zap" cmd_arm "${a}" execute "${aud}" "${plan}"
+  no_ticket "arm после перезапуска участника zap"
+  expect 0 "check" bash "${SELF}" check "${a}"
+  expect 0 "arm execute" cmd_arm "${a}" execute "${aud}" "${plan}"
+  chmod u+w "$(attest_file "${a}")"; echo " " >> "$(attest_file "${a}")"
+  saw REFUSED "файл подтверждения изменён после arm (digest не совпадает)" execute "${aud}" "${plan}"
+  attest_edit "$(attest_file "${a}")" 'd["expires_at"]="2099-01-01T00:00:00+00:00"'
+  expect 1 "arm с подменённым подтверждением (продлён срок)" cmd_arm "${a}" execute "${aud}" "${plan}"
+  no_ticket "arm с подменённым подтверждением"
+  expect 0 "check" bash "${SELF}" check "${a}"
+  expect 1 "arm: Docker недоступен" env DOCKER_HOST=unix:///nonexistent/docker.sock bash "${SELF}" arm "${a}" execute "${aud}" "${plan}"
+  no_ticket "arm: Docker недоступен"
+
+  echo "## 3. Маркеры: билет не выпускается и не принимается"
+  for mk in unclean pending; do
+    expect 0 "check" bash "${SELF}" check "${a}"
+    expect 0 "arm execute" cmd_arm "${a}" execute "${aud}" "${plan}"
+    printf 'run: nt-v02dev-areacheck-0\nepoch: 1\n' >"${ATTEST_DIR}/${mk}-nt-v02dev-areacheck-0.txt"
+    saw REFUSED "маркер ${mk}-*: исполнитель отклоняет выпущенный билет" execute "${aud}" "${plan}"
+    expect 2 "маркер ${mk}-*: arm отказывает" cmd_arm "${a}" execute "${aud}" "${plan}"
+    no_ticket "маркер ${mk}-*"
+    expect 2 "маркер ${mk}-*: check отказывает" bash "${SELF}" check "${a}"
+    rm -f "${ATTEST_DIR}/${mk}-nt-v02dev-areacheck-0.txt"
+  done
+
+  echo "## 4. Демон Docker, используемый CLI"
+  local dpid; dpid="$(cli_daemon_pid || true)"
+  if [ -n "${dpid}" ] && [ "$(cat "/proc/${dpid}/comm" 2>/dev/null)" = dockerd ]; then
+    echo "OK:   демон CLI определён по сокету конечной точки: dockerd pid ${dpid}"
+  else echo "FAIL: демон CLI не определён (${dpid:-нет})"; ST_FAILS=$((ST_FAILS + 1)); fi
+  if (DOCKER_HOST=unix:///nonexistent/docker.sock cli_daemon_pid >/dev/null); then
+    echo "FAIL: демон «определён» для несуществующей конечной точки"; ST_FAILS=$((ST_FAILS + 1))
+  else echo "OK:   несуществующая конечная точка — демон не определён (восстановление только решением оператора)"; fi
+  if (DOCKER_HOST=tcp://127.0.0.1:2375 cli_daemon_pid >/dev/null); then
+    echo "FAIL: демон «определён» для TCP"; ST_FAILS=$((ST_FAILS + 1))
+  else echo "OK:   конечная точка TCP — демон не определён"; fi
+
+  cmd_down "${a}"
+  SELFTEST_ACTIVE=0
+  if [ "${ST_FAILS}" -ne 0 ]; then echo "SELFTEST-ARM: ПРОВАЛ (${ST_FAILS})"; return 1; fi
+  echo "SELFTEST-ARM: ПРОЙДЕН"
+}
+
 # Прерывание selftest сигналом во время проверки: обработчик удаляет области, «канарейку», контрольные
 # сети и «приманку». SIGKILL и сбой демона Docker не покрываются (для них — cleanup).
 cmd_selftest_interrupt() {
@@ -681,10 +969,12 @@ case "${1:-}" in
   build) cmd_build ;;
   up) cmd_up "${2:?область}" ;;
   down) cmd_down "${2:?область}" ;;
-  check) cmd_check "${2:?область}" ;;
-  verify) cmd_verify "${2:?область}" ;;
-  selftest) cmd_selftest ;;
-  selftest-interrupt) cmd_selftest_interrupt ;;
-  cleanup) cmd_cleanup ;;
-  *) sed -n '2,10p' "$0" >&2; exit 2 ;;
+  check) serialize; cmd_check "${2:?область}" ;;
+  verify) serialize; cmd_verify "${2:?область}" ;;
+  arm) serialize; cmd_arm "${2:?область}" "${3:?admit|execute}" "${4:?идентификатор}" "${5:?digest}" ;;
+  selftest) serialize; cmd_selftest ;;
+  selftest-interrupt) serialize; cmd_selftest_interrupt ;;
+  selftest-arm) serialize; cmd_selftest_arm ;;
+  cleanup) serialize; cmd_cleanup ;;
+  *) sed -n '2,13p' "$0" >&2; exit 2 ;;
 esac

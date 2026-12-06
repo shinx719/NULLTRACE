@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import hashlib
 import ipaddress
-import json
 import uuid
 from dataclasses import dataclass
 from typing import Any
@@ -179,25 +178,3 @@ def file_digest(raw: bytes) -> str:
     """SHA-256 содержимого файла (подтверждения или билета)."""
     return "sha256:" + hashlib.sha256(raw).hexdigest()
 
-
-def main(argv: list[str]) -> int:  # pragma: no cover - вызывается из area-check.sh arm
-    """`python3 -m nulltrace_webcore.ticket build '<json аргументов>'` → билет в stdout."""
-    import sys
-
-    if len(argv) != 2 or argv[0] != "build":
-        print("usage: build '<json>'", file=sys.stderr)
-        return 2
-    try:
-        args = json.loads(argv[1])
-        args["subject"] = tuple(args["subject"])
-        sys.stdout.buffer.write(build_ticket(**args))
-    except (TicketError, ValueError, KeyError, TypeError) as exc:
-        print(f"ticket: {exc}", file=sys.stderr)
-        return 1
-    return 0
-
-
-if __name__ == "__main__":  # pragma: no cover
-    import sys
-
-    raise SystemExit(main(sys.argv[1:]))

@@ -59,6 +59,8 @@ services:
     volumes:
       - web-socket:/run/nulltrace-web
       - ../probe/probe.py:/opt/nt-probe/probe.py:ro
+      # Каталог подтверждений и билетов (контракт §7 п. 3) — только чтение; путь задаёт area-check.sh.
+      - ${NT_ATTEST_DIR:?запуск через web/scripts/area-check.sh}:/run/nulltrace-attest:ro
     cpus: 0.5
     mem_limit: 128m
     pids_limit: 64

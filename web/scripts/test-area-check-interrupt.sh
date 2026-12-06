@@ -16,7 +16,11 @@
 # отказывает (2) до восстановления; преждевременный `cleanup` (операция ещё выполняется) файл не снимает:
 # ожидание начатой операции истекло; операция прервана тайм-аутом (снимается только при перезапуске демона или явном
 # решении оператора AREA_CHECK_ACK_UNCONFIRMED); отказ чтения Docker при удалении временных ресурсов проверки
-# (сетевые проверки пройдены, но подтверждение не публикуется). Проверяются только ресурсы с меткой теста и процессы «канарейки»;
+# (сетевые проверки пройдены, но подтверждение не публикуется). L4a.3: маркер pending не записан — check не начинает
+# изменяющих операций; доступ восстановлен — check проходит; файл диагностики не записан — маркер pending остаётся и
+# check/arm отказывают до cleanup; SIGKILL во время операции и удалённый файл блокировки — cleanup не снимает маркер,
+# пока операция прогона выполняется; отказ чтения Docker в cleanup — маркер сохраняется, остаток «ошибка чтения».
+# Проверяются только ресурсы с меткой теста и процессы «канарейки»;
 # область catalog поднимается и удаляется этим скриптом. AREA_CHECK — проверяемый скрипт (для «до/после»).
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -45,6 +49,7 @@ test_leftovers() {
   pgrep -f "${CANARY_RE}" | sed 's/^/canary pid /' || true
 }
 markers() { find web/.attest-v02dev -maxdepth 1 -name 'unclean-*.txt' 2>/dev/null || true; }
+pending() { find web/.attest-v02dev -maxdepth 1 -name 'pending-*.txt' 2>/dev/null || true; }
 launch() {  # журнал, переменные окружения... — check catalog в отдельной группе процессов (как selftest-interrupt)
   local log="$1"; shift
   env SHIM_REAL="${REAL_DOCKER}" PATH="${WORK}/bin:${PATH}" "$@" \
@@ -171,6 +176,62 @@ else
   FAILS=$((FAILS + 1))
 fi
 unclean_case read-fail "${rc}" "${WORK}/log-readfail" 0
+
+# --- L4a.3: постоянный маркер незавершённой операции ------------------------------------------------------------
+AUD="aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"; PLAN="sha256:$(printf plan | sha256sum | cut -d' ' -f1)"
+expect_rc() {  # ожидаемый код, описание, команда...
+  local want="$1" what="$2" got=0; shift 2
+  "$@" >"${WORK}/log-l4a3" 2>&1 || got=$?
+  if [ "${got}" -eq "${want}" ]; then echo "OK:   ${what} (код ${got})"
+  else echo "FAIL: ${what}: код ${got}, ожидался ${want}"; sed 's/^/      /' "${WORK}/log-l4a3" | tail -n 4; FAILS=$((FAILS + 1)); fi
+}
+expect_rc 2 "pending-write: маркер не записан — check не начинает" env AREA_CHECK_FAULT=pending bash web/scripts/area-check.sh check catalog
+left="$(test_leftovers; markers | sed 's/^/marker /'; pending | sed 's/^/pending /')"
+if [ -z "${left}" ] && [ ! -e "${ATTEST}" ] && grep -q "изменяющие операции Docker не начинаются" "${WORK}/log-l4a3"; then
+  echo "OK:   pending-write: временных ресурсов, маркеров и подтверждения нет"
+else echo "FAIL: pending-write: остатки: $(echo ${left:-нет})"; FAILS=$((FAILS + 1)); fi
+expect_rc 0 "pending-write: доступ восстановлен — check проходит" bash web/scripts/area-check.sh check catalog
+
+# Файл диагностики не записан: маркер pending остаётся, отказ сохраняется между запусками.
+launch "${WORK}/log-uwrite" SHIM_FAIL_MATCH='^ps -aq --filter label=org\.nulltrace\.(run|check)=' AREA_CHECK_FAULT=unclean-write
+pid=$!; rc=0; wait "${pid}" || rc=$?
+if [ "${rc}" -eq 3 ] && [ -z "$(markers)" ] && [ -n "$(pending)" ] && grep -q "сохраняется маркер" "${WORK}/log-uwrite"; then
+  echo "OK:   unclean-write: код 3, файл диагностики не записан, маркер $(basename "$(pending)") сохранён"
+else echo "FAIL: unclean-write: код ${rc}, диагностика: $(markers) pending: $(pending)"; FAILS=$((FAILS + 1)); fi
+expect_rc 2 "unclean-write: check отказывает до cleanup" bash web/scripts/area-check.sh check catalog
+expect_rc 2 "unclean-write: arm отказывает до cleanup" bash web/scripts/area-check.sh arm catalog execute "${AUD}" "${PLAN}"
+expect_rc 0 "unclean-write: cleanup снимает маркер (прогон завершён, тайм-аутов нет)" bash web/scripts/area-check.sh cleanup
+[ -z "$(pending)" ] || { echo "FAIL: unclean-write: маркер остался после cleanup"; FAILS=$((FAILS + 1)); }
+bash web/scripts/area-check.sh up catalog >/dev/null
+
+# SIGKILL во время отложенной операции; файл блокировки прогона удалён — это не доказательство завершения.
+flag="${WORK}/flag-kill"; rm -f "${flag}" "${flag}.done"
+launch "${WORK}/log-kill" SHIM_MODE=late SHIM_MATCH='^network create --internal .*-ctl$' SHIM_FLAG="${flag}" SHIM_DELAY_S=45
+pid=$!
+if wait_flag "${flag}" "${pid}"; then
+  kill -KILL "${pid}"; wait "${pid}" 2>/dev/null || true
+  rm -f "/tmp/nt-v02dev-areacheck-${pid}.lock"
+  if [ -n "$(pending)" ]; then echo "OK:   kill: после SIGKILL маркер $(basename "$(pending)") на месте"
+  else echo "FAIL: kill: маркера pending нет"; FAILS=$((FAILS + 1)); fi
+  expect_rc 2 "kill: check отказывает" bash web/scripts/area-check.sh check catalog
+  rc=0; bash web/scripts/area-check.sh cleanup >"${WORK}/log-kill-early" 2>&1 || rc=$?
+  if [ "${rc}" -ne 0 ] && [ -n "$(pending)" ] && grep -q "ещё выполняется" "${WORK}/log-kill-early"; then
+    echo "OK:   kill: файл блокировки удалён, операция идёт — cleanup маркер не снимает (код ${rc})"
+  else echo "FAIL: kill: преждевременный cleanup — код ${rc}, маркер: $(pending)"; FAILS=$((FAILS + 1)); fi
+  sleep 50  # отложенная операция завершилась (cleanup выше сам занимает время: удаление областей)
+  rc=0; env SHIM_REAL="${REAL_DOCKER}" PATH="${WORK}/bin:${PATH}" SHIM_FAIL_MATCH='^ps -aq --filter label=org\.nulltrace\.test=' \
+    bash web/scripts/area-check.sh cleanup >"${WORK}/log-kill-readfail" 2>&1 || rc=$?
+  if [ "${rc}" -ne 0 ] && [ -n "$(pending)" ] && grep -q "ошибка чтения Docker" "${WORK}/log-kill-readfail"; then
+    echo "OK:   kill: отказ чтения Docker — cleanup маркер не снимает, остаток «ошибка чтения» (код ${rc})"
+  else echo "FAIL: kill: cleanup при отказе чтения — код ${rc}, маркер: $(pending)"; FAILS=$((FAILS + 1)); fi
+  rc=0; bash web/scripts/area-check.sh cleanup >/dev/null 2>&1 || rc=$?
+  left="$(test_leftovers; markers; pending)"
+  if [ "${rc}" -eq 0 ] && [ -z "${left}" ]; then echo "OK:   kill: cleanup восстановил после завершения операции"
+  else echo "FAIL: kill: cleanup — код ${rc}, остатки: $(echo ${left:-нет})"; FAILS=$((FAILS + 1)); fi
+else
+  echo "FAIL: kill: операция не наступила"; FAILS=$((FAILS + 1)); wait "${pid}" || true
+fi
+bash web/scripts/area-check.sh up catalog >/dev/null
 
 bash web/scripts/area-check.sh down catalog
 if [ "${FAILS}" -ne 0 ]; then echo "REGRESSION L4a: ПРОВАЛ (${FAILS})"; exit 1; fi

@@ -20,6 +20,16 @@
 
 ---
 
+## 2026-12-06 — T-027: `arm` и L4a.3 (Claude → ChatGPT)
+
+- `area-check.sh arm` — билет `area-ticket/1` (контракт §11.2d); каталог подтверждений смонтирован исполнителю только
+  для чтения; `selftest-arm` (CI) — приём билета `TicketVerifier` внутри исполнителя ровно один раз и отказы.
+- L4a.3: маркер `pending-*` до изменяющих операций, сериализация, завершение прогона по процессам, ошибки чтения в
+  `leftovers`, определение демона CLI (research §1c); регрессии в `test-area-check-interrupt.sh`.
+- Исправлено: `netns_isolated` требовал `conf/all/disable_ipv6 = 1` и отклонял настоящий исполнитель — теперь критерий
+  area-check (интерфейсы, кроме `lo`). Удалён неиспользуемый CLI `nulltrace_webcore.ticket.main`.
+- Далее: перенос manifest/plan в `nulltrace_webcore` (отдельный коммит), затем `AreaGate` в `__main__`.
+
 ## 2026-12-06 — T-027: контейнер web-executor в областях (Claude → ChatGPT)
 
 - Review #5 п. 2: `nulltrace_webexec.__main__` (закрытый шлюз), `lifecycle.finish_shutdown`, `web/executor/Dockerfile`;
