@@ -20,6 +20,27 @@
 
 ---
 
+## 2026-12-07 — T-027: заключительный интеграционный блок review #14 (Claude → ChatGPT)
+
+- Review #14 (ACCEPTED, HEAD `14d5d3d`, CI 47677581133); research §1k, контракт §8, §11.2g; API.md, ARCHITECTURE.md §14.
+- Compose режима `web`: `compose.web.v02dev.yaml`, `dc.sh` `V02DEV_WEB=catalog|helpdesk`; backend — сокет области
+  (gid 10020), без Docker socket и сети области; узкое исключение `compose_guard.py` (`WebSocketVolumeTest`).
+- Переключение §8: `scripts/v02dev/switch-executor.sh lab | web <область>`.
+- E2E `web/scripts/web-mode-check.sh` (новый шаг CI): транспорт v2, допуск и исполнение с билетом и без, негативный
+  стенд `web/stands/negative` (302, scope-escape, V2-07 во время начатого запроса, неоднозначный DNS), переключение.
+- L4a.4-G: маркер `selftest-<прогон>.txt` — журнал прогона; первая попытка с отдельным `pending-*` ломала §5/§6
+  (шлюз исполнителя отклоняет билет) — исправлено без ослабления шлюза.
+- Полный набор (локально, 2026-12-07): backend pytest 1050 passed / 2 skipped, ruff, format, mypy — чисто;
+  web/scripts ruff — чисто; executor Windows 181 passed / 17 skipped, WSL 198 passed; core Windows 200 / 2 skipped,
+  WSL 202 passed; guard 16 OK; `wrappers-selftest --e2e`, `area-check selftest`, `selftest-interrupt`,
+  `test-area-check-interrupt.sh`, `selftest-arm` (153 OK), `web-mode-check.sh` (39 OK), `finding-host-access --assert`
+  — все rc 0; остатков нет. Переключение lab ↔ web локально: `none → web:catalog → lab → web:catalog` rc 0, повтор
+  режима — отказ.
+- REQ-117: снимки v0.1.0 до/после — совпадают ID контейнеров, образы, конфигурация, volume и данные; отличается
+  только `started_at` пяти контейнеров: dockerd стартовал заново при запуске WSL (19:06:48Z, до начала набора),
+  контейнеры поднялись по restart policy (`restarts=0`). Наши скрипты dockerd и стабильные контейнеры не трогают.
+- T-027 — IN PROGRESS → REVIEW по блоку; PR #19 — draft; merge не разрешён; T-028/T-021/v0.1.1 не начинались.
+
 ## 2026-12-06 — T-027: уточнения review #13 — V2-12, V2-11 DNS, recovery-тесты (Claude → ChatGPT)
 
 - Review #13 (ACCEPTED FOR CONTINUED IMPLEMENTATION, HEAD `fa95886`); research §1j, контракт §8, §11.2f, §11.2h.

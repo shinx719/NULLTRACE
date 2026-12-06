@@ -92,6 +92,39 @@ class GuardTest(unittest.TestCase):
                 self.assertTrue(problems(cfg), label)
 
 
+WEB_MOUNT = {"type": "volume", "source": "web-socket", "target": "/run/nulltrace-web"}
+
+
+def web_mode(name: str = "nulltrace-v02dev-area-catalog_web-socket", **extra: object) -> dict:
+    """Режим web (T-027 §8): внешний volume сокета области, только у backend."""
+    cfg = mutate(("services", "backend", "volumes"), [WEB_MOUNT])
+    cfg["volumes"]["web-socket"] = {"external": True, "name": name, **extra}
+    return cfg
+
+
+class WebSocketVolumeTest(unittest.TestCase):
+    def test_area_socket_allowed_for_backend(self) -> None:
+        self.assertEqual(problems(web_mode()), [])
+        self.assertEqual(problems(web_mode("nulltrace-v02dev-area-helpdesk_web-socket")), [])
+
+    def test_weakenings_detected(self) -> None:
+        cases = {
+            "volume v0.1.0": web_mode("nulltrace_lab-socket"),
+            "чужая область": web_mode("nulltrace-v02dev-area-weak_web-socket"),
+            "чужой volume области": web_mode("nulltrace-v02dev-area-catalog_data"),
+            "без имени": web_mode(""),
+            "driver_opts": web_mode(driver_opts={"type": "none", "o": "bind", "device": "/x"}),
+            "frontend": mutate(("services", "frontend", "volumes"), [WEB_MOUNT], web_mode()),
+            "другое имя ключа": mutate(
+                ("volumes", "sock"),
+                {"external": True, "name": "nulltrace-v02dev-area-catalog_web-socket"},
+            ),
+        }
+        for label, cfg in cases.items():
+            with self.subTest(label):
+                self.assertTrue(problems(cfg), label)
+
+
 class CanonicalPathTest(unittest.TestCase):
     """Канонические пути: ссылки разрешаются, сравнение — с каталогами внутри корня."""
 

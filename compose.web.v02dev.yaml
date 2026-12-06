@@ -1,0 +1,26 @@
+# Режим web разработки v0.2.0 (T-027 §8, контракт v2 §1): backend ↔ web-executor области — только Unix-сокет.
+# Только вместе с compose.yaml и compose.v02dev.yaml и только через dc.sh (V02DEV_WEB=AREA; с V02DEV_LAB — отказ):
+#   bash web/scripts/area-check.sh up catalog && bash web/scripts/area-check.sh check catalog
+#   V02DEV_WEB=catalog bash scripts/v02dev/dc.sh up --build --detach --wait
+# Изоляция:
+#   - backend не подключается к сети области; сеть app остаётся без доступа к стенду;
+#   - volume web-socket — тот, что создала область (area-check.sh up), подключается только к backend; внешнее имя
+#     ограничено nulltrace-v02dev-area-{catalog|helpdesk}_web-socket (compose_guard.py); нет области — нет запуска;
+#   - доступ к сокету (0660, группа 10020) — через group_add; Docker socket не монтируется;
+#   - манифесты стендов — только чтение, те же файлы, что у исполнителя области (совпадение digest).
+services:
+  backend:
+    group_add: ["10020"]
+    environment:
+      NULLTRACE_EXECUTOR: web
+      NULLTRACE_WEB_EXECUTOR_SOCKET: /run/nulltrace-web/executor.sock
+      NULLTRACE_WEB_MANIFESTS_DIR: /etc/nulltrace-web/manifests
+    volumes:
+      - web-socket:/run/nulltrace-web
+      - ./web/stands/catalog/manifest.json:/etc/nulltrace-web/manifests/catalog.json:ro
+      - ./web/stands/helpdesk/manifest.json:/etc/nulltrace-web/manifests/helpdesk.json:ro
+
+volumes:
+  web-socket:
+    external: true
+    name: nulltrace-v02dev-area-${V02DEV_WEB:?режим web — только через dc.sh с V02DEV_WEB=catalog|helpdesk}_web-socket

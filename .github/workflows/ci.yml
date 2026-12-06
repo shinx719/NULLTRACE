@@ -271,6 +271,10 @@ jobs:
       # T-027: билет области area-ticket/1 — выпуск (arm), приём исполнителем, отказы.
       - name: Assessment areas — area ticket issue, executor acceptance and refusals (selftest-arm)
         run: bash web/scripts/area-check.sh selftest-arm
+      # T-027 (review #13/#14): режим web — backend ↔ web-executor через UDS области (без Docker socket), допуск и
+      # исполнение по билетам, V2-07 в Docker, негативный стенд и неоднозначный DNS, переключение режима §8.
+      - name: Web mode — real transport v2, admission/execution, V2-07, negative stand, mode switch (web-mode-check)
+        run: bash web/scripts/web-mode-check.sh
       - name: v0.1.0 finding — expected observations asserted (synthetic canary)
         run: bash web/scripts/finding-host-access.sh --assert
       - if: always()

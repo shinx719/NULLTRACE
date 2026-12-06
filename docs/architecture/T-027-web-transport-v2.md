@@ -215,7 +215,7 @@ web-executor доступа к Docker не получают. Механизм T-
   (1–60), без валидного `ping` — 10. Истечение ожидания при shutdown — не подтверждение: аудит RUNNING, блокировка
   удерживается до конца процесса (D-016 п. 4).
 - Тесты: recovery в режиме другого типа (блокировка, аудит RUNNING); переключение при RUNNING; grace без валидного
-  `ping`; shutdown при неопределённом задании.
+  `ping`; shutdown при неопределённом задании; на стенде — `web/scripts/web-mode-check.sh` (review #14).
 - **Реализация (review #12).** `nulltrace.audits.router.ExecutorRouter(mode, lab, web)`: `foreign(target_type)` —
   исполнитель типа цели не активен в режиме; `stop_grace_s` — активного исполнителя (режим `unavailable` — наибольшее).
   `create_app` строит router из `Settings.executor` (`NULLTRACE_EXECUTOR`, по умолчанию `unavailable`); в режиме `web`
@@ -225,8 +225,16 @@ web-executor доступа к Docker не получают. Механизм T-
   `tests/test_t027_router_recovery.py`, оба направления (review #13): «чужой» RUNNING-аудит остаётся RUNNING;
   запуск нового аудита активного типа — 503 `CONTROLLER_BLOCKED`, новый аудит остаётся QUEUED; ни один исполнитель
   не получает задания, допуска или запроса подтверждения; возврат прежнего режима — `FAILED/AUDIT_INTERRUPTED` с
-  подтверждением только исполнителем типа цели. Compose-подключение
-  режима `web` и процедура переключения на стенде — следующий блок.
+  подтверждением только исполнителем типа цели.
+- **Compose режима `web` и переключение (review #14).** `compose.web.v02dev.yaml` (`dc.sh` с
+  `V02DEV_WEB=catalog|helpdesk`; вместе с `V02DEV_LAB=1` — отказ): backend получает `NULLTRACE_EXECUTOR=web`,
+  `group_add: 10020`, внешний volume сокета **одной** области `nulltrace-v02dev-area-<область>_web-socket` (создаёт
+  `area-check.sh up`) в `/run/nulltrace-web` и манифесты стендов только для чтения; Docker socket и сеть области
+  backend не получает. `compose_guard.py` по-прежнему запрещает внешние volume; единственное исключение — ключ
+  `web-socket` с этим точным именем, монтирует только backend (регрессии `WebSocketVolumeTest`). Процедура
+  переключения — `scripts/v02dev/switch-executor.sh lab | web <область>`: шаги (1)–(5) выше с проверкой каждого;
+  отказ при RUNNING-аудите, при неподтверждённом shutdown (код выхода ≠ 0 или «audit stop not confirmed»), при
+  оставшихся контейнерах прежнего режима и при `blocked`/`unconfirmed` в recovery нового backend.
 
 ## 9. Объём T-027
 
@@ -397,6 +405,15 @@ digest → `stand_id` → `manifest_digest` → `route_ids` по своему м
 (вложенные вызовы самого прогона — `own_run`); `cleanup` удаляет области, подтверждения, билеты и ресурсы проверок и
 снимает маркер, только если прогон не жив; затем обязателен новый `check`. Исполнитель маркер не проверяет (иначе
 тестовый режим не проверил бы приём билета), но рабочий билет при маркере не выпускается. Регрессия — §3b.
+**L4a.4-G (review #14).** Маркер `selftest-<прогон>.txt` — он же журнал операций прогона (`enter_test_mode` →
+`begin_mutation`: тот же формат `op-start`/`op-end` и критерий `journal_verdict`, что у `pending-*`). Отдельного
+`pending-*` у `selftest-arm` нет: исполнитель его отклоняет, и приём билета не был бы проверен (первая попытка с
+`pending-*` это показала — §5/§6 `AREA_UNCONFIRMED`). После записи маркера аннулируются билеты и подтверждения
+**всех** областей: рабочий билет, выпущенный до прогона, в тестовом режиме не используется. Маркер снимает `on_exit`
+(очистка подтверждена журналом) или `cleanup` по условиям `clear_markers` (прогон не жив, журнал корректен, та же
+конечная точка, все операции завершены); иначе и для маркера прежнего формата — только решение оператора
+`AREA_CHECK_ACK_UNCONFIRMED=<прогон>`. Регрессии — §3b (без журнала, незавершённая операция, доказанное
+завершение) и §3c.
 
 **11.2h. Backend-адаптер протокола v2 (review #12).** `nulltrace.web.socket_executor.SocketWebExecutor` реализует
 `WebAuditExecutor` поверх `nulltrace_webcore.transport.call` (UDS) и клиента §6 (`classify`, `stop_once`,

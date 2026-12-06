@@ -288,18 +288,20 @@ class SocketWebExecutor:
 
     def _finish(self, aid: uuid.UUID, final: Reply) -> ExecutionResult:
         outcome = final.fields["outcome"]
+        # Итог исполнителя (без данных стенда); COMPLETED до T-028/T-029 — EXECUTOR_ERROR (§9).
+        log.info(
+            "audit %s: executor result %s/%s, steps %s/%s",
+            aid,
+            outcome,
+            final.fields["error_code"],
+            final.fields["steps_done"],
+            final.fields["steps_total"],
+        )
         if outcome == State.COMPLETED.value:
             return self._result(ExecutionOutcome.COMPLETED)
         if outcome == State.STOPPED.value:
             return self._result(ExecutionOutcome.STOPPED)
         code = final.fields["error_code"]
-        log.warning(
-            "audit %s: executor result FAILED/%s, steps %s/%s",
-            aid,
-            code,
-            final.fields["steps_done"],
-            final.fields["steps_total"],
-        )
         mapped = ErrorCode.AUDIT_TIMEOUT if code == "TIMEOUT" else ErrorCode.EXECUTOR_ERROR
         return self._result(ExecutionOutcome.FAILED, mapped)
 

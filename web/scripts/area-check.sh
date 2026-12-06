@@ -287,6 +287,8 @@ cmd_build() {
   local DOCKER_OP_TIMEOUT_S=0  # сборка образов не ограничивается по времени (временных ресурсов не создаёт)
   [ -e web/.secrets-v02dev/helpdesk/stand_credentials.json ] || bash web/scripts/generate-stand-secrets.sh >/dev/null
   local a; for a in "${AREAS[@]}"; do dc "${a}" build; done
+  # Негативный стенд (T-027, web/areas/negative/catalog.yaml) — только образ; запускается web-mode-check.sh.
+  AREA_OVERRIDES=web/areas/negative/catalog.yaml dc catalog build stand
   echo "OK:   образы $(docker images --format '{{.Repository}}:{{.Tag}}' | grep -E '^nulltrace-(stand|area|web-executor)' | sort | tr '\n' ' ')"
 }
 
@@ -585,7 +587,8 @@ original_daemon_restarted() {  # epoch, «pid время_запуска» из �
 #     (original_daemon_restarted) или решение оператора AREA_CHECK_ACK_UNCONFIRMED=<прогон>.
 # Файл диагностики unclean-<прогон>.txt без маркера pending (журнала нет) — только решение оператора. Все ресурсы
 # проверяются вызывающим (cmd_cleanup: resource_leftovers пуст, ошибок чтения нет). unclean-annul-<область>-* —
-# снимается, когда подтверждения и билета области больше нет.
+# снимается, когда подтверждения и билета области больше нет. Маркер selftest-<прогон>.txt — журнал selftest-arm
+# (L4a.4-G): те же условия 1)–4); маркер прежнего формата (без журнала) — только решение оператора.
 clear_markers() {
   local m f r p u why ack epoch pid pidstart ep dm n v
   while read -r m; do
@@ -598,24 +601,19 @@ clear_markers() {
           echo "cleanup: ${m}: файлы области ${r} не удалены" >&2
         else rm -f "${m}"; fi
         continue ;;
-      selftest-*)  # прерванный selftest-arm: области и файлы уже удалены этим cleanup (resource_leftovers пуст)
-        r="${f#selftest-}"; r="${r%.txt}"
-        if ! [[ "${r}" =~ ^nt-v02dev-areacheck-[0-9]+$ ]]; then echo "cleanup: ${m}: имя прогона некорректно" >&2
-        elif run_alive "${r}" "$(marker_field "${m}" pid)" "$(marker_field "${m}" pidstart)" ""; then
-          echo "cleanup: ${m}: selftest-arm ${r} ещё выполняется" >&2
-        else rm -f "${m}"; fi
-        continue ;;
     esac
-    r="${f#pending-}"; r="${r#unclean-}"; r="${r%.txt}"
-    p="${ATTEST_DIR}/pending-${r}.txt"; u="${ATTEST_DIR}/unclean-${r}.txt"
-    [ "${f}" = "pending-${r}.txt" ] || [ ! -e "${p}" ] || continue  # прогон с журналом — решение по маркеру pending
+    r="${f#pending-}"; r="${r#unclean-}"; r="${r#selftest-}"; r="${r%.txt}"
+    # Журнал прогона: pending-<прогон>.txt, у selftest-arm — его маркер selftest-<прогон>.txt (L4a.4-G).
+    p="${ATTEST_DIR}/pending-${r}.txt"; [ ! -e "${ATTEST_DIR}/selftest-${r}.txt" ] || p="${ATTEST_DIR}/selftest-${r}.txt"
+    u="${ATTEST_DIR}/unclean-${r}.txt"
+    [ "${f}" = "${p##*/}" ] || [ ! -e "${p}" ] || continue  # прогон с журналом — решение по журналу
     why=""; ack=0; [ "${AREA_CHECK_ACK_UNCONFIRMED:-}" != "${r}" ] || ack=1
     epoch="$(marker_field "${p}" epoch)"; pid="$(marker_field "${p}" pid)"; pidstart="$(marker_field "${p}" pidstart)"
     ep="$(marker_field "${p}" endpoint)"; dm="$(marker_field "${p}" daemon)"; v=""
     if ! [[ "${r}" =~ ^nt-v02dev-areacheck-[0-9]+$ ]]; then
       why="имя прогона некорректно"
     elif [ ! -f "${p}" ]; then
-      why="журнала операций (pending-${r}.txt) нет — завершение не доказано"
+      why="журнала операций (${p##*/}) нет — завершение не доказано"
     else
       v="$(journal_verdict "${p}" "${r}")"  # тот же критерий, что в on_exit (review #9 B, C)
       [[ "${v}" == OK\ * ]] || why="поля маркера отсутствуют или некорректны (${v#BAD }) — не доказательство"
@@ -1270,13 +1268,24 @@ cmd_selftest_units() {
 #  - выпущенные им билеты (≤ 120 с) привязаны к случайным audit_id/plan_digest и instance; cleanup удаляет их вместе
 #    с областями.
 # Ограничение тестового режима, не рабочих команд; up/down/cleanup/check журналируются всегда.
+# Вход в тестовый режим (L4a.4-G): маркер selftest-<прогон>.txt — он же журнал операций прогона (тот же формат и
+# критерий journal_verdict, что у pending-*; begin_mutation) — до любого изменения. Отдельного pending-* у selftest-arm
+# нет: его исполнитель отклоняет, и тестовый режим не проверил бы приём билета. Маркер снимается on_exit (очистка
+# подтверждена журналом) или cleanup (журнал доказывает завершение; иначе — решение оператора). Затем аннулируются
+# подтверждения и билеты ВСЕХ областей: ранее выданный рабочий билет не может быть использован ни тестовым режимом,
+# ни после него (новый рабочий билет — только после cleanup и нового check).
+enter_test_mode() {
+  local a st="${ATTEST_DIR}/selftest-${TMP}.txt"
+  [ "${RUN_MUTATES}" = 0 ] || [ "${PENDING}" = "${st}" ] || return 1  # журнал прогона уже другой файл
+  PENDING="${st}"
+  begin_mutation || return 1
+  for a in "${AREAS[@]}"; do annul "${a}" || return 1; done
+}
 cmd_selftest_arm() {
   echo "## 0. Детерминированные проверки (selftest-units)"
   cmd_selftest_units || ST_FAILS=$((ST_FAILS + 1))
   local st_marker="${ATTEST_DIR}/selftest-${TMP}.txt"
-  mkdir -p "${ATTEST_DIR}"
-  printf 'area-check: тестовый режим selftest-arm\nrun: %s\npid: %s\npidstart: %s\n' "${TMP}" "$$" "$(proc_start $$)" \
-    >"${st_marker}"
+  enter_test_mode || { echo "SELFTEST-ARM: НЕ НАЧАТ (тестовый режим не включён)"; return 2; }
   SELFTEST_ACTIVE=1
   local a=catalog md sid inst ex tf aud plan rev rsd out mk
   cmd_down "${a}"; cmd_up "${a}" >/dev/null
@@ -1392,10 +1401,22 @@ cmd_selftest_arm() {
   expect 0 "cleanup" cmd_cleanup
   cmd_up "${a}" >/dev/null; ex="$(dc "${a}" ps -q executor)"
 
-  echo "## 3b. Аварийно прерванный selftest-arm: рабочий режим заблокирован до cleanup (review #11, условие 2)"
-  local dead="${ATTEST_DIR}/selftest-nt-v02dev-areacheck-0.txt"
+  echo "## 3b. Аварийно прерванный selftest-arm: рабочий режим заблокирован до cleanup (review #11, условие 2; L4a.4-G)"
+  # Маркер selftest-<прогон>.txt — журнал прогона (enter_test_mode). Процессов и ресурсов этих прогонов нет:
+  #  r0 — маркер прежнего формата без журнала; r1 — журнал с незавершённой операцией (op-start без op-end, демон
+  #  не определён); r2 — журнал, доказывающий завершение всех операций.
+  local r0=nt-v02dev-areacheck-3999990 r1=nt-v02dev-areacheck-3999991 r2=nt-v02dev-areacheck-3999992
+  local dead="${ATTEST_DIR}/selftest-${r0}.txt" dead1="${ATTEST_DIR}/selftest-${r1}.txt" done2="${ATTEST_DIR}/selftest-${r2}.txt"
+  st_journal() {  # прогон, строки журнала...
+    printf 'area-check: незавершённая изменяющая операция\nrun: %s\nepoch: %s\npid: %s\npidstart: 0\nlock: /tmp/%s.lock\n' \
+      "$1" "$(date +%s)" "${1##*-}" "$1"
+    printf 'endpoint: %s\ndaemon: unknown\n' "$(cli_endpoint || echo unknown)"
+    printf '%s\n' "${@:2}"
+  }
   expect 0 "check" bash "${SELF}" check "${a}"
-  printf 'area-check: тестовый режим selftest-arm\nrun: nt-v02dev-areacheck-0\npid: 0\npidstart: 0\n' >"${dead}"
+  printf 'area-check: тестовый режим selftest-arm\nrun: %s\npid: 0\npidstart: 0\n' "${r0}" >"${dead}"
+  st_journal "${r1}" "op-start: 1-1 docker compose up" >"${dead1}"
+  st_journal "${r2}" "op-start: 1-1 docker compose up" "op-end: 1-1 0" >"${done2}"
   expect_why 2 "маркер прерванного selftest-arm: arm отказывает" "очистка не подтверждена или операция не завершена" \
     bash "${SELF}" arm "${a}" execute "${aud}" "${plan}"
   no_ticket "маркер прерванного selftest-arm"
@@ -1404,10 +1425,33 @@ cmd_selftest_arm() {
   if [ -e "${st_marker}" ] && [[ "$(cleanup_markers)" != *"selftest-${TMP}"* ]]; then
     echo "OK:   маркер текущего прогона не мешает его вложенным командам (own_run)"
   else echo "FAIL: маркер текущего прогона: нет или учитывается как чужой"; ST_FAILS=$((ST_FAILS + 1)); fi
-  expect 0 "cleanup: области и файлы удалены, маркер прерванного прогона снят" cmd_cleanup
+  ack_cleanup() { AREA_CHECK_ACK_UNCONFIRMED="$1" cmd_cleanup; }
+  files_state() { local f o=""; for f in "$@"; do if [ -e "${f}" ]; then o+="+"; else o+="-"; fi; done; echo "${o}"; }
+  expect 1 "cleanup без решения оператора: снят только маркер с доказанным завершением" cmd_cleanup
+  if [ "$(files_state "${dead}" "${dead1}" "${done2}" "$(attest_file "${a}")" "${tf}")" = "++---" ]; then
+    echo "OK:   маркер без журнала и маркер с незавершённой операцией остались; подтверждения и билета нет"
+  else echo "FAIL: состояние после cleanup: $(files_state "${dead}" "${dead1}" "${done2}" "$(attest_file "${a}")" "${tf}")"
+    ST_FAILS=$((ST_FAILS + 1)); fi
+  expect_why 2 "маркеры остались: arm по-прежнему отказывает" "очистка не подтверждена или операция не завершена" \
+    bash "${SELF}" arm "${a}" execute "${aud}" "${plan}"
+  expect 1 "решение оператора по прогону r1: его маркер снят, маркер без журнала остаётся" ack_cleanup "${r1}"
+  if [ "$(files_state "${dead}" "${dead1}")" = "+-" ]; then echo "OK:   снят только маркер прогона r1"
+  else echo "FAIL: после решения по прогону r1: $(files_state "${dead}" "${dead1}")"; ST_FAILS=$((ST_FAILS + 1)); fi
+  expect 0 "решение оператора по прогону r0: маркер без журнала снят" ack_cleanup "${r0}"
   if [ ! -e "${dead}" ] && [ ! -e "$(attest_file "${a}")" ] && [ ! -e "${tf}" ]; then
     echo "OK:   после cleanup: маркера, подтверждения и билета нет — нужен новый check"
   else echo "FAIL: после cleanup остались маркер, подтверждение или билет"; ST_FAILS=$((ST_FAILS + 1)); fi
+  echo "## 3c. Вход в тестовый режим аннулирует ранее выданные рабочие подтверждения и билеты (L4a.4-G)"
+  local wt wa; wt="$(ticket_file helpdesk)"; wa="$(attest_file helpdesk)"
+  printf '{}' >"${wt}"; printf '{}' >"${wa}"
+  expect 0 "enter_test_mode (повторно, тот же прогон)" enter_test_mode
+  if [ "$(files_state "${wt}" "${wa}" "${st_marker}")" = "--+" ]; then
+    echo "OK:   рабочие билет и подтверждение другой области аннулированы; маркер тестового режима с журналом"
+  else echo "FAIL: после входа в тестовый режим: $(files_state "${wt}" "${wa}" "${st_marker}")"; ST_FAILS=$((ST_FAILS + 1)); fi
+  if [[ "$(journal_verdict "${st_marker}" "${TMP}")" == OK\ * ]] && grep -q '^op-start: ' "${st_marker}" \
+    && [ ! -e "${ATTEST_DIR}/pending-${TMP}.txt" ]; then
+    echo "OK:   операции selftest-arm журналируются в маркер тестового режима; pending-* прогона нет (исполнитель принимает билет)"
+  else echo "FAIL: журнал операций selftest-arm не ведётся"; ST_FAILS=$((ST_FAILS + 1)); fi
   cmd_up "${a}" >/dev/null; ex="$(dc "${a}" ps -q executor)"
 
   echo "## 4. Демон Docker, используемый CLI"
@@ -1511,7 +1555,7 @@ PY
 
   cmd_down "${a}"
   SELFTEST_ACTIVE=0
-  rm -f "${st_marker}"  # штатное завершение: области удалены выше
+  # Маркер (журнал прогона) снимает on_exit: после очистки, если журнал доказывает завершение операций.
   if [ "${ST_FAILS}" -ne 0 ]; then echo "SELFTEST-ARM: ПРОВАЛ (${ST_FAILS})"; return 1; fi
   echo "SELFTEST-ARM: ПРОЙДЕН"
 }
@@ -1554,7 +1598,8 @@ case "${1:-}" in
   arm) serialize; cmd_arm "${2:?область}" "${3:?admit|execute}" "${4:?идентификатор}" "${5:?digest}" ;;
   selftest) serialize; cmd_selftest ;;
   selftest-interrupt) serialize; cmd_selftest_interrupt ;;
-  selftest-arm) serialize; cmd_selftest_arm ;;
+  # selftest-arm изменяет области: журнал операций до первой из них (L4a.4-G, review #12).
+  selftest-arm) serialize; cmd_selftest_arm ;;  # журнал — маркер тестового режима (enter_test_mode)
   selftest-units) cmd_selftest_units ;;  # без Docker и без изменения состояния (выполняется и в selftest-arm)
   cleanup) serialize; begin_mutation || exit 2; cmd_cleanup ;;
   *) sed -n '2,13p' "$0" >&2; exit 2 ;;
