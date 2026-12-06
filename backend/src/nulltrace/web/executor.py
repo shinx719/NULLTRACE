@@ -1,7 +1,7 @@
 """Контракт веб-исполнителя в backend (T-026; архитектура v0.2.0 §4.5, §5, §7).
 
-Реальный веб-исполнитель, протокол сокета v2, `area_attestation` и `ExecutorRouter` — T-027. Здесь —
-только контракт, исполнитель «недоступен» по умолчанию и точка подключения тестового исполнителя.
+Реализация протокола сокета v2 — `nulltrace.web.socket_executor` (T-027), выбор исполнителя по
+режиму — `nulltrace.audits.router`. Здесь — контракт и исполнитель «недоступен» по умолчанию.
 План веб-аудита никогда не передаётся лабораторному исполнителю: веб-задание `WebExecutionJob` —
 отдельный тип, и backend запускает его только через `WebAuditExecutor`.
 
@@ -95,8 +95,10 @@ def verify_job_against_manifest(job: WebExecutionJob, manifest: StandManifest) -
 
 @dataclass(frozen=True, slots=True)
 class AdmitRequest:
+    revision_id: uuid.UUID  # субъект билета `admit` (контракт T-027 §11.2)
     stand_id: str
     manifest_digest: str
+    policy_version: str
     route_ids: tuple[str, ...]
 
 
@@ -120,7 +122,10 @@ class WebAuditExecutor(Protocol):
 
     def execute(self, job: WebExecutionJob, stop: threading.Event) -> ExecutionResult: ...
 
-    def confirm_not_running(self, audit_id: uuid.UUID) -> bool: ...
+    def confirm_not_running(self, audit_id: uuid.UUID, stand_id: str) -> bool:
+        """Подтверждение остановки задания на стенде аудита (`stand_id` цели): ответ исполнителя
+        другого стенда (другой области) подтверждением не является (T-027 §11.1)."""
+        ...
 
 
 class UnavailableWebExecutor:
@@ -143,7 +148,7 @@ class UnavailableWebExecutor:
     def execute(self, job: WebExecutionJob, stop: threading.Event) -> ExecutionResult:
         raise RuntimeError("web executor is not available")
 
-    def confirm_not_running(self, audit_id: uuid.UUID) -> bool:
+    def confirm_not_running(self, audit_id: uuid.UUID, stand_id: str) -> bool:
         # Недоступность — не доказательство остановки (ревью T-026 #1, M2): неизвестное
         # RUNNING-веб-задание остаётся RUNNING, глобальная блокировка сохраняется.
         return False

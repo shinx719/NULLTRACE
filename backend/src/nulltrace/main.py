@@ -1,7 +1,8 @@
 """Точка входа FastAPI-приложения.
 
-`create_app()` собирает приложение: настройки, БД, исполнитель (по умолчанию — «недоступен»;
-`NULLTRACE_EXECUTOR=lab` — lab-runner, T-015), супервизор выполнения, сервис аудитов,
+`create_app()` собирает приложение: настройки, БД, исполнители (по умолчанию — «недоступен»;
+`NULLTRACE_EXECUTOR=lab` — lab-runner, T-015; `web` — web-executor, протокол v2, T-027;
+`ExecutorRouter` — по типу цели), супервизор выполнения, сервис аудитов,
 маршруты `/v1`, обработчики ошибок и защиту API. Исполнитель и настройки передаются явно
 (dependency injection) — так тесты подставляют тестовый исполнитель.
 
@@ -11,8 +12,8 @@
    RUNNING-аудиты первого (A1). MVP — один управляющий процесс и один worker.
 2. Восстановление RUNNING после аварийного завершения, затем приём запусков аудитов.
 3. Остановка: новые запуски запрещаются, активному заданию отправляется запрос остановки,
-   и приложение ждёт подтверждения до наибольшего `stop_grace_s` лабораторного и веб-исполнителя
-   (T-026; для T-027 — значение активного исполнителя или эта общая политика). Блокировка
+   и приложение ждёт подтверждения до `stop_grace_s` активного исполнителя (T-027 §8; режим
+   `unavailable` — наибольшее из двух). Блокировка
    снимается только после безопасного завершения. Если остановка не подтверждена, аудит остаётся
    RUNNING (без ложного итога), а блокировка держится до конца процесса и снимается ОС при его
    завершении (A7).
@@ -37,6 +38,7 @@ from nulltrace.api.scope_routes import router as scope_router
 from nulltrace.api.security import ApiGuardMiddleware
 from nulltrace.audits.executor import AuditExecutor, UnavailableExecutor
 from nulltrace.audits.results import ResultsService
+from nulltrace.audits.router import ExecutorRouter
 from nulltrace.audits.runner import AuditRunner
 from nulltrace.audits.service import AuditService
 from nulltrace.comparisons.service import ComparisonService
@@ -47,8 +49,9 @@ from nulltrace.db.engine import make_engine, make_session_factory
 from nulltrace.db.location import canonical_sqlite_url, resolve_sqlite_database
 from nulltrace.lab.runner_client import LabRunnerExecutor, RunnerClient, UnixSocketTransport
 from nulltrace.reports.service import ReportService
-from nulltrace.web.executor import WebAuditExecutor
+from nulltrace.web.executor import UnavailableWebExecutor, WebAuditExecutor
 from nulltrace.web.manifest import ManifestRegistry
+from nulltrace.web.socket_executor import SocketWebExecutor
 
 log = logging.getLogger("nulltrace")
 
@@ -62,7 +65,13 @@ class HealthResponse(BaseModel):
 def _default_executor(settings: Settings) -> AuditExecutor:
     if settings.executor == "lab":
         return LabRunnerExecutor(RunnerClient(UnixSocketTransport()))
-    return UnavailableExecutor()
+    return UnavailableExecutor()  # в режиме web лабораторный исполнитель недоступен (T-027 §8)
+
+
+def _default_web_executor(settings: Settings) -> WebAuditExecutor:
+    if settings.executor == "web":
+        return SocketWebExecutor(socket_path=settings.web_executor_socket)
+    return UnavailableWebExecutor()
 
 
 def create_app(
@@ -76,19 +85,19 @@ def create_app(
     database_path = resolve_sqlite_database(settings.database_url)
     engine = make_engine(canonical_sqlite_url(database_path))  # соединение открывается лениво
     factory = make_session_factory(engine)
-    runner = AuditRunner(
+    router = ExecutorRouter(
+        settings.executor,
         executor or _default_executor(settings),
-        factory,
-        settings.audit_timeout_s,
-        web_executor=web_executor,  # T-026: только тестовый; по умолчанию недоступен (T-027)
+        web_executor or _default_web_executor(settings),
     )
+    runner = AuditRunner(router.lab, factory, settings.audit_timeout_s, web_executor=router.web)
     # Манифесты стендов загружаются при старте (всё-или-ничего): ошибка — отказ запуска.
     manifests = (
         ManifestRegistry.from_directory(settings.web_manifests_dir)
         if settings.web_manifests_dir is not None
         else ManifestRegistry()
     )
-    service = AuditService(factory, runner, manifests)
+    service = AuditService(factory, runner, manifests, router)
     controller_lock = ControllerLock(lock_path_for_database(settings.database_url))
 
     @asynccontextmanager
@@ -96,18 +105,19 @@ def create_app(
         controller_lock.acquire()  # ControllerLockError → запуск прерывается
         try:
             report = service.recover_after_restart()
-            if report.interrupted or report.unconfirmed:
+            if report.interrupted or report.unconfirmed or report.blocked:
                 log.warning(
-                    "recovery: interrupted=%d unconfirmed=%d",
+                    "recovery: interrupted=%d unconfirmed=%d blocked=%d",
                     report.interrupted,
                     report.unconfirmed,
+                    report.blocked,
                 )
             service.controller_ready = True
             yield
         finally:
             service.controller_ready = False
-            # Общая политика (T-026): ждать остановку не меньше, чем требует любой из исполнителей.
-            grace = max(runner.executor.stop_grace_s, runner.web_executor.stop_grace_s)
+            # T-027 §8: значение активного исполнителя (режим unavailable — наибольшее из двух).
+            grace = router.stop_grace_s
             confirmed = runner.shutdown(grace)
             if confirmed:
                 controller_lock.release()

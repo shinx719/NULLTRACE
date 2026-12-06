@@ -216,6 +216,15 @@ web-executor доступа к Docker не получают. Механизм T-
   удерживается до конца процесса (D-016 п. 4).
 - Тесты: recovery в режиме другого типа (блокировка, аудит RUNNING); переключение при RUNNING; grace без валидного
   `ping`; shutdown при неопределённом задании.
+- **Реализация (review #12).** `nulltrace.audits.router.ExecutorRouter(mode, lab, web)`: `foreign(target_type)` —
+  исполнитель типа цели не активен в режиме; `stop_grace_s` — активного исполнителя (режим `unavailable` — наибольшее).
+  `create_app` строит router из `Settings.executor` (`NULLTRACE_EXECUTOR`, по умолчанию `unavailable`); в режиме `web`
+  веб-исполнитель — `SocketWebExecutor` (§11.2h) на `NULLTRACE_WEB_EXECUTOR_SOCKET` (по умолчанию
+  `/run/nulltrace-web/executor.sock`). Recovery для «чужого» RUNNING-аудита журналирует причину, вызывает
+  `mark_blocked` и **не опрашивает** неактивного исполнителя (`RecoveryReport.blocked`). Регрессии:
+  `tests/test_t027_router_recovery.py` (веб-аудит в режиме `lab` — RUNNING и блокировка, возврат режима `web` —
+  `AUDIT_INTERRUPTED`; учебный аудит в режиме `web` — RUNNING, лабораторный не спрашивается). Compose-подключение
+  режима `web` и процедура переключения на стенде — следующий блок.
 
 ## 9. Объём T-027
 
@@ -356,6 +365,18 @@ digest → `stand_id` → `manifest_digest` → `route_ids` по своему м
   900 с → `FAILED/TIMEOUT`.
 - **Отказы.** Транспорт, срок шага, неверная строка статуса — `FAILED/STEP_FAILED`; прогон прекращается на первом
   отказе (без частичных результатов); исчерпан общий срок — `TIMEOUT`.
+- **Промежуточные ответы 1xx (review #12).** Ответы `100`–`199`, кроме `101`, пропускаются (по завершённому блоку
+  заголовков `\r\n\r\n`); кодом шага считается первый конечный ответ `200`–`599`. `101 Switching Protocols`, только
+  промежуточные ответы, незавершённые заголовки или мусор после 1xx — `STEP_FAILED`. Все промежуточные ответы
+  читаются в том же лимите 64 КиБ и сроке шага.
+- **Единый deadline (V2-11, review #12).** Общий срок 900 с — абсолютный момент от начала прогона; ему подчинены
+  DNS до и после прогона (тайм-аут DNS = `min(2 с, остаток)`), соединение, отправка, чтение и паузы (пауза =
+  `min(0,25 с, остаток)`). Исчерпание на любой стадии, включая DNS после последнего шага, — `FAILED/TIMEOUT`;
+  `COMPLETED` после истечения срока не возвращается. Отказ DNS, ограниченного остатком срока, — `TIMEOUT`, а не
+  `AREA_CHANGED`.
+- **Остановка у отправки (V2-10, review #12).** Соединение — неблокирующее (`connect_ex` + `select`, опрос `stop` не
+  реже 0,25 с); после установления соединения и непосредственно перед `sendall` `stop` проверяется ещё раз —
+  запрос после `stop` не отправляется (сокет закрывается, итог `STOPPED`).
 - **Остановка и V2-07.** `stop` проверяется до шага, в паузе и при ожидании сокета (не реже 0,25 с; соединение —
   не дольше срока шага, DNS — 2 с; меньше `stop_grace_s` = 10); итог `STOPPED` с фактическим `steps_done`
   возвращается после закрытия сокета. Все сетевые операции — в потоке прогона; сокеты закрываются до итога;
@@ -371,6 +392,27 @@ digest → `stand_id` → `manifest_digest` → `route_ids` по своему м
 (вложенные вызовы самого прогона — `own_run`); `cleanup` удаляет области, подтверждения, билеты и ресурсы проверок и
 снимает маркер, только если прогон не жив; затем обязателен новый `check`. Исполнитель маркер не проверяет (иначе
 тестовый режим не проверил бы приём билета), но рабочий билет при маркере не выпускается. Регрессия — §3b.
+
+**11.2h. Backend-адаптер протокола v2 (review #12).** `nulltrace.web.socket_executor.SocketWebExecutor` реализует
+`WebAuditExecutor` поверх `nulltrace_webcore.transport.call` (UDS) и клиента §6 (`classify`, `stop_once`,
+`recover_stop`); неожиданное исключение транспорта — `TransportError` (D1).
+- `admit`: `AdmitRequest(revision_id, stand_id, manifest_digest, policy_version, route_ids)` → операция `admit`;
+  нет ответа — `AdmitResult(False, "EXECUTOR_UNAVAILABLE")`; в журнал — только `ticket_id`.
+- `execute`: `ping` (стенд другой — `EXECUTOR_START_FAILED`), `submit` того же задания (`wire_job`: только шаги
+  `ROUTE`) — только экземпляру из `ping`. **Первый доставленный отказ** из числа «до запуска» (`BAD_REQUEST`,
+  `TOO_LARGE`, `SHUTTING_DOWN`, `CAPACITY_EXHAUSTED`, `BUSY`, `POLICY_UNSUPPORTED`, `STAND_MISMATCH`,
+  `MANIFEST_MISMATCH`, `UNKNOWN_ROUTE`, `MODE_NOT_SUPPORTED`, `PLAN_MISMATCH`, `AREA_UNCONFIRMED`,
+  `ENGINE_UNAVAILABLE`) — `EXECUTOR_START_FAILED`; `INTERNAL`/потеря транспорта — неопределённость: повтор `submit`
+  тому же экземпляру (`duplicate`), отказ после неопределённой попытки — сначала `stop`. Смена экземпляра (D-017) —
+  повторной отправки другому экземпляру нет; после неопределённости — ожидание нового экземпляра с `available: true`
+  (E1), затем `AUDIT_INTERRUPTED`, без неё — `EXECUTOR_START_FAILED`.
+- Опрос `status` 0,5 с; конечное состояние → `result`: `COMPLETED` → `ExecutionOutcome.COMPLETED` (`AuditRunner` до
+  T-028/T-029 финализирует его как `FAILED/EXECUTOR_ERROR`, §9); `STOPPED` — остановка; `FAILED/TIMEOUT` → `AUDIT_TIMEOUT`; прочие
+  коды исполнителя → `EXECUTOR_ERROR` (код исполнителя — в журнал). `stop` во время прогона — `stop_once`.
+- `confirm_not_running(audit_id, stand_id)` — `recover_stop` до подтверждения или до `stop_grace_s`; ответ другого
+  стенда и недоступность исполнителя подтверждением не являются.
+- `stop_grace_s` — из последнего валидного `ping`, иначе 10 с. Регрессии: `tests/test_t027_web_executor.py`
+  (имитация исполнителя с кадрами через `decode_reply`; отказы по операциям, потеря транспорта, смена экземпляра).
 
 **11.3. Очистка `area-check.sh` (L4a.2).** Подтверждение области публикуется только после подтверждённой очистки
 временных ресурсов этой проверки; восстановление (`cleanup`) снимает файл неподтверждённой очистки, только если

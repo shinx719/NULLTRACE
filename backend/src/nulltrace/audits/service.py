@@ -23,6 +23,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
 from nulltrace.audits.executor import ExecutionJob
+from nulltrace.audits.router import ExecutorRouter
 from nulltrace.audits.runner import AuditRunner, CancelOutcome
 from nulltrace.core.errors import AppError, ErrorCode
 from nulltrace.db.engine import session_scope
@@ -61,6 +62,7 @@ class Page[T]:
 class RecoveryReport:
     interrupted: int
     unconfirmed: int
+    blocked: int = 0  # RUNNING-аудиты типа, исполнитель которого не активен в режиме (T-027 §8)
 
 
 def _rowcount(session: Session, stmt: Update) -> int:
@@ -77,9 +79,12 @@ class AuditService:
         factory: sessionmaker[Session],
         runner: AuditRunner,
         manifests: ManifestRegistry | None = None,
+        router: ExecutorRouter | None = None,
     ) -> None:
         self._factory = factory
         self._runner = runner
+        # Режим исполнителя (T-027 §8); None — режим не задан (тесты): блокировки по режиму нет.
+        self._router = router
         # Контроль области веб-целей (T-026). Без каталога манифестов веб-стендов нет.
         self.scope = ScopeService(factory, manifests or ManifestRegistry(), runner)
         # True только пока приложение держит блокировку управляющего процесса и выполнило
@@ -472,24 +477,35 @@ class AuditService:
         with session_scope(self._factory) as s:
             running = list(
                 s.execute(
-                    select(Audit.id, Target.target_type)
+                    select(Audit.id, Target.target_type, Target.stand_id)
                     .join(Target, Target.id == Audit.target_id)
                     .where(Audit.status == AuditStatus.RUNNING)
                 ).all()
             )
-        interrupted = unconfirmed = 0
-        for audit_id, target_type in running:
+        interrupted = unconfirmed = blocked = 0
+        for audit_id, target_type, stand_id in running:
             if self._runner.active_audit_id() == audit_id:
                 continue
-            executor = (
-                self._runner.web_executor
-                if target_type is TargetType.WEB_APPLICATION
-                else self._runner.executor
-            )
-            if not executor.confirm_not_running(audit_id):
+            if self._router is not None and self._router.foreign(target_type):
+                # Исполнитель этого типа не активен в режиме: остановку не подтвердить (§8).
+                blocked += 1
+                log.error(
+                    "audit %s: RUNNING %s audit, executor mode %s is active (CONTROLLER_BLOCKED);"
+                    " return the previous mode to confirm the stop",
+                    audit_id,
+                    target_type.value,
+                    self._router.mode,
+                )
+                self._runner.mark_blocked(audit_id)
+                continue
+            if target_type is TargetType.WEB_APPLICATION:
+                confirmed = self._runner.web_executor.confirm_not_running(audit_id, stand_id or "")
+            else:
+                confirmed = self._runner.executor.confirm_not_running(audit_id)
+            if not confirmed:
                 unconfirmed += 1
                 log.warning("audit %s: RUNNING after restart, stop not confirmed", audit_id)
                 continue
             if self._fail_running(audit_id, ErrorCode.AUDIT_INTERRUPTED):
                 interrupted += 1
-        return RecoveryReport(interrupted=interrupted, unconfirmed=unconfirmed)
+        return RecoveryReport(interrupted=interrupted, unconfirmed=unconfirmed, blocked=blocked)

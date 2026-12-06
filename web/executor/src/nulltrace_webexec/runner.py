@@ -13,8 +13,13 @@
 - Лимиты `web-policy/1`: тайм-аут запроса 5 с (абсолютный срок шага), пауза между запросами ≥ 0,25 с
   (не больше одного запроса одновременно), чтение ответа ≤ 64 КиБ (чтение прекращается, код
   сохраняется), общий срок прогона — `TIMEOUT`.
-- Остановка: событие `stop` проверяется до каждого шага, в паузе и при каждом ожидании сокета (не
-  реже `poll_s`); прогон возвращает `STOPPED` после закрытия сокета.
+- Остановка: событие `stop` проверяется до каждого шага, в паузе, при установке соединения
+  (неблокирующий connect), после неё непосредственно перед отправкой запроса и при каждом ожидании
+  сокета (не реже `poll_s`; review #12, V2-10); прогон возвращает `STOPPED` после закрытия сокета.
+- Единый абсолютный срок прогона (V2-11): ограничивает DNS до и после прогона, паузы и шаги;
+  `COMPLETED` после его истечения не возвращается (`TIMEOUT`).
+- Промежуточные ответы 1xx (кроме 101) пропускаются, учитывается конечный ответ 2xx–5xx; 101 и
+  ответ, состоящий только из 1xx, — отказ шага (review #12).
 - V2-07: все сетевые операции выполняются в потоке прогона, сокеты закрываются до возврата итога;
   фоновых потоков и операций после конечного состояния нет.
 - Ответы стенда (заголовки, тела) не журналируются и не сохраняются: проверяется только строка
@@ -26,9 +31,11 @@
 
 from __future__ import annotations
 
+import errno
 import logging
 import re
 import secrets
+import select
 import socket
 import struct
 import threading
@@ -63,11 +70,13 @@ class RunnerLimits:
 
 # Разрешение имени: (имя, срок, с) → IPv4 или None (нет ответа, неверный ответ, не одна запись).
 Resolver = Callable[[str, float], str | None]
-Connector = Callable[[tuple[str, int], float], socket.socket]
+SocketFactory = Callable[[], socket.socket]
+# Неблокирующее соединение ещё устанавливается (POSIX; Windows — WSAEWOULDBLOCK 10035).
+CONNECT_PENDING = frozenset({errno.EINPROGRESS, errno.EWOULDBLOCK, errno.EALREADY, 10035})
 
 
-def _connect(address: tuple[str, int], timeout: float) -> socket.socket:
-    return socket.create_connection(address, timeout=timeout)  # IP-литерал: без DNS
+def _tcp_socket() -> socket.socket:
+    return socket.socket(socket.AF_INET, socket.SOCK_STREAM)
 
 
 # --- DNS -----------------------------------------------------------------------------------------
@@ -149,12 +158,12 @@ class HttpRunner:
         self,
         limits: RunnerLimits | None = None,
         resolve: Resolver = resolve_a,
-        connect: Connector = _connect,
+        new_socket: SocketFactory = _tcp_socket,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._limits = limits or RunnerLimits()
         self._resolve = resolve
-        self._connect = connect
+        self._new_socket = new_socket
         self._clock = clock
 
     def __call__(
@@ -188,19 +197,38 @@ class HttpRunner:
         def report(state: State, error: ResultError | None, done: int) -> RunReport:
             return RunReport(state, error, total, done)
 
+        def left() -> float:
+            return deadline - self._clock()
+
+        def dns_ok() -> bool | None:
+            """Адрес совпал; None — срок прогона исчерпан (до или во время запроса DNS)."""
+            budget = left()
+            if budget <= 0:
+                return None
+            capped = budget < limits.dns_timeout_s  # срок запроса DNS ограничен сроком прогона
+            answer = self._resolve(plan.host, min(limits.dns_timeout_s, budget))
+            if left() <= 0 or (answer is None and capped):
+                return None
+            return answer == address
+
         if stop.is_set():
             return report(State.STOPPED, None, 0)
-        if self._resolve(plan.host, limits.dns_timeout_s) != address:
+        before = dns_ok()
+        if before is None:
+            return report(State.FAILED, ResultError.TIMEOUT, 0)
+        if not before:
             log.warning("job %s: stand address changed before the run", job.audit_id)
             return report(State.FAILED, ResultError.AREA_CHANGED, 0)
         host_header = plan.host if plan.port == 80 else f"{plan.host}:{plan.port}"
         done = 0
         for step in plan.requests:
-            if done and stop.wait(limits.pause_s):
-                return report(State.STOPPED, None, done)
+            if done:
+                pause = min(limits.pause_s, max(left(), 0.0))
+                if stop.wait(pause):
+                    return report(State.STOPPED, None, done)
             if stop.is_set():
                 return report(State.STOPPED, None, done)
-            if self._clock() >= deadline:
+            if left() <= 0:
                 return report(State.FAILED, ResultError.TIMEOUT, done)
             request = (
                 f"{step.method} {step.path} HTTP/1.1\r\nHost: {host_header}\r\n"
@@ -211,13 +239,16 @@ class HttpRunner:
             except _StopRequestedError:
                 return report(State.STOPPED, None, done)
             except _StepFailedError:
-                if self._clock() >= deadline:
+                if left() <= 0:
                     return report(State.FAILED, ResultError.TIMEOUT, done)
                 log.warning("job %s: step %d failed", job.audit_id, step.ordinal)
                 return report(State.FAILED, ResultError.STEP_FAILED, done)
             done += 1
             progress(done, total)
-        if self._resolve(plan.host, limits.dns_timeout_s) != address:
+        after = dns_ok()
+        if after is None:
+            return report(State.FAILED, ResultError.TIMEOUT, done)
+        if not after:
             log.warning("job %s: stand address changed during the run", job.audit_id)
             return report(State.FAILED, ResultError.AREA_CHANGED, done)
         return report(State.COMPLETED, None, done)
@@ -239,12 +270,12 @@ class HttpRunner:
                 raise _StepFailedError
             return left
 
-        try:
-            sock = self._connect(address, remaining())
-        except OSError:
-            raise _StepFailedError from None
+        sock = self._new_socket()
         with closing(sock):
             try:
+                self._open(sock, address, stop, remaining)
+                if stop.is_set():  # соединение установлено — до отправки (V2-10)
+                    raise _StopRequestedError
                 sock.settimeout(remaining())
                 sock.sendall(request)
                 buf = b""
@@ -261,7 +292,50 @@ class HttpRunner:
                     buf += chunk
             except OSError:
                 raise _StepFailedError from None
-        match = STATUS_RE.match(buf)
+        return final_status(buf)
+
+    def _open(
+        self,
+        sock: socket.socket,
+        address: tuple[str, int],
+        stop: threading.Event,
+        remaining: Callable[[], float],
+    ) -> None:
+        """Неблокирующее соединение: остановка и срок шага проверяются не реже `poll_s`."""
+        sock.setblocking(False)
+        err = sock.connect_ex(address)
+        while err != 0:
+            if err not in CONNECT_PENDING:
+                raise _StepFailedError
+            if stop.is_set():
+                raise _StopRequestedError
+            if self._ready(sock, min(self._limits.poll_s, remaining())):
+                err = sock.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR)
+                if err != 0:
+                    raise _StepFailedError
+                break
+
+    @staticmethod
+    def _ready(sock: socket.socket, timeout: float) -> bool:
+        """Соединение завершено (успех или ошибка — SO_ERROR); Windows: ошибка в exceptfds."""
+        _r, writable, failed = select.select([], [sock], [sock], timeout)
+        return bool(writable or failed)
+
+
+def final_status(buf: bytes) -> int:
+    """Код конечного ответа: промежуточные 1xx (кроме 101) пропускаются; 101, только 1xx,
+    неверная строка статуса — отказ шага."""
+    pos = 0
+    while True:
+        match = STATUS_RE.match(buf, pos)
         if match is None:
             raise _StepFailedError
-        return int(match.group(1))
+        code = int(match.group(1))
+        if code >= 200:
+            return code
+        if code == 101:
+            raise _StepFailedError  # смена протокола не запрашивалась
+        end = buf.find(b"\r\n\r\n", match.start())
+        if end < 0:
+            raise _StepFailedError
+        pos = end + 4

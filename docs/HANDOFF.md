@@ -20,6 +20,15 @@
 
 ---
 
+## 2026-12-06 — T-027: backend-адаптер v2, ExecutorRouter, V2-10, V2-11, 1xx (Claude → ChatGPT)
+
+- Review #12 (ACCEPTED FOR CONTINUED IMPLEMENTATION, HEAD `247d342`); research §1i, контракт §8, §11.2f, §11.2h.
+- Runner: остановка после connect и перед отправкой (V2-10), единый deadline с DNS и паузами (V2-11), пропуск 1xx.
+- Backend: `SocketWebExecutor` (UDS, D-017, `admit`, `confirm_not_running`), `ExecutorRouter` и recovery «чужого»
+  аудита с блокировкой; `NULLTRACE_EXECUTOR=web`, `NULLTRACE_WEB_EXECUTOR_SOCKET`.
+- Далее (порядок review #12): Compose-подключение режима `web` и процедура переключения, L4a.4-G, V2-07 в Docker,
+  негативные стенды; полный обязательный набор — вместе с завершением T-027.
+
 ## 2026-12-06 — T-027: HTTP Runner BLACK_BOX, тестовый режим selftest-arm (Claude → ChatGPT)
 
 - Review #11 (ACCEPTED FOR CONTINUED IMPLEMENTATION, HEAD `b4c8522`); research §1h, контракт §11.2f, §11.2g.

@@ -298,6 +298,31 @@ v0.1.0) — покрыт только отрицательными случая�
 - Не реализовано в этом блоке: негативные стенды «редирект за пределы» и DNS-подмена в Compose (§9) — в unit-тестах
   (`test_no_redirect_follow`, `test_dns_*`); backend-адаптер и `ExecutorRouter`.
 
+## 1i. Backend-адаптер, `ExecutorRouter`, условия review #12 (V2-10, V2-11, 1xx; REVIEW)
+
+- **V2-10.** Соединение неблокирующее (`connect_ex` + `select` с опросом `stop` не реже 0,25 с); `stop` проверяется
+  ещё раз после установления соединения, непосредственно перед `sendall`. Регрессии: `test_stop_during_connect`
+  (connect не завершается — `STOPPED`, сокет закрыт), `test_stop_after_connect_before_send` (стенд принял соединение,
+  но не получил ни одного байта).
+- **V2-11.** Единый абсолютный deadline прогона (900 с) для DNS до и после, соединения, чтения и пауз; DNS
+  ограничен остатком срока; истечение на любой стадии — `TIMEOUT`, `COMPLETED` после срока не возвращается.
+  Регрессии: `test_deadline_covers_dns_before`, `test_no_completed_after_deadline_in_dns_after`,
+  `test_deadline_caps_pause`.
+- **1xx.** Промежуточные ответы (кроме `101`) пропускаются до первого конечного; `101`, только 1xx, незавершённые
+  заголовки — `STEP_FAILED` (`test_final_status_*`, `test_interim_then_final_over_network`). Контракт §11.2f.
+- **Адаптер v2** (`nulltrace.web.socket_executor.SocketWebExecutor`, контракт §11.2h): `admit`, `execute` по правилам
+  D-017 и §6 (первый доставленный отказ — не запущено; неопределённость — `stop` первым; смена экземпляра — ожидание
+  нового с `available: true`), `confirm_not_running` по `recover_stop` в пределах `stop_grace_s`. Тесты
+  `tests/test_t027_web_executor.py` — 27, исполнитель имитируется кадрами через `decode_reply`.
+- **`ExecutorRouter`** (`nulltrace.audits.router`, контракт §8): режим из `NULLTRACE_EXECUTOR`; recovery «чужого»
+  RUNNING-аудита — блокировка без опроса неактивного исполнителя. Тесты `tests/test_t027_router_recovery.py`
+  (реальная БД SQLite, перезапуск приложения в другом режиме и возврат режима).
+- **Изменение интерфейса (внутреннее, backend):** `AdmitRequest` получил `revision_id` и `policy_version` (поля
+  операции `admit` §2); `WebAuditExecutor.confirm_not_running(audit_id, stand_id)` — стенд нужен для сверки ответа
+  (§11.1). Поведение T-026 не меняется: `UnavailableWebExecutor` и имитации обновлены.
+- Не сделано в этом блоке: Compose-подключение backend в режиме `web` (том сокета), процедура переключения lab/web
+  на стенде, L4a.4-G, V2-07 в Docker во время начатого запроса, негативные стенды — следующие шаги review #12.
+
 ## 2. L4b — коллизия порта «канарейки» (CLOSED, checkpoint review #1)
 
 - `web/probe/probe.py serve PORT MARKER`: `PORT` 0 — порт выделяет ОС; после `listen` выводится строка готовности

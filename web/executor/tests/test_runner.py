@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import errno
 import itertools
 import socket
 import struct
@@ -108,8 +109,8 @@ class Sockets:
     def __init__(self) -> None:
         self.opened: list[socket.socket] = []
 
-    def __call__(self, address: tuple[str, int], timeout: float) -> socket.socket:
-        sock = socket.create_connection(address, timeout=timeout)
+    def __call__(self) -> socket.socket:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self.opened.append(sock)
         return sock
 
@@ -126,7 +127,7 @@ def make_runner(
         asked.append(name)
         return LOCAL
 
-    return r.HttpRunner(limits, resolve=resolve or fixed, connect=sockets), sockets, asked
+    return r.HttpRunner(limits, resolve=resolve or fixed, new_socket=sockets), sockets, asked
 
 
 def run(
@@ -289,7 +290,7 @@ def test_read_limit_stops_reading_keeps_status() -> None:
                 received.append(code)
                 return code
 
-        runner = Spy(limits, resolve=lambda _n, _t: LOCAL, connect=sockets)
+        runner = Spy(limits, resolve=lambda _n, _t: LOCAL, new_socket=sockets)
         report, _ = run(runner, job, snapshot(job, s.port))
         assert report.state is p.State.COMPLETED and received == [200]
         assert sockets.all_closed()
@@ -382,7 +383,7 @@ class SnapshotGate:
 
 def engine_for(port: int, limits: r.RunnerLimits = FAST) -> tuple[WebEngine, Sockets]:
     sockets = Sockets()
-    runner = r.HttpRunner(limits, resolve=lambda _n, _t: LOCAL, connect=sockets)
+    runner = r.HttpRunner(limits, resolve=lambda _n, _t: LOCAL, new_socket=sockets)
     config = EngineConfig("catalog", ("web-policy/1",), "test", 10)
     return WebEngine(config, SnapshotGate(port), runner), sockets
 
@@ -499,3 +500,160 @@ def test_resolve_timeout_is_none() -> None:
     with closing(socket.socket(socket.AF_INET, socket.SOCK_DGRAM)) as srv:
         srv.bind((LOCAL, 0))  # не отвечает
         assert r.resolve_a("stand-catalog", 0.2, srv.getsockname()) is None
+
+
+# --- V2-10: остановка при установке соединения и перед отправкой ---------------------------------
+
+
+class PendingSocket(socket.socket):
+    """connect_ex всегда «в процессе»; `real` — сначала выполнить настоящее соединение."""
+
+    real = False
+
+    def connect_ex(self, address: object) -> int:
+        if self.real:
+            self.settimeout(2)
+            self.connect(address)  # type: ignore[arg-type]
+            self.setblocking(False)
+        return errno.EINPROGRESS
+
+
+class PendingSockets(Sockets):
+    def __init__(self, real: bool) -> None:
+        super().__init__()
+        self.real = real
+
+    def __call__(self) -> socket.socket:
+        sock = PendingSocket(socket.AF_INET, socket.SOCK_STREAM)
+        sock.real = self.real
+        self.opened.append(sock)
+        return sock
+
+
+def test_stop_during_connect() -> None:
+    class Hanging(r.HttpRunner):
+        @staticmethod
+        def _ready(sock: socket.socket, timeout: float) -> bool:
+            time.sleep(timeout)  # соединение не устанавливается
+            return False
+
+    job = make_job()
+    stop = threading.Event()
+    sockets = PendingSockets(real=False)
+    runner = Hanging(
+        r.RunnerLimits(request_timeout_s=5, poll_s=0.05),
+        resolve=lambda _n, _t: LOCAL,
+        new_socket=sockets,
+    )
+    threading.Timer(0.2, stop.set).start()
+    started = time.monotonic()
+    report, _ = run(runner, job, snapshot(job, 9), stop)
+    assert report == RunReport(p.State.STOPPED, None, 2, 0)
+    assert time.monotonic() - started < 1
+    assert len(sockets.opened) == 1 and sockets.all_closed()
+
+
+def test_stop_after_connect_before_send(stand: Stand) -> None:
+    stop = threading.Event()
+
+    class StopOnConnect(r.HttpRunner):
+        @staticmethod
+        def _ready(sock: socket.socket, timeout: float) -> bool:
+            stop.set()  # остановка пришла, пока устанавливалось соединение
+            return True
+
+    job = make_job()
+    sockets = PendingSockets(real=True)
+    runner = StopOnConnect(FAST, resolve=lambda _n, _t: LOCAL, new_socket=sockets)
+    report, _ = run(runner, job, snapshot(job, stand.port), stop)
+    assert report == RunReport(p.State.STOPPED, None, 2, 0)
+    assert sockets.all_closed()
+    deadline = time.monotonic() + 2
+    while not stand.requests and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert stand.requests == [b""]  # соединение было, запрос не отправлен
+
+
+# --- V2-11: единый абсолютный срок -------------------------------------------------------------
+
+
+def slow_dns(delays: list[float], seen: list[float]) -> r.Resolver:
+    def resolve(_name: str, timeout: float) -> str | None:
+        seen.append(timeout)
+        delay = delays.pop(0)
+        if delay >= timeout:  # как resolve_a: срок истёк — ответа нет
+            time.sleep(timeout)
+            return None
+        time.sleep(delay)
+        return LOCAL
+
+    return resolve
+
+
+def test_deadline_covers_dns_before(stand: Stand) -> None:
+    seen: list[float] = []
+    job = make_job()
+    limits = r.RunnerLimits(total_timeout_s=0.3, dns_timeout_s=2, poll_s=0.05)
+    runner = r.HttpRunner(limits, resolve=slow_dns([5, 0], seen), new_socket=Sockets())
+    report, _ = run(runner, job, snapshot(job, stand.port))
+    assert report == RunReport(p.State.FAILED, p.ResultError.TIMEOUT, 2, 0)
+    assert seen[0] <= 0.3 + 1e-6 and stand.requests == []
+
+
+def test_no_completed_after_deadline_in_dns_after(stand: Stand) -> None:
+    seen: list[float] = []
+    job = make_job()
+    limits = r.RunnerLimits(total_timeout_s=1.0, dns_timeout_s=5, pause_s=0.05, poll_s=0.05)
+    runner = r.HttpRunner(limits, resolve=slow_dns([0, 5], seen), new_socket=Sockets())
+    report, _ = run(runner, job, snapshot(job, stand.port))
+    assert report == RunReport(p.State.FAILED, p.ResultError.TIMEOUT, 2, 2)
+    assert seen[1] <= 1.0 + 1e-6
+
+
+def test_deadline_caps_pause(stand: Stand) -> None:
+    job = make_job()
+    limits = r.RunnerLimits(total_timeout_s=0.4, pause_s=5, poll_s=0.05)
+    started = time.monotonic()
+    report, _ = run(make_runner(limits)[0], job, snapshot(job, stand.port))
+    assert report == RunReport(p.State.FAILED, p.ResultError.TIMEOUT, 2, 1)
+    assert time.monotonic() - started < 1.5
+
+
+# --- промежуточные ответы 1xx -------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("buf", "code"),
+    [
+        (b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\n\r\n", 200),
+        (b"HTTP/1.1 103 Early Hints\r\nLink: </a>\r\n\r\nHTTP/1.0 404 Not Found\r\n\r\n", 404),
+        (b"HTTP/1.1 102 P\r\n\r\nHTTP/1.1 100 C\r\n\r\nHTTP/1.1 503 U\r\n\r\n", 503),
+        (b"HTTP/1.1 302 Found\r\nLocation: /x\r\n\r\n", 302),
+    ],
+)
+def test_final_status_skips_interim(buf: bytes, code: int) -> None:
+    assert r.final_status(buf) == code
+
+
+@pytest.mark.parametrize(
+    "buf",
+    [
+        b"HTTP/1.1 100 Continue\r\n\r\n",  # только промежуточный
+        b"HTTP/1.1 100 Continue\r\n",  # заголовки не завершены
+        b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: x\r\n\r\n",
+        b"HTTP/1.1 100 Continue\r\n\r\ngarbage",
+    ],
+)
+def test_final_status_refuses(buf: bytes) -> None:
+    with pytest.raises(r._StepFailedError):
+        r.final_status(buf)
+
+
+def test_interim_then_final_over_network() -> None:
+    s = Stand(lambda _h: b"HTTP/1.1 100 Continue\r\n\r\n" + OK)
+    try:
+        job = make_job(route_ids=("home",))
+        report, _ = run(make_runner()[0], job, snapshot(job, s.port))
+        assert report == RunReport(p.State.COMPLETED, None, 1, 1)
+    finally:
+        s.close()
