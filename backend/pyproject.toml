@@ -8,6 +8,7 @@ dependencies = [
     "alembic>=1.20.1,<1.21",
     "fastapi>=0.165,<0.166",
     "fpdf2>=2.9.0,<2.10",
+    "nulltrace-webcore",
     "sqlalchemy>=2.1.9,<2.2",
     "uvicorn>=0.55,<0.56",
 ]
@@ -59,8 +60,6 @@ allowed-confusables = ["∪", "−"]
 # Сообщения оператору при восстановлении БД (T-020) и проверки этих сообщений в тестах.
 "src/nulltrace/db/restore.py" = ["RUF001"]
 "tests/test_t020_restore.py" = ["S101", "RUF001"]
-# Сообщения оператору о манифестах стендов (T-026) — те же тексты, что у web/tools/stand_manifest.py.
-"src/nulltrace/web/manifest.py" = ["RUF001"]
 # Миграции содержат длинные SQL-выражения CHECK в одну строку (как сгенерировал Alembic).
 "src/nulltrace/db/migrations/versions/**" = ["E501"]
 
@@ -68,3 +67,8 @@ allowed-confusables = ["∪", "−"]
 python_version = "3.12"
 strict = true
 files = ["src", "tests"]
+
+[tool.uv.sources]
+# Общий код v0.2.0 (T-027): манифест, план, протокол v2. В образе — дополнительный контекст сборки
+# `webcore` (compose.yaml), скопированный в /web/core.
+nulltrace-webcore = { path = "../web/core" }

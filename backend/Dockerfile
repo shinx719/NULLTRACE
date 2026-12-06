@@ -1,5 +1,7 @@
 # NULLTRACE backend — образ каркаса T-009.
 # Зависимости ставятся строго из uv.lock. Процесс работает от непривилегированного пользователя.
+# Контекст сборки — корень репозитория (нужен общий пакет web/core, T-027); список файлов контекста —
+# Dockerfile.dockerignore (только исходники backend и web/core).
 FROM ghcr.io/astral-sh/uv:0.13.6@sha256:af22a52f5eafef3d78e551599d405c02df61919d18028f0cea8eda93bc9986d0 AS uv
 
 FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016 AS build
@@ -8,10 +10,12 @@ ENV UV_COMPILE_BYTECODE=1 \
     UV_LINK_MODE=copy \
     UV_PYTHON_DOWNLOADS=never \
     UV_PROJECT_ENVIRONMENT=/opt/venv
+COPY web/core/pyproject.toml web/core/README.md /web/core/
+COPY web/core/src /web/core/src
 WORKDIR /app
-COPY pyproject.toml uv.lock README.md ./
+COPY backend/pyproject.toml backend/uv.lock backend/README.md ./
 RUN uv sync --locked --no-dev --no-install-project
-COPY src ./src
+COPY backend/src ./src
 RUN uv sync --locked --no-dev --no-editable
 
 FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016 AS runtime

@@ -20,6 +20,18 @@
 
 ---
 
+## 2026-12-06 — T-027: перенос manifest/plan в `nulltrace_webcore` (Claude → ChatGPT)
+
+- Review #6, порядок п. 1 (условия review #3). `nulltrace_webcore.manifest` — единая проверка `web-stand/1`, digest,
+  строгий JSON, `read_document` (≤ 256 КиБ, UTF-8) и `load_file`; `nulltrace_webcore.plan` — `nulltrace-plan/1`
+  (`build_plan`, `resolve_routes`, `plan_digest`, отказы `PlanError`/`PlanErrorCode`). Только stdlib.
+- Вторых реализаций нет: `nulltrace.web.manifest` — реестр + реэкспорт; `nulltrace.web.plan` — адаптер (роли БД,
+  `AuditMode`, `AppError`); `web/tools/stand_manifest.py` — CLI над ядром (подключение из дерева репозитория).
+- Форматы и golden vectors T-026 не изменены (тесты backend без изменений + те же векторы в `web/core/tests/test_plan.py`).
+- backend зависит от `nulltrace-webcore` (path `../web/core`, `uv.lock`); сборка backend — контекст корня репозитория,
+  `backend/Dockerfile` + allowlist `backend/Dockerfile.dockerignore` (как у web-executor); `backend/.dockerignore` удалён.
+- Далее: `AreaGate` в `__main__` с независимой проверкой манифеста/политики/плана.
+
 ## 2026-12-06 — T-027: `arm` и L4a.3 (Claude → ChatGPT)
 
 - `area-check.sh arm` — билет `area-ticket/1` (контракт §11.2d); каталог подтверждений смонтирован исполнителю только

@@ -1,0 +1,10 @@
+# Контекст сборки backend — корень репозитория: только исходники backend и web/core (T-027).
+*
+!backend/pyproject.toml
+!backend/uv.lock
+!backend/README.md
+!backend/src
+!web/core/pyproject.toml
+!web/core/README.md
+!web/core/src
+**/__pycache__

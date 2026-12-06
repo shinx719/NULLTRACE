@@ -324,6 +324,7 @@ dependencies = [
     { name = "alembic" },
     { name = "fastapi" },
     { name = "fpdf2" },
+    { name = "nulltrace-webcore" },
     { name = "sqlalchemy" },
     { name = "uvicorn" },
 ]
@@ -342,6 +343,7 @@ requires-dist = [
     { name = "alembic", specifier = ">=1.20.1,<1.21" },
     { name = "fastapi", specifier = ">=0.165,<0.166" },
     { name = "fpdf2", specifier = ">=2.9.0,<2.10" },
+    { name = "nulltrace-webcore", directory = "../web/core" },
     { name = "sqlalchemy", specifier = ">=2.1.9,<2.2" },
     { name = "uvicorn", specifier = ">=0.55,<0.56" },
 ]
@@ -351,6 +353,20 @@ dev = [
     { name = "httpx2", specifier = ">=2.17,<2.18" },
     { name = "mypy", specifier = ">=2.4,<2.5" },
     { name = "pypdf", specifier = ">=7.2,<7.3" },
+    { name = "pytest", specifier = ">=9.2,<9.3" },
+    { name = "ruff", specifier = ">=0.17.6,<0.18" },
+]
+
+[[package]]
+name = "nulltrace-webcore"
+version = "0.2.0"
+source = { directory = "../web/core" }
+
+[package.metadata]
+
+[package.metadata.requires-dev]
+dev = [
+    { name = "mypy", specifier = ">=2.4,<2.5" },
     { name = "pytest", specifier = ">=9.2,<9.3" },
     { name = "ruff", specifier = ">=0.17.6,<0.18" },
 ]
