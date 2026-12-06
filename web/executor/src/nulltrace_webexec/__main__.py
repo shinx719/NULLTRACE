@@ -2,9 +2,9 @@
 
 Манифест стенда загружается один раз при старте (файл только для чтения) — `stand.TrustedStand`;
 `admit` и `submit` проходят независимую сверку по нему и билет области (`area-check.sh arm`,
-каталог подтверждений — только чтение). HTTP Runner ещё не подключён: движок сообщает
-`available: false`, и `submit`, прошедший сверку и проверку билета, получает `ENGINE_UNAVAILABLE`
-(билет не расходуется, сетевого исполнения нет). Доступность `ping` — не разрешение исполнения.
+каталог подтверждений — только чтение). Принятое задание исполняет `runner.HttpRunner` (BLACK_BOX)
+строго по снимку допуска: проверенный план и адрес стенда из потреблённого билета. Доступность
+`ping` — не разрешение исполнения: каждое задание проходит сверку и билет.
 
 Конфигурация (переменные окружения, задаются Compose; запрос изменить их не может):
 - `WEB_EXECUTOR_SOCKET` — путь сокета (по умолчанию `/run/nulltrace-web/executor.sock`);
@@ -26,12 +26,13 @@ from pathlib import Path
 from types import FrameType
 
 from nulltrace_webcore.manifest import ManifestError
-from nulltrace_webcore.protocol import ID_RE, Job, ResultError, State
+from nulltrace_webcore.protocol import ID_RE
 
-from nulltrace_webexec.engine import EngineConfig, RunReport, Ticket, WebEngine
+from nulltrace_webexec.engine import EngineConfig, WebEngine
 from nulltrace_webexec.gate import AreaGate, TicketVerifier, netns_isolated, own_ipv4
 from nulltrace_webexec.instance_lock import InstanceLock, InstanceLockError
 from nulltrace_webexec.lifecycle import finish_shutdown
+from nulltrace_webexec.runner import HttpRunner
 from nulltrace_webexec.server import WebSocketServer
 from nulltrace_webexec.stand import TrustedStand
 
@@ -43,11 +44,6 @@ POLICY_VERSIONS = ("web-policy/1",)
 STOP_GRACE_S = 10
 
 log = logging.getLogger("nulltrace_webexec")
-
-
-def refuse_run(_job: Job, _ticket: Ticket, _stop: threading.Event, _progress: object) -> RunReport:
-    """HTTP Runner не подключён: недостижимо (движок не готов); отказ без сетевых операций."""
-    return RunReport(State.FAILED, ResultError.INTERNAL, 0, 0)
 
 
 def main() -> int:
@@ -80,10 +76,7 @@ def main() -> int:
         log.error("another web-executor instance holds the lock; exiting")
         return 1
 
-    # HTTP Runner не подключён: движок не готов (submit → ENGINE_UNAVAILABLE после сверки и билета).
-    config = EngineConfig(
-        stand_id, POLICY_VERSIONS, ENGINE_VERSION, STOP_GRACE_S, available=lambda: False
-    )
+    config = EngineConfig(stand_id, POLICY_VERSIONS, ENGINE_VERSION, STOP_GRACE_S)
     instance = uuid.uuid4()  # новый при каждом запуске (C1); билеты привязаны к нему
     verifier = TicketVerifier(
         Path(os.environ.get("WEB_EXECUTOR_ATTEST_DIR", DEFAULT_ATTEST_DIR)),
@@ -94,9 +87,9 @@ def main() -> int:
         own_address=own_ipv4,  # актуальный адрес при каждой проверке (V2-08)
         netns_ok=netns_isolated,
     )
-    engine = WebEngine(config, AreaGate(verifier, stand), refuse_run, instance=instance)
+    engine = WebEngine(config, AreaGate(verifier, stand), HttpRunner(), instance=instance)
     server = WebSocketServer(socket_path, engine, lock)
-    log.info("web-executor started (area gate, runner not connected), instance %s", engine.instance)
+    log.info("web-executor started (area gate, http runner), instance %s", engine.instance)
 
     def graceful_stop() -> None:
         # Прекратить приём заданий и дождаться прогона, продолжая отвечать на status/stop/result.

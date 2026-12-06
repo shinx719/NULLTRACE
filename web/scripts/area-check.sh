@@ -522,19 +522,20 @@ resource_leftovers() {  # остатки проверок и областей б
 }
 leftovers() { resource_leftovers; cleanup_markers | sed 's/^/marker /'; }
 # Маркеры других прогонов: неподтверждённая очистка (unclean-*.txt, в т. ч. unclean-annul-*) и незавершённая
-# операция (pending-*.txt). Каталог есть, но не читается — fail-closed. Маркеры своих прогонов (own_run: этот
-# процесс или предок area-check.sh) не учитываются.
+# операция (pending-*.txt), тестовый режим selftest-arm (selftest-*.txt, review #11). Каталог есть, но не читается —
+# fail-closed. Маркеры своих прогонов (own_run: этот процесс или предок area-check.sh) не учитываются.
 cleanup_markers() {
   [ -e "${ATTEST_DIR}" ] || return 0
   local out f r
-  if ! out="$(find "${ATTEST_DIR}" -maxdepth 1 \( -name 'unclean-*.txt' -o -name 'pending-*.txt' \) 2>/dev/null)"; then
+  if ! out="$(find "${ATTEST_DIR}" -maxdepth 1 \( -name 'unclean-*.txt' -o -name 'pending-*.txt' \
+    -o -name 'selftest-*.txt' \) 2>/dev/null)"; then
     echo "${ATTEST_DIR} (каталог не читается)"; return 0
   fi
   while read -r f; do
     [ -n "${f}" ] || continue
     r="nt-v02dev-areacheck-${f##*nt-v02dev-areacheck-}"; r="${r%.txt}"
     case "${f##*/}" in
-      pending-*) own_run "${r}" "$(marker_field "${f}" pidstart)" || echo "${f}" ;;
+      pending-*|selftest-*) own_run "${r}" "$(marker_field "${f}" pidstart)" || echo "${f}" ;;
       *) own_run "${r}" || echo "${f}" ;;
     esac
   done <<<"${out}"
@@ -595,6 +596,13 @@ clear_markers() {
         r="${f#unclean-annul-}"; r="${r%%-nt-v02dev-areacheck-*}"
         if [ -e "$(attest_file "${r}")" ] || [ -e "$(ticket_file "${r}")" ]; then
           echo "cleanup: ${m}: файлы области ${r} не удалены" >&2
+        else rm -f "${m}"; fi
+        continue ;;
+      selftest-*)  # прерванный selftest-arm: области и файлы уже удалены этим cleanup (resource_leftovers пуст)
+        r="${f#selftest-}"; r="${r%.txt}"
+        if ! [[ "${r}" =~ ^nt-v02dev-areacheck-[0-9]+$ ]]; then echo "cleanup: ${m}: имя прогона некорректно" >&2
+        elif run_alive "${r}" "$(marker_field "${m}" pid)" "$(marker_field "${m}" pidstart)" ""; then
+          echo "cleanup: ${m}: selftest-arm ${r} ещё выполняется" >&2
         else rm -f "${m}"; fi
         continue ;;
     esac
@@ -1107,9 +1115,22 @@ if not r.get("ok"):
     print("ERROR", r.get("error"))
 elif op == "admit":
     print("ADMITTED" if r.get("admitted") else f"REFUSED {r.get('reason')}")
+elif op == "submit":
+    print("ACCEPTED", r.get("state"), "duplicate" if r.get("duplicate") else "new")
+elif op == "result":
+    print(r.get("outcome"), r.get("error_code"), f"{r.get('steps_done')}/{r.get('steps_total')}")
 else:
-    print("ACCEPTED")
+    print("ACCEPTED", r.get("state"))
 PY
+}
+job_result() {  # контейнер, поля JSON запроса result — итог после конечного состояния (не дольше 30 с)
+  local out i
+  for i in $(seq 1 60); do
+    out="$(gate_ask "$1" result "$2")"
+    [ "${out}" = "ERROR NOT_FINISHED" ] || { echo "${out}"; return 0; }
+    sleep 0.5
+  done
+  echo "${out}"
 }
 core_digest() {  # route_set|plan, манифест, route_id... — digest по ядру (web/core) на хосте
   python3 - "$@" <<'PY'
@@ -1230,8 +1251,14 @@ cmd_selftest_units() {
   echo "SELFTEST-UNITS: ПРОЙДЕН"
 }
 
-# selftest-arm проверяет приём билета исполнителем, который отклоняет билет при любом маркере pending-*, поэтому
-# собственного маркера не пишет. Безопасность восстановления после аварийного прерывания (review #10 п. 2):
+# Тестовый режим отделён от рабочего маркером selftest-<прогон>.txt (review #11, условие 2): он пишется до первого
+# изменения и снимается только при штатном завершении. После аварийного прерывания (в т. ч. SIGKILL) маркер остаётся:
+# рабочие check и arm отказывают (cleanup_markers; вложенные вызовы самого selftest-arm — own_run), пока оператор не
+# выполнит cleanup — он удаляет области, подтверждения, билеты и ресурсы проверок и снимает маркер, только если
+# прогон не жив; затем обязателен новый check. Поэтому ни один рабочий билет не выпускается по состоянию, оставленному
+# тестовым режимом. Исполнитель маркер selftest-* не проверяет (он отклоняет pending-*/unclean-*): иначе тестовый режим
+# не смог бы проверить приём билета; рабочий билет при маркере не выпускается.
+# Дополнительно (review #10 п. 2):
 #  - временные ресурсы с меткой прогона создают только вложенные `check` — отдельные процессы со своим маркером и
 #    журналом (их незавершённые операции cleanup не снимает без доказательства);
 #  - сам selftest-arm изменяет только области (`compose up/down`, перезапуск участника, останов исполнителя): операции
@@ -1246,6 +1273,10 @@ cmd_selftest_units() {
 cmd_selftest_arm() {
   echo "## 0. Детерминированные проверки (selftest-units)"
   cmd_selftest_units || ST_FAILS=$((ST_FAILS + 1))
+  local st_marker="${ATTEST_DIR}/selftest-${TMP}.txt"
+  mkdir -p "${ATTEST_DIR}"
+  printf 'area-check: тестовый режим selftest-arm\nrun: %s\npid: %s\npidstart: %s\n' "${TMP}" "$$" "$(proc_start $$)" \
+    >"${st_marker}"
   SELFTEST_ACTIVE=1
   local a=catalog md sid inst ex tf aud plan rev rsd out mk
   cmd_down "${a}"; cmd_up "${a}" >/dev/null
@@ -1361,6 +1392,24 @@ cmd_selftest_arm() {
   expect 0 "cleanup" cmd_cleanup
   cmd_up "${a}" >/dev/null; ex="$(dc "${a}" ps -q executor)"
 
+  echo "## 3b. Аварийно прерванный selftest-arm: рабочий режим заблокирован до cleanup (review #11, условие 2)"
+  local dead="${ATTEST_DIR}/selftest-nt-v02dev-areacheck-0.txt"
+  expect 0 "check" bash "${SELF}" check "${a}"
+  printf 'area-check: тестовый режим selftest-arm\nrun: nt-v02dev-areacheck-0\npid: 0\npidstart: 0\n' >"${dead}"
+  expect_why 2 "маркер прерванного selftest-arm: arm отказывает" "очистка не подтверждена или операция не завершена" \
+    bash "${SELF}" arm "${a}" execute "${aud}" "${plan}"
+  no_ticket "маркер прерванного selftest-arm"
+  expect_why 2 "маркер прерванного selftest-arm: check отказывает" "очистка прежней проверки не подтверждена" \
+    bash "${SELF}" check "${a}"
+  if [ -e "${st_marker}" ] && [[ "$(cleanup_markers)" != *"selftest-${TMP}"* ]]; then
+    echo "OK:   маркер текущего прогона не мешает его вложенным командам (own_run)"
+  else echo "FAIL: маркер текущего прогона: нет или учитывается как чужой"; ST_FAILS=$((ST_FAILS + 1)); fi
+  expect 0 "cleanup: области и файлы удалены, маркер прерванного прогона снят" cmd_cleanup
+  if [ ! -e "${dead}" ] && [ ! -e "$(attest_file "${a}")" ] && [ ! -e "${tf}" ]; then
+    echo "OK:   после cleanup: маркера, подтверждения и билета нет — нужен новый check"
+  else echo "FAIL: после cleanup остались маркер, подтверждение или билет"; ST_FAILS=$((ST_FAILS + 1)); fi
+  cmd_up "${a}" >/dev/null; ex="$(dc "${a}" ps -q executor)"
+
   echo "## 4. Демон Docker, используемый CLI"
   local dpid; dpid="$(cli_daemon_pid || true)"
   if [ -n "${dpid}" ] && [ "$(cat "/proc/${dpid}/comm" 2>/dev/null)" = dockerd ]; then
@@ -1373,7 +1422,7 @@ cmd_selftest_arm() {
     echo "FAIL: демон «определён» для TCP"; ST_FAILS=$((ST_FAILS + 1))
   else echo "OK:   конечная точка TCP — демон не определён"; fi
 
-  echo "## 5. AreaGate через сокет исполнителя (сверка по своему манифесту, билет; HTTP Runner не подключён)"
+  echo "## 5. AreaGate через сокет исполнителя (сверка по своему манифесту, билет; отказы — без запросов к стенду)"
   local m job rsd_home plan_home asked
   m="$(manifest_of "${a}")"
   rsd_home="$(core_digest route_set "${m}" home)"; plan_home="$(core_digest plan "${m}" home)"
@@ -1388,6 +1437,10 @@ cmd_selftest_arm() {
   }
   expect 0 "check" bash "${SELF}" check "${a}"
   ex="$(dc "${a}" ps -q executor)"; inst="$(executor_query "${ex}" instance "${sid}" | sed -n 's/^INSTANCE //p')"
+  local st_id hits0; st_id="$(dc "${a}" ps -q stand)"
+  # HEALTHCHECK образа стенда запрашивает /healthz (не маршрут манифеста, исполнитель его не запрашивает) — не считается.
+  stand_hits() { docker logs "${st_id}" 2>&1 | grep '^request ' | grep -vc '^request GET /healthz ' || true; }
+  hits0="$(stand_hits)"
   ask "REFUSED UNKNOWN_ROUTE" "admit: маршрута нет в манифесте исполнителя" admit "$(admit_req "${rev}" "${md}" '["admin"]')"
   ask "REFUSED MANIFEST_MISMATCH" "admit: чужой manifest_digest" admit "$(admit_req "${rev}" "${rsd}" '["home"]')"
   ask "REFUSED AREA_UNCONFIRMED" "admit: билета нет" admit "$(admit_req "${rev}" "${md}" '["home"]')"
@@ -1398,11 +1451,66 @@ cmd_selftest_arm() {
   ask "ERROR AREA_UNCONFIRMED" "submit: билета нет" submit "$(submit_req "${inst}" "${job}" "${plan_home}" '["home"]')"
   expect 0 "arm execute (plan_digest по ядру)" cmd_arm "${a}" execute "${job}" "${plan_home}"
   ask "ERROR PLAN_MISMATCH" "submit: digest не соответствует маршрутам (билет на этот digest есть)" submit "$(submit_req "${inst}" "${job}" "${plan_home}" '["about"]')"
-  ask "ERROR ENGINE_UNAVAILABLE" "submit: сверка и билет пройдены, HTTP Runner не подключён" submit "$(submit_req "${inst}" "${job}" "${plan_home}" '["home"]')"
-  ask "ERROR ENGINE_UNAVAILABLE" "submit: билет не израсходован (повтор — снова до движка)" submit "$(submit_req "${inst}" "${job}" "${plan_home}" '["home"]')"
+  hits_equal() {  # описание, ожидаемое число запросов к стенду (журнал стенда: метод, шаблон, код)
+    local n; n="$(stand_hits)"
+    if [ "${n}" = "$2" ]; then echo "OK:   $1 (запросов к стенду: ${n})"
+    else echo "FAIL: $1: запросов к стенду ${n}, ожидалось $2"; ST_FAILS=$((ST_FAILS + 1)); fi
+  }
+  hits_equal "отказы допуска и сверки: ни одного HTTP-запроса к стенду" "${hits0}"
+
+  echo "## 6. HTTP Runner BLACK_BOX: исполнение по снимку допуска, остановка, без запросов после конечного состояния"
+  local all_ids plan_all job2 res
+  all_ids='["home","about","products","product","product-head"]'
+  plan_all="$(core_digest plan "${m}" home about products product product-head)"
+  ask "ACCEPTED RUNNING new" "submit: сверка и билет пройдены — задание запущено" submit "$(submit_req "${inst}" "${job}" "${plan_home}" '["home"]')"
+  res="$(job_result "${ex}" "{\"instance\":\"${inst}\",\"audit_id\":\"${job}\"}")"
+  if [ "${res}" = "COMPLETED None 1/1" ]; then echo "OK:   result: COMPLETED, 1/1 (DNS 127.0.0.11 = адрес стенда из билета)"
+  else echo "FAIL: result: ${res}"; ST_FAILS=$((ST_FAILS + 1)); fi
+  hits_equal "один шаг — ровно один запрос к стенду" "$((hits0 + 1))"
+  if docker logs "${st_id}" 2>&1 | grep '^request ' | tail -n 1 | grep -qx 'request GET / 200'; then
+    echo "OK:   стенд получил запрос плана: GET / 200"
+  else echo "FAIL: последний запрос стенда — не GET / 200"; ST_FAILS=$((ST_FAILS + 1)); fi
+  ask "ACCEPTED COMPLETED duplicate" "submit: повтор — duplicate, повторного запуска нет" submit "$(submit_req "${inst}" "${job}" "${plan_home}" '["home"]')"
+  ask "ERROR AREA_UNCONFIRMED" "submit: билет израсходован (новое задание с тем же билетом)" submit "$(submit_req "${inst}" "$(python3 -c 'import uuid; print(uuid.uuid4())')" "${plan_home}" '["home"]')"
+  hits_equal "повтор и отказ без запросов" "$((hits0 + 1))"
+  job2="$(python3 -c 'import uuid; print(uuid.uuid4())')"
+  expect 0 "arm execute (5 маршрутов)" cmd_arm "${a}" execute "${job2}" "${plan_all}"
+  local hits2; hits2="$(stand_hits)"  # arm (живые проверки) — до этой точки
+  # submit и stop — из одного процесса подряд (миллисекунды; прогон 5 шагов с паузами ≥ 0,25 с — не меньше 1 с).
+  out="$(docker exec -i "${ex}" python3 - "${EXECUTOR_SOCKET}" "$(submit_req "${inst}" "${job2}" "${plan_all}" "${all_ids}")" \
+    "{\"instance\":\"${inst}\",\"audit_id\":\"${job2}\"}" 2>/dev/null <<'PY' || echo EXEC_FAILED
+import json, socket, sys
+def ask(op, fields):
+    s = socket.socket(socket.AF_UNIX); s.settimeout(5); s.connect(sys.argv[1])
+    s.sendall(json.dumps({"v": 2, "op": op, **json.loads(fields)}).encode() + b"\n")
+    buf = b""
+    while not buf.endswith(b"\n"):
+        chunk = s.recv(16384)
+        if not chunk:
+            break
+        buf += chunk
+    s.close()
+    return json.loads(buf)
+a, b = ask("submit", sys.argv[2]), ask("stop", sys.argv[3])
+print(a.get("state"), b.get("state"))
+PY
+)"
+  if [ "${out}" = "RUNNING STOPPING" ]; then echo "OK:   submit 5 шагов и stop во время прогона (${out})"
+  else echo "FAIL: submit и stop: ${out}"; ST_FAILS=$((ST_FAILS + 1)); fi
+  res="$(job_result "${ex}" "{\"instance\":\"${inst}\",\"audit_id\":\"${job2}\"}")"
+  if [[ "${res}" =~ ^STOPPED\ None\ [0-4]/5$ ]]; then echo "OK:   result после stop: ${res}"
+  else echo "FAIL: result после stop: ${res}"; ST_FAILS=$((ST_FAILS + 1)); fi
+  local n1 done_n; n1="$(stand_hits)"; done_n="${res##* }"; done_n="${done_n%/5}"
+  sleep 2
+  hits_equal "после конечного состояния запросов к стенду нет (V2-07)" "${n1}"
+  # Запрос, начатый до stop, мог дойти до стенда без засчитанного шага: не больше steps_done + 1.
+  if [[ "${done_n}" =~ ^[0-9]+$ ]] && [ "$((n1 - hits2))" -le "$((done_n + 1))" ]; then
+    echo "OK:   запросов остановленного прогона: $((n1 - hits2)) (steps_done ${done_n})"
+  else echo "FAIL: запросов остановленного прогона: $((n1 - hits2)) (steps_done ${done_n:-?})"; ST_FAILS=$((ST_FAILS + 1)); fi
 
   cmd_down "${a}"
   SELFTEST_ACTIVE=0
+  rm -f "${st_marker}"  # штатное завершение: области удалены выше
   if [ "${ST_FAILS}" -ne 0 ]; then echo "SELFTEST-ARM: ПРОВАЛ (${ST_FAILS})"; return 1; fi
   echo "SELFTEST-ARM: ПРОЙДЕН"
 }

@@ -20,6 +20,15 @@
 
 ---
 
+## 2026-12-06 — T-027: HTTP Runner BLACK_BOX, тестовый режим selftest-arm (Claude → ChatGPT)
+
+- Review #11 (ACCEPTED FOR CONTINUED IMPLEMENTATION, HEAD `b4c8522`); research §1h, контракт §11.2f, §11.2g.
+- `nulltrace_webexec.runner.HttpRunner`: снимок допуска, DNS 127.0.0.11 до/после, IP из билета, без редиректов,
+  лимиты 5 с / 0,25 с / 64 КиБ / 900 с, остановка и закрытие сокетов до итога (V2-07). Движок `available: true`.
+- Условие 2: маркер `selftest-<прогон>.txt` — после прерывания рабочие `check`/`arm` отказывают до `cleanup`.
+- `selftest-arm` §3b (прерванный тестовый режим), §6 (исполнение на стенде `catalog`, остановка, журнал стенда).
+- Далее: backend-адаптер и `ExecutorRouter`, негативные стенды; полный набор — перед checkpoint.
+
 ## 2026-12-06 — T-027: условия review #10, V2-08, V2-09, файлы шлюза (Claude → ChatGPT)
 
 - Review #10 (ACCEPTED FOR CONTINUED IMPLEMENTATION, HEAD `e350337`); research §1f, §1g.
