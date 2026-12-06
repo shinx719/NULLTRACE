@@ -15,13 +15,13 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import re
-import stat
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+
+from nulltrace_webcore.files import FileTooLargeError, NotRegularFileError, read_regular
 
 SCHEMA = "web-stand/1"
 TOP_KEYS = frozenset({"schema", "stand_id", "display_name", "origin", "routes", "auth", "limits"})
@@ -331,18 +331,12 @@ def loads(text: str) -> Any:
 def read_document(path: str | Path) -> dict[str, Any]:
     """Прочитать файл манифеста: обычный файл (не ссылка, не FIFO/устройство), ≤ 256 КиБ (читается
     не больше лимита + 1 байт), UTF-8, строгий JSON, проверка; документ целиком."""
-    if Path(
-        path
-    ).is_symlink():  # в Linux подмену после проверки отсекает O_NOFOLLOW (ошибка открытия)
-        raise ManifestError("манифест должен быть обычным файлом")
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
-    fd = os.open(path, flags | getattr(os, "O_BINARY", 0))
-    with os.fdopen(fd, "rb") as fh:
-        if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
-            raise ManifestError("манифест должен быть обычным файлом")
-        data = fh.read(MAX_MANIFEST_BYTES + 1)
-    if len(data) > MAX_MANIFEST_BYTES:
-        raise ManifestError(f"файл больше {MAX_MANIFEST_BYTES} байт")
+    try:
+        data = read_regular(path, MAX_MANIFEST_BYTES)
+    except NotRegularFileError:
+        raise ManifestError("манифест должен быть обычным файлом") from None
+    except FileTooLargeError:
+        raise ManifestError(f"файл больше {MAX_MANIFEST_BYTES} байт") from None
     try:
         text = data.decode("utf-8")
     except UnicodeDecodeError:

@@ -20,6 +20,16 @@
 
 ---
 
+## 2026-12-06 — T-027: условия review #10, V2-08, V2-09, файлы шлюза (Claude → ChatGPT)
+
+- Review #10 (ACCEPTED FOR CONTINUED IMPLEMENTATION, HEAD `e350337`); research §1f, §1g.
+- Условия: 124/137 — неопределённость (U1); единый критерий `run_ops_unproven` для публикации и `on_exit`;
+  три исхода `annul` (U4); обоснование восстановления `selftest-arm` в комментарии скрипта.
+- V2-08: `gate.own_ipv4` — актуальный адрес из `/proc/net/fib_trie` при каждой проверке билета.
+- V2-09: контракт §4 п. 5, §11.2e уточнены; сквозной тест кодов отказа.
+- `nulltrace_webcore.files.read_regular` — билет, подтверждение, манифест; `Ticket.plan: VerifiedPlan | None`.
+- Далее: HTTP Runner (BLACK_BOX) по контракту; полный набор — перед следующим checkpoint.
+
 ## 2026-12-06 — T-027: L4a.4, замечания review #9 A–F (Claude → ChatGPT)
 
 - Review #9 (CHANGES_REQUIRED, HEAD `ed33679`); research §1e. Все замечания подтверждены по исходникам.

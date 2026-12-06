@@ -2,7 +2,11 @@
 
 Каталог подтверждений смонтирован только для чтения; билет выпускает оператор (`area-check.sh arm`).
 Все операции — чтение небольших файлов с ограничением размера: под блокировкой движка нет сетевых и
-неограниченных по времени операций (review #5).
+неограниченных по времени операций (review #5). Билет и подтверждение — только обычные файлы
+(`nulltrace_webcore.files.read_regular`: ссылка, FIFO, каталог — отказ; FIFO не блокирует
+движок; review #8).
+Свой адрес в сети области — актуальный IPv4 из таблицы локальных адресов ядра при каждой проверке
+(`own_ipv4`, V2-08), не кэш и не `/etc/hosts`.
 
 `verify` — проверка без побочных эффектов, результат — снимок (`Ticket.snapshot`: SHA-256 файла
 билета и файла подтверждения). `consume` повторяет все проверки непосредственно перед запуском,
@@ -14,33 +18,48 @@ from __future__ import annotations
 
 import dataclasses
 import datetime
+import ipaddress
 import os
 import time
 import uuid
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
+from nulltrace_webcore.files import FileReadError, read_regular
 from nulltrace_webcore.protocol import Admit, ErrorCode, Job, loads_strict
 from nulltrace_webcore.ticket import AreaTicket, TicketError, file_digest, parse_ticket
 
 from nulltrace_webexec.engine import Ticket
 
+if TYPE_CHECKING:
+    from nulltrace_webexec.stand import VerifiedPlan
+
 ATTEST_FRESH_S = 900  # подтверждение для допуска и исполнения — не старше (контракт §7 п. 1)
 MAX_USED = 1000
 MAX_ATTEST_BYTES = 64 * 1024
+MAX_TICKET_BYTES = 4096
 CLOCK_SKEW_S = 5  # билет выпущен на том же хосте: допуск расхождения часов контейнера и хоста
 MARKER_PREFIXES = ("unclean-", "pending-")  # неподтверждённая очистка / незавершённая операция
 UNCONFIRMED = ErrorCode.AREA_UNCONFIRMED
 
 
 def _read(path: Path, limit: int) -> bytes | None:
+    """Файл `/proc` (псевдофайл) не больше лимита; ошибка — None."""
     try:
         with path.open("rb") as fh:
             data = fh.read(limit + 1)
     except OSError:
         return None
     return data if len(data) <= limit else None
+
+
+def _read_file(path: Path, limit: int) -> bytes | None:
+    """Билет или подтверждение: только обычный файл не больше лимита; иначе None (fail-closed)."""
+    try:
+        return read_regular(path, limit)
+    except (OSError, FileReadError):
+        return None
 
 
 def _iso(value: Any) -> float | None:
@@ -114,8 +133,8 @@ class TicketVerifier:
     def _load(self, purpose: str, subject: tuple[str, str]) -> tuple[AreaTicket, str] | None:
         if self._markers_present():
             return None
-        raw = _read(self._dir / f"{self._area}.ticket.json", 4096)
-        attest = _read(self._dir / f"{self._area}.json", MAX_ATTEST_BYTES)
+        raw = _read_file(self._dir / f"{self._area}.ticket.json", MAX_TICKET_BYTES)
+        attest = _read_file(self._dir / f"{self._area}.json", MAX_ATTEST_BYTES)
         if raw is None or attest is None:
             return None
         try:
@@ -162,6 +181,33 @@ class TicketVerifier:
         )
 
 
+def own_ipv4(proc: Path = Path("/proc")) -> str | None:
+    """Актуальный IPv4 исполнителя в сети области (V2-08): единственный локальный адрес вне
+    127.0.0.0/8.
+
+    Источник — таблица маршрутизации ядра своего сетевого пространства (`/proc/net/fib_trie`, записи
+    `/32 host LOCAL`), читается при каждой проверке. Нет адреса, адресов несколько или таблица не
+    прочитана — неопределённость, None (билет не принимается).
+    """
+    data = _read(proc / "net/fib_trie", 256 * 1024)
+    if data is None:
+        return None
+    found: set[ipaddress.IPv4Address] = set()
+    last: str | None = None
+    for line in data.decode("ascii", "replace").splitlines():
+        text = line.strip()
+        if text.startswith("|-- "):
+            last = text[4:]
+        elif text == "/32 host LOCAL" and last is not None:
+            try:
+                addr = ipaddress.IPv4Address(last)
+            except ValueError:
+                return None
+            if not addr.is_loopback:
+                found.add(addr)
+    return str(found.pop()) if len(found) == 1 else None
+
+
 def netns_isolated(proc: Path = Path("/proc")) -> bool:
     """Проверка своего сетевого пространства по критерию area-check (`probe.py route`, `ipv6`).
 
@@ -200,7 +246,7 @@ def netns_isolated(proc: Path = Path("/proc")) -> bool:
 class StandChecks(Protocol):
     """Независимая сверка по своему манифесту (`stand.TrustedStand`)."""
 
-    def check_job(self, job: Job) -> ErrorCode | object: ...
+    def check_job(self, job: Job) -> ErrorCode | VerifiedPlan: ...
 
     def check_admit(self, request: Admit) -> ErrorCode | str: ...
 

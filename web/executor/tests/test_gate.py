@@ -15,6 +15,7 @@ from nulltrace_webcore.ticket import build_ticket, file_digest
 
 from nulltrace_webexec import gate as g
 from nulltrace_webexec.engine import EngineConfig, Ticket, WebEngine
+from nulltrace_webexec.stand import VerifiedPlan
 from tests.test_engine import FakeRunner, finish, make_job, op, submit
 
 NOW = 1_800_000_000.0
@@ -311,6 +312,12 @@ def test_netns_check_reads_proc(tmp_path: Path) -> None:
 # --- интеграция с движком ----------------------------------------------------------------------
 
 
+def fake_plan(job: p.Job) -> VerifiedPlan:
+    return VerifiedPlan(
+        str(job.audit_id), job.plan_digest, "catalog", MANIFEST, "http", "stand", 8080, 65536, ()
+    )
+
+
 class FakeStand:
     """Сверка по манифесту (`stand.TrustedStand`): план — метка задания; отказ — `reason`."""
 
@@ -318,8 +325,8 @@ class FakeStand:
         self.reason = reason
         self.rsd = rsd or "sha256:" + "e" * 64
 
-    def check_job(self, job: p.Job) -> p.ErrorCode | object:
-        return self.reason or ("plan", job.audit_id)
+    def check_job(self, job: p.Job) -> p.ErrorCode | VerifiedPlan:
+        return self.reason or fake_plan(job)
 
     def check_admit(self, request: p.Admit) -> p.ErrorCode | str:
         return self.reason or self.rsd
@@ -387,7 +394,7 @@ def test_runner_gets_verified_plan_and_ticket_stand_address(area: Area) -> None:
     area.arm(uuid.uuid4(), stand_address="172.30.0.9")
     finish(engine, runner)
     (ticket,) = runner.tickets
-    assert ticket.plan == ("plan", job.audit_id)
+    assert ticket.plan == fake_plan(job)
     assert ticket.stand_address == "172.30.0.2"
 
 
@@ -400,3 +407,181 @@ def test_commit_refuses_snapshot_without_plan(area: Area) -> None:
     bare = Ticket(ticket.ticket_id, ticket.snapshot, ticket.stand_address)
     assert gate.commit(job, bare) is p.ErrorCode.AREA_UNCONFIRMED
     assert gate.commit(job, ticket) is None
+
+
+# --- V2-08: свой IPv4 — актуальный адрес из таблицы ядра при каждой проверке ---
+
+
+def fib_trie(*addresses: str) -> str:
+    """Фрагмент /proc/net/fib_trie сетевого пространства контейнера: lo и адреса области."""
+    lines = [
+        "Main:",
+        "  +-- 0.0.0.0/0 3 0 5",
+        "     +-- 127.0.0.0/8 2 0 2",
+        "        |-- 127.0.0.1",
+        "           /32 host LOCAL",
+        "        |-- 127.255.255.255",
+        "           /32 link BROADCAST",
+        "     +-- 172.30.0.0/16 2 0 2",
+    ]
+    for addr in addresses:
+        lines += [f"        |-- {addr}", "           /32 host LOCAL"]
+    lines += ["        |-- 172.30.255.255", "           /32 link BROADCAST", "Local:"]
+    for addr in addresses:  # та же запись в таблице Local — не второй адрес
+        lines += [f"        |-- {addr}", "           /32 host LOCAL"]
+    return "\n".join(lines) + "\n"
+
+
+def proc_with(root: Path, *addresses: str) -> Path:
+    (root / "net").mkdir(parents=True, exist_ok=True)
+    (root / "net/fib_trie").write_text(fib_trie(*addresses))
+    return root
+
+
+def test_own_ipv4_reads_kernel_table(tmp_path: Path) -> None:
+    assert g.own_ipv4(proc_with(tmp_path / "one", EXECUTOR_IP)) == EXECUTOR_IP
+    assert g.own_ipv4(proc_with(tmp_path / "none")) is None  # только loopback
+    assert g.own_ipv4(proc_with(tmp_path / "two", EXECUTOR_IP, "172.30.0.9")) is None
+    assert g.own_ipv4(tmp_path / "missing") is None  # таблица не прочитана
+    broken = proc_with(tmp_path / "broken")
+    (broken / "net/fib_trie").write_text("        |-- not-an-ip\n           /32 host LOCAL\n")
+    assert g.own_ipv4(broken) is None
+
+
+def test_own_address_change_after_start_refuses_ticket(area: Area, tmp_path: Path) -> None:
+    """Регрессия V2-08: адрес сменился после старта — билет со старым адресом отклоняется."""
+    proc = proc_with(tmp_path / "proc", EXECUTOR_IP)
+    v = g.TicketVerifier(
+        area.dir,
+        area="catalog",
+        stand_id="catalog",
+        manifest_digest=MANIFEST,
+        instance=area.instance,
+        own_address=lambda: g.own_ipv4(proc),
+        netns_ok=lambda: True,
+        now=area.clock,
+    )
+    audit = uuid.uuid4()
+    area.arm(audit)
+    assert isinstance(v.verify("execute", subject(audit)), Ticket)
+    (proc / "net/fib_trie").write_text(fib_trie("172.30.0.7"))  # переподключение: новый адрес
+    assert v.verify("execute", subject(audit)) is p.ErrorCode.AREA_UNCONFIRMED
+    (proc / "net/fib_trie").write_text(fib_trie(EXECUTOR_IP, "172.30.0.7"))  # неопределённость
+    assert v.verify("execute", subject(audit)) is p.ErrorCode.AREA_UNCONFIRMED
+    (proc / "net/fib_trie").write_text(fib_trie(EXECUTOR_IP))
+    assert isinstance(v.verify("execute", subject(audit)), Ticket)
+
+
+# --- review #8: билет и подтверждение — только обычные файлы, ограниченное чтение ---
+
+
+@pytest.mark.parametrize("name", ["catalog.ticket.json", "catalog.json"])
+def test_ticket_files_must_be_regular(area: Area, tmp_path: Path, name: str) -> None:
+    audit = uuid.uuid4()
+    area.arm(audit)
+    v = area.verifier()
+    assert isinstance(v.verify("execute", subject(audit)), Ticket)
+    target = area.dir / name
+    saved = tmp_path / ("saved-" + name)
+    target.rename(saved)
+    target.mkdir()  # каталог вместо файла
+    assert v.verify("execute", subject(audit)) is p.ErrorCode.AREA_UNCONFIRMED
+    target.rmdir()
+    try:
+        target.symlink_to(saved)  # ссылка на корректный файл
+    except OSError:
+        pass  # символические ссылки недоступны (Windows без прав)
+    else:
+        assert v.verify("execute", subject(audit)) is p.ErrorCode.AREA_UNCONFIRMED
+        target.unlink()
+    saved.rename(target)
+    assert isinstance(v.verify("execute", subject(audit)), Ticket)
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="FIFO только в POSIX")
+@pytest.mark.parametrize("name", ["catalog.ticket.json", "catalog.json"])
+def test_fifo_does_not_block_engine(area: Area, name: str) -> None:
+    import threading
+
+    audit = uuid.uuid4()
+    area.arm(audit)
+    (area.dir / name).unlink()
+    os.mkfifo(area.dir / name)
+    result: list[object] = []
+    t = threading.Thread(
+        target=lambda: result.append(area.verifier().verify("execute", subject(audit))), daemon=True
+    )
+    t.start()
+    t.join(timeout=5)
+    assert not t.is_alive(), "чтение FIFO заблокировало проверку"
+    assert result == [p.ErrorCode.AREA_UNCONFIRMED]
+
+
+def test_oversized_ticket_refused(area: Area) -> None:
+    audit = uuid.uuid4()
+    area.arm(audit)
+    path = area.dir / "catalog.ticket.json"
+    path.chmod(0o644)
+    path.write_bytes(path.read_bytes() + b" " * g.MAX_TICKET_BYTES)
+    assert area.verifier().verify("execute", subject(audit)) is p.ErrorCode.AREA_UNCONFIRMED
+
+
+# --- V2-09: коды отказа route_ids от кадра до ответа ---
+
+
+def raw_reply(engine: WebEngine, request: dict[str, Any]) -> dict[str, Any]:
+    from nulltrace_webexec.dispatch import handle_raw
+
+    frame = (json.dumps(request, separators=(",", ":")) + "\n").encode("utf-8")
+    reply: dict[str, Any] = json.loads(handle_raw(engine, frame))
+    return reply
+
+
+@pytest.mark.parametrize(
+    ("route_ids", "code"),
+    [
+        ([], "BAD_REQUEST"),  # пусто — кодек
+        (["home", "home"], "BAD_REQUEST"),  # повтор — кодек
+        ([f"r{i}" for i in range(201)], "BAD_REQUEST"),  # > 200 — кодек
+        (["home", "Bad Id"], "BAD_REQUEST"),  # не по формату — кодек
+        ("home", "BAD_REQUEST"),  # не массив — кодек
+        (["home", "admin-panel"], "UNKNOWN_ROUTE"),  # допустимый список, маршрута нет в манифесте
+    ],
+)
+def test_route_ids_refusal_codes_end_to_end(area: Area, route_ids: Any, code: str) -> None:
+    from nulltrace_webexec.stand import TrustedStand
+    from tests.test_stand import CATALOG, MANIFEST_DIGEST, POLICIES, expected_plan
+
+    gate = g.AreaGate(area.verifier(), TrustedStand.load(CATALOG, POLICIES))
+    cfg = EngineConfig("catalog", POLICIES, "web-executor-0.2.0", 10)
+    engine = WebEngine(cfg, gate, FakeRunner(), instance=area.instance)
+    job = {
+        "audit_id": str(uuid.uuid4()),
+        "mode": "BLACK_BOX",
+        "stand_id": "catalog",
+        "manifest_digest": MANIFEST_DIGEST,
+        "policy_version": "web-policy/1",
+        "plan_digest": expected_plan(("home",)),
+        "route_ids": route_ids,
+        "secret_slot": None,
+    }
+    submit_reply = raw_reply(
+        engine, {"v": 2, "op": "submit", "instance": str(area.instance), "job": job}
+    )
+    assert (submit_reply["ok"], submit_reply["error"]) == (False, code)
+    admit_reply = raw_reply(
+        engine,
+        {
+            "v": 2,
+            "op": "admit",
+            "revision_id": str(uuid.uuid4()),
+            "stand_id": "catalog",
+            "manifest_digest": MANIFEST_DIGEST,
+            "policy_version": "web-policy/1",
+            "route_ids": route_ids,
+        },
+    )
+    if code == "BAD_REQUEST":
+        assert (admit_reply["ok"], admit_reply["error"]) == (False, code)
+    else:  # admit отвечает решением, а не ошибкой запроса
+        assert (admit_reply["admitted"], admit_reply["reason"]) == (False, code)

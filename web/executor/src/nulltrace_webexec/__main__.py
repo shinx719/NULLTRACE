@@ -19,7 +19,6 @@ from __future__ import annotations
 import logging
 import os
 import signal
-import socket
 import sys
 import threading
 import uuid
@@ -30,7 +29,7 @@ from nulltrace_webcore.manifest import ManifestError
 from nulltrace_webcore.protocol import ID_RE, Job, ResultError, State
 
 from nulltrace_webexec.engine import EngineConfig, RunReport, Ticket, WebEngine
-from nulltrace_webexec.gate import AreaGate, TicketVerifier, netns_isolated
+from nulltrace_webexec.gate import AreaGate, TicketVerifier, netns_isolated, own_ipv4
 from nulltrace_webexec.instance_lock import InstanceLock, InstanceLockError
 from nulltrace_webexec.lifecycle import finish_shutdown
 from nulltrace_webexec.server import WebSocketServer
@@ -49,15 +48,6 @@ log = logging.getLogger("nulltrace_webexec")
 def refuse_run(_job: Job, _ticket: Ticket, _stop: threading.Event, _progress: object) -> RunReport:
     """HTTP Runner не подключён: недостижимо (движок не готов); отказ без сетевых операций."""
     return RunReport(State.FAILED, ResultError.INTERNAL, 0, 0)
-
-
-def own_address() -> str | None:
-    """Свой IPv4 в сети области — один раз при старте (из /etc/hosts контейнера, без сети).
-    Не определён — None: билеты не принимаются (адрес в билете не совпадёт)."""
-    try:
-        return socket.gethostbyname(socket.gethostname())
-    except OSError:
-        return None
 
 
 def main() -> int:
@@ -95,14 +85,13 @@ def main() -> int:
         stand_id, POLICY_VERSIONS, ENGINE_VERSION, STOP_GRACE_S, available=lambda: False
     )
     instance = uuid.uuid4()  # новый при каждом запуске (C1); билеты привязаны к нему
-    own = own_address()
     verifier = TicketVerifier(
         Path(os.environ.get("WEB_EXECUTOR_ATTEST_DIR", DEFAULT_ATTEST_DIR)),
         area=area,
         stand_id=stand_id,
         manifest_digest=stand.manifest_digest,
         instance=instance,
-        own_address=lambda: own,
+        own_address=own_ipv4,  # актуальный адрес при каждой проверке (V2-08)
         netns_ok=netns_isolated,
     )
     engine = WebEngine(config, AreaGate(verifier, stand), refuse_run, instance=instance)

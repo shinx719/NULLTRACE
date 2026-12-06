@@ -18,7 +18,7 @@ import time
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 from nulltrace_webcore.protocol import (
     MAX_RECORDS,
@@ -33,6 +33,10 @@ from nulltrace_webcore.protocol import (
     State,
     Submit,
 )
+
+# Только для проверки типов: во время выполнения движок не зависит от модуля стенда (review #8).
+if TYPE_CHECKING:
+    from nulltrace_webexec.stand import VerifiedPlan
 
 log = logging.getLogger("nulltrace_webexec.engine")
 
@@ -55,7 +59,7 @@ class Ticket:
     ticket_id: str
     snapshot: str  # отпечаток проверенного содержимого билета
     stand_address: str | None = None  # ожидаемый IPv4 стенда из проверенного билета
-    plan: object | None = None  # проверенный шлюзом план (`stand.VerifiedPlan`)
+    plan: VerifiedPlan | None = None  # проверенный шлюзом план (review #8: тип без цикла импорта)
 
 
 # Прогон задания: (задание, потреблённый снимок допуска, событие остановки, отчёт о ходе (done,

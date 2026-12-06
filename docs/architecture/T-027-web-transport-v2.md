@@ -87,8 +87,10 @@ web-executor (обязательное требование).
    срок подтверждения области на ответ для известного `audit_id` не влияют.
 4. `SHUTTING_DOWN`; заполнена таблица заданий → `CAPACITY_EXHAUSTED` (§6).
 5. Независимая проверка задания: `policy_version` ∈ поддерживаемых — **до** digest (`POLICY_UNSUPPORTED`);
-   `stand_id` (`STAND_MISMATCH`); `manifest_digest` (`MANIFEST_MISMATCH`); `route_ids` 1–200, без повторов, из манифеста
-   (`UNKNOWN_ROUTE`); `mode` = `BLACK_BOX`, `secret_slot` = `null` (`MODE_NOT_SUPPORTED`); пересчитанный `plan_digest`
+   `stand_id` (`STAND_MISMATCH`); `manifest_digest` (`MANIFEST_MISMATCH`); `route_ids` — каждый из своего манифеста
+   (`UNKNOWN_ROUTE`). Структурно недопустимый список (не массив, пусто, > 200, повтор, идентификатор не по формату)
+   отклоняет кодек протокола раньше — `BAD_REQUEST` (п. 1; review #8, V2-09);
+   `mode` = `BLACK_BOX`, `secret_slot` = `null` (`MODE_NOT_SUPPORTED`); пересчитанный `plan_digest`
    (`PLAN_MISMATCH`).
 6. Подтверждение области и билет исполнения (§7) → `AREA_UNCONFIRMED`.
 7. Активный прогон → `BUSY`; движок не готов → `ENGINE_UNAVAILABLE`.
@@ -286,7 +288,11 @@ T-027 — `null` (web-zap не подключается), `issued_at`/`expires_a
 `attestation_digest` — SHA-256 байтов файла подтверждения. Шлюз исполнителя — `nulltrace_webexec.gate`
 (`TicketVerifier`, `AreaGate`): маркеры `unclean-*`/`pending-*` или нечитаемый каталог — отказ; подтверждение не
 старше 900 с и не истекло, с тем же отпечатком; допуск расхождения часов — 5 с; локальная проверка
-`/proc/net/route` и `disable_ipv6`. Сверка задания по манифесту — §11.2e.
+`/proc/net/route` и `disable_ipv6`. Билет и подтверждение — только обычные файлы, читаются не больше лимита + 1 байт
+(`nulltrace_webcore.files.read_regular`: ссылка, FIFO, каталог — отказ; FIFO не блокирует движок; review #8).
+`executor_address` билета сверяется с **актуальным** IPv4 исполнителя при каждой проверке (`gate.own_ipv4`:
+единственный локальный адрес вне 127.0.0.0/8 из `/proc/net/fib_trie`; нет адреса, несколько или таблица не
+прочитана — отказ; не кэш при старте и не `/etc/hosts`; V2-08). Сверка задания по манифесту — §11.2e.
 
 **11.2c. Контейнер исполнителя (review #5 п. 2).** `python -m nulltrace_webexec` (скрипт `nulltrace-web-executor`):
 доверенный манифест (§11.2e) → блокировка экземпляра `executor.lock` → движок с `AreaGate` (до §11.2e —
@@ -322,8 +328,8 @@ ROUTE_SET_DIGEST`: прежний билет удаляется сразу; ар
 (`nulltrace_webexec.stand.TrustedStand`; `read_document`: обычный файл — не ссылка, FIFO или каталог; читается не
 больше 256 КиБ + 1 байт; строгий JSON; чрезмерная вложенность — отказ). `stand_id` манифеста ≠ `WEB_EXECUTOR_STAND_ID`
 или манифест не загружен — процесс не запускается (код 2). Сверка `submit` — порядок §4 п. 5: `policy_version` до
-digest → `stand_id` → `manifest_digest` → `route_ids` по своему манифесту (пусто, повтор, > 200, неизвестный —
-`UNKNOWN_ROUTE`) → `mode` = BLACK_BOX и `secret_slot` = null (`MODE_NOT_SUPPORTED`) → план строится ядром
+digest → `stand_id` → `manifest_digest` → `route_ids` по своему манифесту (неизвестный в допустимом списке —
+`UNKNOWN_ROUTE`; пусто, повтор, > 200 — уже `BAD_REQUEST` кодека, V2-09) → `mode` = BLACK_BOX и `secret_slot` = null (`MODE_NOT_SUPPORTED`) → план строится ядром
 (`nulltrace_webcore.plan`) в порядке манифеста, `plan_digest` пересчитывается и сравнивается (`PLAN_MISMATCH`). `admit` —
 те же первые проверки и `route_set_digest`, вычисленный исполнителем (субъект билета `admit`). Ошибки ядра отображаются
 только в коды протокола v2. Затем — билет (§11.2b). `check` возвращает снимок допуска `engine.Ticket` (билет,
