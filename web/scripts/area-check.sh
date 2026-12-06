@@ -1467,7 +1467,8 @@ cmd_selftest_arm() {
   if [ "${res}" = "COMPLETED None 1/1" ]; then echo "OK:   result: COMPLETED, 1/1 (DNS 127.0.0.11 = адрес стенда из билета)"
   else echo "FAIL: result: ${res}"; ST_FAILS=$((ST_FAILS + 1)); fi
   hits_equal "один шаг — ровно один запрос к стенду" "$((hits0 + 1))"
-  if docker logs "${st_id}" 2>&1 | grep '^request ' | tail -n 1 | grep -qx 'request GET / 200'; then
+  # HEALTHCHECK стенда (GET /healthz каждые 5 с) исключается, как и в stand_hits.
+  if docker logs "${st_id}" 2>&1 | grep '^request ' | grep -v '^request GET /healthz ' | tail -n 1 | grep -qx 'request GET / 200'; then
     echo "OK:   стенд получил запрос плана: GET / 200"
   else echo "FAIL: последний запрос стенда — не GET / 200"; ST_FAILS=$((ST_FAILS + 1)); fi
   ask "ACCEPTED COMPLETED duplicate" "submit: повтор — duplicate, повторного запуска нет" submit "$(submit_req "${inst}" "${job}" "${plan_home}" '["home"]')"
