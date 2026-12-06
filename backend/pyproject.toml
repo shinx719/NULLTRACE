@@ -69,6 +69,6 @@ strict = true
 files = ["src", "tests"]
 
 [tool.uv.sources]
-# Общий код v0.2.0 (T-027): манифест, план, протокол v2. В образе — дополнительный контекст сборки
-# `webcore` (compose.yaml), скопированный в /web/core.
+# Общий код v0.2.0 (T-027): манифест, план, протокол v2. В образе — /web/core из контекста сборки
+# (корень репозитория, backend/Dockerfile.dockerignore).
 nulltrace-webcore = { path = "../web/core" }
