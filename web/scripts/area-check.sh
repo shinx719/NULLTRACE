@@ -10,6 +10,7 @@
 #   bash web/scripts/area-check.sh selftest              # обе области, ослабления, аннулирование, отказы
 #   bash web/scripts/area-check.sh selftest-interrupt    # прерывание selftest (INT, TERM) не оставляет ресурсов
 #   bash web/scripts/area-check.sh selftest-arm          # билет: выпуск, приём исполнителем, отказы
+#   bash web/scripts/area-check.sh selftest-units        # без Docker: журнал, конечная точка CLI, перезапуск демона
 #   bash web/scripts/area-check.sh cleanup               # удалить остатки после аварийного завершения
 #
 # check:
@@ -37,8 +38,9 @@
 # (целостность файла, срок, структура, отпечаток, события Docker после начала проверки) и живые проверки
 # маршрута и IPv6 внутри каждого участника. Любое несоответствие — файл удаляется, код 1.
 #
-# AREA_CHECK_FAULT=control|decoy|dns|pending|unclean-write|annul|publish — внедрение отказа контрольной проверки, записи
-# маркера/диагностики (L4a.3), удаления или публикации билета (L4a.4; только для тестов); может лишь
+# AREA_CHECK_FAULT=control|decoy|dns|pending|unclean-write|annul|annul-nomarker|publish — внедрение отказа контрольной
+# проверки, записи маркера/диагностики (L4a.3), удаления, маркера аннулирования или публикации билета (L4a.4; только
+# для тестов); может лишь
 # привести к отказу (код 2), но не к выдаче подтверждения.
 #
 # Участник executor — фактический web-executor с закрытым шлюзом (T-027): сетевые проверки выполняются
@@ -74,12 +76,15 @@
 # исполнитель не принимает билет. up, down, check, verify, arm, cleanup и selftest выполняются по одному (flock
 # ${ATTEST_DIR}/area-check.lock).
 # L4a.4: маркер — журнал операций (op-start до запроса, op-end после ответа) с исходной конечной точкой Docker и
-# демоном (pid, время запуска); при неподтверждённой очистке он остаётся рядом с файлом диагностики.
+# демоном (pid, время запуска); при неподтверждённой очистке он остаётся рядом с файлом диагностики. Маркер пишут
+# check, selftest и самостоятельные up, down, cleanup (review #9 A). При выходе и в cleanup — один критерий
+# доказанного завершения (journal_verdict: структура маркера и журнала, op-end у каждой операции, без тайм-аутов).
 # Восстановление — `cleanup`: удаляет ресурсы; маркер снимает, только если завершение ДОКАЗАНО: (1) все ресурсы
-# проверок и областей прочитаны без ошибок и их нет; (2) поля маркера корректны (отсутствующие или некорректные — не
+# проверок и областей прочитаны без ошибок и их нет; (2) маркер структурно корректен (journal_verdict; иначе — не
 # доказательство); (3) прогон завершён: нет его основного процесса (pid и время запуска), процессов с идентификатором
 # прогона (обёртки docker) и не занята его блокировка; (4) CLI обращается к исходной конечной точке; (5) у каждой
-# операции журнала есть op-end и тайм-аутов нет — иначе (обёртка убита до записи, тайм-аут) только перезапуск
+# операции журнала есть op-end и тайм-аутов нет (конечная точка — по разрешению самого CLI; DOCKER_HOST вместе с
+# DOCKER_CONTEXT — неопределённость) — иначе (обёртка убита до записи, тайм-аут) только перезапуск
 # ИСХОДНОГО демона (записанный демон не работает, конечную точку обслуживает демон, запущенный позже) или процедура
 # оператора после проверки: AREA_CHECK_ACK_UNCONFIRMED=<прогон> bash web/scripts/area-check.sh cleanup. Файл
 # диагностики без журнала — только решение оператора. Сериализация (fd 9) переменными окружения не отменяется;
@@ -138,28 +143,84 @@ docker() {
 op_timeouts() {  # число операций, прерванных тайм-аутом, в файле (по умолчанию — текущего прогона)
   local n; n="$(grep -c '^timeout: ' "${1:-${OP_TIMEOUTS}}" 2>/dev/null)"; echo "${n:-0}"
 }
-# L4a.4: операции журнала без доказанного завершения — начатые без `op-end` и прерванные тайм-аутом; файл не
-# читается — пусто (не число: не доказательство).
-op_unproven() {
-  [ -r "$1" ] || return 0
-  awk '/^op-start: /{s[$2]=1} /^op-end: /{e[$2]=1} /^timeout: /{n++} END{for (k in s) if (!(k in e)) n++; print n+0}' "$1" 2>/dev/null
+# L4a.4 (review #9 C): единый вердикт по маркеру pending прогона — для on_exit и cleanup. Вывод: `OK <N>` (N —
+# операции без доказанного завершения: начатые без `op-end` и прерванные тайм-аутом) или `BAD <причина>`.
+# Структура: первая строка — заголовок; поля run, epoch, pid, pidstart, lock, endpoint, daemon — каждое ровно один раз,
+# до журнала, в формате (run — имя прогона, pid — из имени, lock — /tmp/<прогон>.lock, endpoint — без пробелов,
+# daemon — `<pid> <время>` или `unknown`); затем только `op-start: <id> docker ...` (id уникален),
+# `op-end: <id> <код>` (ровно одна на начатую операцию, после неё) и `timeout: ...`. Иное — BAD (не доказательство).
+journal_verdict() {  # файл, прогон
+  local v
+  if [ -f "$1" ] && [ -r "$1" ] && v="$(awk -v run="$2" '
+    function setbad(x) { if (bad == "") bad = x }
+    NR == 1 { if ($0 != "area-check: незавершённая изменяющая операция") setbad("заголовок"); next }
+    /^(run|epoch|pid|pidstart|lock|endpoint|daemon): / {
+      k = substr($0, 1, index($0, ":") - 1); v = substr($0, length(k) + 3)
+      if (k in f) setbad("поле " k " повторяется"); if (ops) setbad("поле " k " после журнала"); f[k] = v; next }
+    /^op-start: [0-9]+-[0-9]+ docker( |$)/ {
+      ops = 1; if ($2 in s) setbad("повтор op-start"); s[$2] = 1; next }
+    /^op-end: [0-9]+-[0-9]+ [0-9]+$/ {
+      ops = 1; if (!($2 in s)) setbad("op-end без op-start"); if ($2 in e) setbad("повтор op-end"); e[$2] = 1; next }
+    /^timeout: / { ops = 1; n++; next }
+    { setbad("посторонняя строка " NR) }
+    END {
+      p = run; sub(/.*-/, "", p)
+      if (bad == "") {
+        if (run !~ /^nt-v02dev-areacheck-[0-9]+$/ || f["run"] != run) bad = "run"
+        else if (f["epoch"] !~ /^[0-9]+$/) bad = "epoch"
+        else if (f["pid"] != p) bad = "pid"
+        else if (f["pidstart"] !~ /^[0-9]+$/) bad = "pidstart"
+        else if (f["lock"] != "/tmp/" run ".lock") bad = "lock"
+        else if (f["endpoint"] !~ /^[^ ]+$/) bad = "endpoint"
+        else if (f["daemon"] != "unknown" && f["daemon"] !~ /^[0-9]+ [0-9]+$/) bad = "daemon"
+      }
+      if (bad != "") { print "BAD " bad; exit }
+      for (k in s) if (!(k in e)) n++
+      print "OK " n + 0
+    }' "$1" 2>/dev/null)" && [[ "${v}" =~ ^(OK\ [0-9]+|BAD\ .+)$ ]]; then
+    echo "${v}"
+  else
+    echo "BAD журнал не читается"
+  fi
 }
 project() { echo "nulltrace-v02dev-area-$1"; }
 manifest_of() { echo "${MANIFEST_OVERRIDE:-web/stands/$1/manifest.json}"; }
 attest_file() { echo "${ATTEST_DIR}/$1.json"; }
 ticket_file() { echo "${ATTEST_DIR}/$1.ticket.json"; }
-# Подтверждение и билет области. Удаление не удалось (файл остался) — маркер unclean-annul-<область>-<прогон>.txt:
-# исполнитель не принимает билет, check и arm отказывают; снимает cleanup, когда файлов области больше нет (review #6).
+# Аннулирование области: подтверждение и билет. Постусловие — обоих файлов нет (review #9 E). Иначе:
+#  1) маркер unclean-annul-<область>-<прогон>.txt: исполнитель не принимает билет, check и arm отказывают; снимает
+#     cleanup, когда файлов области больше нет (review #6) — код 0 (безопасное состояние установлено);
+#  2) маркер не записан — исполнитель области останавливается: билет привязан к instance, который меняется при каждом
+#     запуске, — прежний билет больше не принимается; остановка проверяется (контейнер не работает). Защитная
+#     операция не создаёт ресурсов и выполняется даже без маркера pending. Код 1 — требуется оператор.
+# AREA_CHECK_FAULT=annul — файлы не удаляются; annul-nomarker — файлы не удаляются и маркер не записывается.
 annul() {
   local a="$1" m
-  [ "${FAULT}" = annul ] || rm -f "$(attest_file "${a}")" "$(ticket_file "${a}")" 2>/dev/null
+  case "${FAULT}" in annul|annul-nomarker) ;; *) rm -f "$(attest_file "${a}")" "$(ticket_file "${a}")" 2>/dev/null ;; esac
   [ -e "$(attest_file "${a}")" ] || [ -e "$(ticket_file "${a}")" ] || return 0
   m="${ATTEST_DIR}/unclean-annul-${a}-${TMP}.txt"
-  if { echo "area-check: аннулирование не удалось"; echo "kind: annul"; echo "area: ${a}"; echo "run: ${TMP}"; } >"${m}" 2>/dev/null; then
+  if [ "${FAULT}" != annul-nomarker ] \
+      && { echo "area-check: аннулирование не удалось"; echo "kind: annul"; echo "area: ${a}"; echo "run: ${TMP}"; } >"${m}" 2>/dev/null; then
     echo "ВНИМАНИЕ: подтверждение/билет ${a} не удалены — записан маркер ${m} (билет не принимается)" >&2
-  else
-    echo "ОШИБКА: подтверждение/билет ${a} не удалены и маркер не записан — каталог ${ATTEST_DIR} требует проверки оператором" >&2
+    return 0
   fi
+  rm -f "${m}" 2>/dev/null
+  if executor_stopped "${a}"; then
+    echo "ОШИБКА: подтверждение/билет ${a} не удалены и маркер не записан — исполнитель области остановлен" \
+      "(прежний билет не принимается); каталог ${ATTEST_DIR} требует проверки оператором" >&2
+  else
+    echo "ОШИБКА: подтверждение/билет ${a} не удалены, маркер не записан и остановка исполнителя не подтверждена —" \
+      "немедленно остановите область вручную (docker compose -p $(project "${a}") stop executor)" >&2
+  fi
+  return 1
+}
+executor_stopped() {  # область — остановить исполнителя и подтвердить, что он не работает (ошибка чтения — нет)
+  local DOCKER_OP_TIMEOUT_S=30 id st
+  dc "$1" stop -t 5 executor >/dev/null 2>&1
+  id="$(dc "$1" ps -aq executor 2>/dev/null)" || return 1
+  [ -n "${id}" ] || return 0  # контейнера исполнителя нет
+  st="$(docker inspect -f '{{.State.Running}}' "${id}" 2>/dev/null)" || return 1
+  [ "${st}" = false ]
 }
 dc() {
   local a="$1"; shift
@@ -266,15 +327,29 @@ own_run() {  # прогон, [время запуска из маркера]
   done
   return 1
 }
-# Конечная точка Docker, с которой работает CLI (DOCKER_HOST или текущий контекст); не определена — код 1.
+# Конечная точка Docker, с которой работает CLI (review #9 D): её разрешает сам CLI (`docker context inspect` без
+# имени — текущий контекст с учётом --host/DOCKER_HOST, DOCKER_CONTEXT, currentContext в DOCKER_CONFIG), правила не
+# воспроизводятся здесь. Неопределённость — код 1 (автоматическое восстановление запрещено):
+#  - заданы и DOCKER_HOST, и DOCKER_CONTEXT: документация CLI противоречит коду (таблица переменных — приоритет у
+#    DOCKER_CONTEXT; resolveContextName — у DOCKER_HOST; CLI 29.10.1 выбирает DOCKER_HOST) — зависит от версии;
+#  - ответ CLI — ошибка, пустой или не одна строка; задан DOCKER_HOST, а CLI сообщает другую точку.
 cli_endpoint() {
-  if [ -n "${DOCKER_HOST:-}" ]; then echo "${DOCKER_HOST}"; return 0; fi
-  local h; h="$(command docker context inspect --format '{{.Endpoints.docker.Host}}' 2>/dev/null)" && [ -n "${h}" ] && echo "${h}"
+  local h
+  [ -z "${DOCKER_HOST:-}" ] || [ -z "${DOCKER_CONTEXT:-}" ] || return 1
+  h="$(command docker context inspect --format '{{.Endpoints.docker.Host}}' 2>/dev/null)" || return 1
+  [ -n "${h}" ] && [ "$(wc -l <<<"${h}")" -eq 1 ] || return 1
+  [ -z "${DOCKER_HOST:-}" ] || [ "${h}" = "${DOCKER_HOST}" ] || return 1
+  echo "${h}"
+}
+proc_epoch() {  # время запуска процесса (секунды эпохи); код 1 — процесса нет, 2 — время не определено
+  [ -e "/proc/$1" ] || return 1
+  local s; s="$(ps -o lstart= -p "$1" 2>/dev/null)" && [ -n "${s}" ] || return 2
+  date -d "${s}" +%s 2>/dev/null || return 2
 }
 daemon_identity() {  # «pid время_запуска» демона CLI; не определён — код 1
   local pid start
   pid="$(cli_daemon_pid)" || return 1
-  start="$(date -d "$(ps -o lstart= -p "${pid}")" +%s 2>/dev/null)" || return 1
+  start="$(proc_epoch "${pid}")" || return 1
   echo "${pid} ${start}"
 }
 
@@ -391,7 +466,18 @@ on_exit() {
   if [ "${SELFTEST_ACTIVE}" = 1 ]; then
     local a; for a in "${AREAS[@]}"; do cmd_down "${a}"; done
   fi
-  [ "$(op_timeouts)" -eq 0 ] || unclean+=("операции docker прерваны тайм-аутом: $(op_timeouts)")
+  # Тот же критерий доказанного завершения, что у cleanup (journal_verdict, review #9 B): маркер снимается, только
+  # если журнал корректен и все операции завершены (op-end, без тайм-аутов).
+  if [ "${RUN_MUTATES}" = 1 ]; then
+    local v; v="$(journal_verdict "${PENDING}" "${TMP}")"
+    case "${v}" in
+      "OK 0") ;;
+      OK\ *) unclean+=("операций без доказанного завершения (без op-end или тайм-аут): ${v#OK }") ;;
+      *) unclean+=("журнал операций некорректен: ${v#BAD }") ;;
+    esac
+  else
+    [ "$(op_timeouts)" -eq 0 ] || unclean+=("операции docker прерваны тайм-аутом: $(op_timeouts)")
+  fi
   if [ "${#unclean[@]}" -ne 0 ]; then
     [ -z "${CURRENT_AREA}" ] || annul "${CURRENT_AREA}"
     unclean_report "${unclean[@]}" || true
@@ -471,24 +557,25 @@ original_daemon_restarted() {  # epoch, «pid время_запуска» из �
   [[ "$2" =~ ^([0-9]+)\ ([0-9]+)$ ]] || return 1
   local opid="${BASH_REMATCH[1]}" ostart="${BASH_REMATCH[2]}"
   [ "$(cli_endpoint 2>/dev/null)" = "$3" ] || return 1
-  if ps -p "${opid}" >/dev/null 2>&1 && [ "$(date -d "$(ps -o lstart= -p "${opid}")" +%s 2>/dev/null)" = "${ostart}" ]; then
-    return 1  # исходный демон работает
-  fi
+  local st os=0; st="$(proc_epoch "${opid}")" || os=$?
+  [ "${os}" != 2 ] || return 1                              # время записанного процесса не определено
+  [ "${os}" = 1 ] || [ "${st}" != "${ostart}" ] || return 1  # исходный демон работает (pid и время те же)
   cur="$(daemon_identity)" || return 1
-  [ "${cur#* }" -gt "$1" ]
+  [[ "${cur}" =~ ^[0-9]+\ ([0-9]+)$ ]] && [ "${BASH_REMATCH[1]}" -gt "$1" ]
 }
 # Маркер прогона снимается, только если его завершение ДОКАЗАНО (L4a.4); отсутствие сведений — не доказательство:
-#  1) поля маркера pending корректны (run совпадает с именем файла, epoch/pid/pidstart — числа, pid — из имени прогона,
-#     lock — файл блокировки прогона, endpoint и daemon записаны) — иначе только решение оператора;
+#  1) маркер pending структурно корректен (journal_verdict: поля, их формат и единственность, журнал без дублей и
+#     лишних строк) — иначе только решение оператора;
 #  2) прогон завершён (run_alive) — пока жив, маркер не снимается ни при каком решении;
-#  3) CLI обращается к исходной конечной точке (ресурсы прочитаны у того же демона) — иначе только решение оператора;
-#  4) все операции журнала завершены (op-start с op-end, тайм-аутов нет) — иначе перезапуск исходного демона
+#  3) исходная конечная точка записана и CLI обращается к ней (ресурсы прочитаны у того же демона) — иначе только
+#     решение оператора;
+#  4) все операции журнала завершены (тот же вердикт, что в on_exit) — иначе перезапуск исходного демона
 #     (original_daemon_restarted) или решение оператора AREA_CHECK_ACK_UNCONFIRMED=<прогон>.
 # Файл диагностики unclean-<прогон>.txt без маркера pending (журнала нет) — только решение оператора. Все ресурсы
 # проверяются вызывающим (cmd_cleanup: resource_leftovers пуст, ошибок чтения нет). unclean-annul-<область>-* —
 # снимается, когда подтверждения и билета области больше нет.
 clear_markers() {
-  local m f r p u why ack epoch pid pidstart lock ep dm n rpid
+  local m f r p u why ack epoch pid pidstart ep dm n v
   while read -r m; do
     [ -n "${m}" ] || continue
     f="${m##*/}"
@@ -505,26 +592,27 @@ clear_markers() {
     [ "${f}" = "pending-${r}.txt" ] || [ ! -e "${p}" ] || continue  # прогон с журналом — решение по маркеру pending
     why=""; ack=0; [ "${AREA_CHECK_ACK_UNCONFIRMED:-}" != "${r}" ] || ack=1
     epoch="$(marker_field "${p}" epoch)"; pid="$(marker_field "${p}" pid)"; pidstart="$(marker_field "${p}" pidstart)"
-    lock="$(marker_field "${p}" lock)"; ep="$(marker_field "${p}" endpoint)"; dm="$(marker_field "${p}" daemon)"
-    rpid=""; [[ ! "${r}" =~ ^nt-v02dev-areacheck-([0-9]+)$ ]] || rpid="${BASH_REMATCH[1]}"
-    if [ -z "${rpid}" ]; then
+    ep="$(marker_field "${p}" endpoint)"; dm="$(marker_field "${p}" daemon)"; v=""
+    if ! [[ "${r}" =~ ^nt-v02dev-areacheck-[0-9]+$ ]]; then
       why="имя прогона некорректно"
     elif [ ! -f "${p}" ]; then
       why="журнала операций (pending-${r}.txt) нет — завершение не доказано"
-    elif [ "$(marker_field "${p}" run)" != "${r}" ] || ! [[ "${epoch}" =~ ^[0-9]+$ ]] || [ "${pid}" != "${rpid}" ] \
-        || ! [[ "${pidstart}" =~ ^[0-9]+$ ]] || [ "${lock}" != "/tmp/${r}.lock" ] || [ -z "${ep}" ] || [ -z "${dm}" ]; then
-      why="поля маркера отсутствуют или некорректны — не доказательство"
+    else
+      v="$(journal_verdict "${p}" "${r}")"  # тот же критерий, что в on_exit (review #9 B, C)
+      [[ "${v}" == OK\ * ]] || why="поля маркера отсутствуют или некорректны (${v#BAD }) — не доказательство"
     fi
+    # Прогон жив — маркер не снимается ни при каком решении (поля для проверки — первые вхождения, даже при BAD).
     if [ -f "${p}" ] && run_alive "${r}" "${pid}" "${pidstart}" "/tmp/${r}.lock"; then
       echo "cleanup: ${m}: прогон ${r} ещё выполняется (процесс или блокировка)" >&2; continue
     fi
-    if [ -z "${why}" ] && [ "$(cli_endpoint 2>/dev/null)" != "${ep}" ]; then
-      why="CLI обращается не к исходной конечной точке Docker (${ep}) — ресурсы прочитаны не у того демона"
+    if [ -z "${why}" ] && [ "${ep}" = unknown ]; then
+      why="исходная конечная точка Docker не была определена — ресурсы могли читаться не у того демона"
+    elif [ -z "${why}" ] && [ "$(cli_endpoint 2>/dev/null)" != "${ep}" ]; then
+      why="CLI обращается не к исходной конечной точке Docker (${ep}) или она не определена — ресурсы прочитаны не у того демона"
     fi
     if [ -z "${why}" ]; then
-      n="$(op_unproven "${p}")"
-      if ! [[ "${n}" =~ ^[0-9]+$ ]]; then why="журнал операций не читается"
-      elif [ "${n}" -ne 0 ] && ! original_daemon_restarted "${epoch}" "${dm}" "${ep}"; then
+      n="${v#OK }"
+      if [ "${n}" -ne 0 ] && ! original_daemon_restarted "${epoch}" "${dm}" "${ep}"; then
         why="${n} операций без доказанного завершения (обёртка убита до op-end или тайм-аут); исходный демон не перезапущен"
       fi
     fi
@@ -541,8 +629,12 @@ clear_markers() {
 cmd_cleanup() {
   set +e
   local a; for a in "${AREAS[@]}"; do cmd_down "${a}"; done
-  docker ps -aq --filter "label=${TEST_LABEL}" | xargs -r docker rm -f >/dev/null
-  docker network ls -q --filter "label=${TEST_LABEL}" | xargs -r docker network rm >/dev/null
+  # Удаление — через обёртку docker (журнал маркера, тайм-аут), не через xargs (review #9 A).
+  local ids
+  # shellcheck disable=SC2086 # списки идентификаторов
+  ids="$(docker ps -aq --filter "label=${TEST_LABEL}")" && [ -n "${ids}" ] && docker rm -f ${ids} >/dev/null
+  # shellcheck disable=SC2086
+  ids="$(docker network ls -q --filter "label=${TEST_LABEL}")" && [ -n "${ids}" ] && docker network rm ${ids} >/dev/null
   pkill -f "${CANARY_RE}"
   # Маркеры снимаются, только если ВСЕ ресурсы (проверок и областей, подтверждения, билеты, «канарейка») прочитаны
   # без ошибок и их нет, и завершение каждого прогона доказано (clear_markers).
@@ -562,7 +654,8 @@ cmd_check() {
   CURRENT_AREA="${a}"
   since="$(python3 -c 'import time; print(f"{time.time():.6f}")')"
   mkdir -p "${ATTEST_DIR}"
-  annul "${a}"  # аннулирование прежнего подтверждения и билета до новой проверки
+  # Аннулирование прежнего подтверждения и билета до новой проверки; не удалось — проверка не начинается.
+  annul "${a}" || { echo "НЕ ПОДТВЕРЖДЕНО (${a}): прежние подтверждение/билет не аннулированы" >&2; return 2; }
   if [ -n "$(cleanup_markers)" ]; then
     echo "НЕ ПОДТВЕРЖДЕНО (${a}): очистка прежней проверки не подтверждена ($(cleanup_markers | tr '\n' ' ')) — выполните cleanup" >&2
     return 2
@@ -751,9 +844,9 @@ cmd_arm() {
   local a="$1" purpose="$2" subject="$3" sdigest="$4" md json f tf tmp ex ex_ip st_ip stand_id fp inst out t0
   need_area "${a}"
   tf="$(ticket_file "${a}")"
-  [ "${FAULT}" = annul ] || rm -f "${tf}" 2>/dev/null
-  if [ -e "${tf}" ]; then  # прежний билет не удалён: маркер, чтобы исполнитель его не принял (review #6)
-    annul "${a}"; echo "ОТКАЗ arm (${a}): прежний билет не удалён — выполните cleanup" >&2; return 2
+  case "${FAULT}" in annul|annul-nomarker) ;; *) rm -f "${tf}" 2>/dev/null ;; esac
+  if [ -e "${tf}" ]; then  # прежний билет не удалён: аннулирование области (маркер или останов исполнителя)
+    annul "${a}" || true; echo "ОТКАЗ arm (${a}): прежний билет не удалён — выполните cleanup" >&2; return 2
   fi
   case "${purpose}" in admit|execute) ;; *) echo "arm: назначение — admit или execute" >&2; return 2 ;; esac
   if ! [[ "${subject}" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] \
@@ -769,7 +862,7 @@ cmd_arm() {
   md="$(python3 web/tools/stand_manifest.py digest "$(manifest_of "${a}")")" || return 2
   stand_id="$(json_get 'd["stand_id"]' < "$(manifest_of "${a}")")"
   json="$(python3 web/scripts/area_inspect.py inspect "$(project "${a}")" "${a}" "${md}")" \
-    || { annul "${a}"; echo "ОТКАЗ arm (${a}): состояние Docker получить невозможно" >&2; return 1; }
+    || { annul "${a}" || true; echo "ОТКАЗ arm (${a}): состояние Docker получить невозможно" >&2; return 1; }
   read -r ex ex_ip st_ip fp < <(python3 -c 'import json,sys
 d=json.load(sys.stdin); p={x["role"]: x for x in d["participants"]}
 print(p["executor"]["name"], p["executor"]["ip"], p["stand"]["ip"], d["fingerprint_digest"])' <<<"${json}") \
@@ -807,9 +900,11 @@ print(json.loads(raw)["ticket_id"])' "${a}" "${purpose}" "${inst}" "${stand_id}"
   # Состояние не изменилось с verify: нет новых маркеров, файл подтверждения тот же; затем атомарная публикация.
   if [ -n "$(cleanup_markers)" ] || [ "$(sha256sum "${f}" 2>/dev/null | cut -d' ' -f1)" != "${t0}" ] \
       || ! chmod 0444 "${tmp}" || [ "${FAULT}" = publish ] || ! mv -f "${tmp}" "${tf}"; then
-    rm -f "${tmp}" "${tmp}.id" "${tmp}.err" "${tf}" 2>/dev/null
-    [ ! -e "${tf}" ] || annul "${a}"
-    echo "ОТКАЗ arm (${a}): состояние изменилось или публикация не удалась" >&2; return 2
+    # Контракт аннулирования (review #9 E): отказ публикации аннулирует область — подтверждение и билет.
+    rm -f "${tmp}" "${tmp}.id" "${tmp}.err" 2>/dev/null
+    annul "${a}" || true
+    echo "ОТКАЗ arm (${a}): состояние изменилось или публикация не удалась — подтверждение и билет аннулированы, выполните check" >&2
+    return 2
   fi
   rm -f "${tmp}.err"
   echo "OK:   билет ${purpose} ${a}: ticket_id $(cat "${tmp}.id"), instance ${inst}, срок 120 с — ${tf}"
@@ -824,6 +919,15 @@ expect() {  # ожидаемый код, описание, команда...
   if [ "${got}" -eq "${want}" ]; then echo "OK:   ${what} (код ${got})"
   else echo "FAIL: ${what}: ожидался код ${want}, получен ${got}"; sed 's/^/      /' "/tmp/${TMP}.log"; ST_FAILS=$((ST_FAILS + 1)); fi
   grep -E '^(FAIL|INVALID|VALID|UNDETERMINED)|НЕ ПОДТВЕРЖДЕНО|ОТКАЗ' "/tmp/${TMP}.log" | head -n 3 | sed 's/^/      /' || true
+}
+expect_why() {  # ожидаемый код, описание, ожидаемая причина (фрагмент вывода), команда... (review #9 F)
+  local want="$1" what="$2" why="$3" got=0; shift 3
+  "$@" >"/tmp/${TMP}.log" 2>&1 || got=$?
+  if [ "${got}" -eq "${want}" ] && grep -qF -- "${why}" "/tmp/${TMP}.log"; then echo "OK:   ${what} (код ${got}: «${why}»)"
+  else
+    echo "FAIL: ${what}: код ${got} (ожидался ${want}), причина «${why}» $(grep -qF -- "${why}" "/tmp/${TMP}.log" && echo есть || echo отсутствует)"
+    sed 's/^/      /' "/tmp/${TMP}.log" | tail -n 5; ST_FAILS=$((ST_FAILS + 1))
+  fi
 }
 as_root() { if [ "$(id -u)" = 0 ]; then "$@"; else sudo -n "$@"; fi; }
 attest_edit() {  # файл, python-выражение над d (повреждение подтверждения для теста)
@@ -1006,7 +1110,94 @@ PY
 
 # selftest-arm: билет area-ticket/1 (контракт §7, §11.2) — выпуск, приём исполнителем, отказы. check выполняется
 # отдельным процессом: маркер pending его прогона снимается до выпуска билета (иначе исполнитель его отклонит).
+# Детерминированные проверки без Docker и без изменения состояния (review #9 C, D и положительный путь перезапуска
+# демона, который нельзя проверить на рабочем dockerd): функции окружения подменяются в подоболочке.
+cmd_selftest_units() {
+  local fails=0 d j run=nt-v02dev-areacheck-4242
+  d="$(mktemp -d)"; j="${d}/pending-${run}.txt"
+  unit() {  # описание, ожидание, фактическое
+    if [ "$2" = "$3" ]; then echo "OK:   $1 (${3})"; else echo "FAIL: $1: ожидалось «$2», получено «$3»"; fails=$((fails + 1)); fi
+  }
+  hdr() {  # строки после заголовка (по умолчанию — корректные поля)
+    { echo "area-check: незавершённая изменяющая операция"
+      if [ "$#" -eq 0 ]; then
+        printf '%s\n' "run: ${run}" "epoch: 1000" "pid: 4242" "pidstart: 77" "lock: /tmp/${run}.lock" \
+          "endpoint: unix:///var/run/docker.sock" "daemon: 50 900"
+      else printf '%s\n' "$@"; fi; } >"${j}"
+  }
+  verdict() { journal_verdict "${j}" "${run}"; }
+  echo "## U1. Вердикт журнала (journal_verdict)"
+  hdr; unit "поля без журнала" "OK 0" "$(verdict)"
+  hdr; printf '%s\n' "op-start: 1-1 docker network create" "op-end: 1-1 0" "op-start: 2-1 docker rm " "op-end: 2-1 1" >>"${j}"
+  unit "все операции завершены (код операции не важен)" "OK 0" "$(verdict)"
+  hdr; printf '%s\n' "op-start: 1-1 docker network create" >>"${j}"; unit "op-start без op-end" "OK 1" "$(verdict)"
+  hdr; printf '%s\n' "timeout: 2026-01-01T00:00:00Z 2s: docker rm x" >>"${j}"; unit "тайм-аут" "OK 1" "$(verdict)"
+  hdr; printf '%s\n' "op-start: 1-1 docker a" "op-start: 1-1 docker a" "op-end: 1-1 0" >>"${j}"
+  unit "повтор op-start" "BAD повтор op-start" "$(verdict)"
+  hdr; printf '%s\n' "op-start: 1-1 docker a" "op-end: 1-1 0" "op-end: 1-1 0" >>"${j}"; unit "повтор op-end" "BAD повтор op-end" "$(verdict)"
+  hdr; printf '%s\n' "op-end: 9-9 0" >>"${j}"; unit "op-end без op-start" "BAD op-end без op-start" "$(verdict)"
+  hdr; printf '%s\n' "op-start: 1-1 docker a" "op-end: 1-1 x" >>"${j}"; unit "op-end с нечисловым кодом" "BAD посторонняя строка 10" "$(verdict)"
+  hdr; printf '%s\n' "garbage" >>"${j}"; unit "посторонняя строка" "BAD посторонняя строка 9" "$(verdict)"
+  hdr; printf '%s\n' "op-start: 1-1 docker a" "epoch: 1" >>"${j}"; unit "повтор поля после журнала" "BAD поле epoch повторяется" "$(verdict)"
+  hdr "run: ${run}" "epoch: 1000" "pid: 4242" "pidstart: 77" "lock: /tmp/${run}.lock" "endpoint: unix:///s" \
+    "op-start: 1-1 docker a" "op-end: 1-1 0" "daemon: 50 900"
+  unit "поле после журнала" "BAD поле daemon после журнала" "$(verdict)"
+  hdr "run: ${run}" "epoch: 1000" "pid: 4242" "pidstart: 77" "lock: /tmp/${run}.lock" "endpoint: unix:///s" "daemon: 50 900" "pid: 4242"
+  unit "повтор поля" "BAD поле pid повторяется" "$(verdict)"
+  hdr "run: ${run}" "epoch: 1000" "pid: 4242" "pidstart: 77" "lock: /tmp/${run}.lock" "endpoint: unix:///s"
+  unit "нет поля daemon" "BAD daemon" "$(verdict)"
+  hdr "run: ${run}" "epoch: 1000" "pid: 1" "pidstart: 77" "lock: /tmp/${run}.lock" "endpoint: unix:///s" "daemon: unknown"
+  unit "pid не из имени прогона" "BAD pid" "$(verdict)"
+  hdr "run: ${run}" "epoch: 1000" "pid: 4242" "pidstart: 77" "lock: /tmp/x.lock" "endpoint: unix:///s" "daemon: unknown"
+  unit "чужой файл блокировки" "BAD lock" "$(verdict)"
+  hdr "run: ${run}" "epoch: 1000" "pid: 4242" "pidstart: 77" "lock: /tmp/${run}.lock" "endpoint: a b" "daemon: unknown"
+  unit "endpoint с пробелом" "BAD endpoint" "$(verdict)"
+  hdr "run: ${run}" "epoch: 1000" "pid: 4242" "pidstart: 77" "lock: /tmp/${run}.lock" "endpoint: unix:///s" "daemon: 50"
+  unit "daemon без времени запуска" "BAD daemon" "$(verdict)"
+  hdr "run: nt-v02dev-areacheck-1" "epoch: 1000" "pid: 4242" "pidstart: 77" "lock: /tmp/${run}.lock" "endpoint: unix:///s" "daemon: unknown"
+  unit "run не совпадает с именем" "BAD run" "$(verdict)"
+  hdr; sed -i '1s/.*/area-check: other/' "${j}"; unit "чужой заголовок" "BAD заголовок" "$(verdict)"
+  unit "файла нет" "BAD журнал не читается" "$(journal_verdict "${d}/none" "${run}")"
+
+  echo "## U2. Конечная точка CLI (cli_endpoint; docker — подмена в PATH)"
+  mkdir -p "${d}/bin"
+  printf '#!/bin/sh\n[ -n "${STUB_FAIL:-}" ] && exit 1\nprintf "%%b" "${STUB_OUT}"\n' >"${d}/bin/docker"; chmod +x "${d}/bin/docker"
+  ep() { (unset DOCKER_HOST DOCKER_CONTEXT; export PATH="${d}/bin:${PATH}" "$@"; cli_endpoint || echo "UNDETERMINED"); }
+  unit "контекст CLI" "unix:///s" "$(ep STUB_OUT='unix:///s\n')"
+  unit "DOCKER_HOST совпадает с ответом CLI" "unix:///h" "$(ep DOCKER_HOST=unix:///h STUB_OUT='unix:///h\n')"
+  unit "DOCKER_HOST не совпадает с ответом CLI" "UNDETERMINED" "$(ep DOCKER_HOST=unix:///h STUB_OUT='unix:///s\n')"
+  unit "DOCKER_HOST и DOCKER_CONTEXT одновременно" "UNDETERMINED" "$(ep DOCKER_HOST=unix:///h DOCKER_CONTEXT=x STUB_OUT='unix:///h\n')"
+  unit "DOCKER_CONTEXT — по ответу CLI" "unix:///c" "$(ep DOCKER_CONTEXT=x STUB_OUT='unix:///c\n')"
+  unit "ошибка CLI" "UNDETERMINED" "$(ep STUB_FAIL=1 STUB_OUT='unix:///s\n')"
+  unit "пустой ответ" "UNDETERMINED" "$(ep STUB_OUT='')"
+  unit "несколько строк" "UNDETERMINED" "$(ep STUB_OUT='unix:///a\nunix:///b\n')"
+
+  echo "## U3. Перезапуск исходного демона (original_daemon_restarted; epoch 1000, маркер: pid 50, запуск 900, E)"
+  restarted() {  # конечная точка CLI, код proc_epoch(50), время proc_epoch(50), текущий демон, [daemon маркера]
+    ( eval "cli_endpoint() { [ -n '$1' ] && echo '$1'; }; proc_epoch() { [ '$2' = 0 ] && echo '$3'; return $2; }; daemon_identity() { [ -n '$4' ] && echo '$4'; }"
+      if original_daemon_restarted 1000 "${5:-50 900}" E; then echo yes; else echo no; fi )
+  }
+  unit "исходного процесса нет, та же точка, текущий запущен после прогона" yes "$(restarted E 1 '' '60 1500')"
+  unit "pid переиспользован (другое время запуска)" yes "$(restarted E 0 1400 '60 1500')"
+  unit "исходный демон работает (pid и время те же)" no "$(restarted E 0 900 '50 900')"
+  unit "время исходного процесса не определено" no "$(restarted E 2 '' '60 1500')"
+  unit "другая конечная точка" no "$(restarted F 1 '' '60 1500')"
+  unit "конечная точка не определена" no "$(restarted '' 1 '' '60 1500')"
+  unit "текущий демон не определён" no "$(restarted E 1 '' '')"
+  unit "текущий демон запущен до прогона" no "$(restarted E 1 '' '60 800')"
+  unit "текущий демон запущен в момент начала прогона" no "$(restarted E 1 '' '60 1000')"
+  unit "демон в маркере не определён (unknown)" no "$(restarted E 1 '' '60 1500' unknown)"
+  rm -rf "${d}"
+  if [ "${fails}" -ne 0 ]; then echo "SELFTEST-UNITS: ПРОВАЛ (${fails})"; return 1; fi
+  echo "SELFTEST-UNITS: ПРОЙДЕН"
+}
+
+# selftest-arm проверяет приём билета исполнителем, который отклоняет билет при любом маркере pending-*, поэтому
+# собственного маркера не пишет: его операции с областями не журналируются (остатки областей после аварии находит
+# resource_leftovers, восстанавливает cleanup). Это ограничение тестового режима, не рабочих команд.
 cmd_selftest_arm() {
+  echo "## 0. Детерминированные проверки (selftest-units)"
+  cmd_selftest_units || ST_FAILS=$((ST_FAILS + 1))
   SELFTEST_ACTIVE=1
   local a=catalog md sid inst ex tf aud plan rev rsd out mk
   cmd_down "${a}"; cmd_up "${a}" >/dev/null
@@ -1072,29 +1263,54 @@ cmd_selftest_arm() {
     expect 0 "arm execute" cmd_arm "${a}" execute "${aud}" "${plan}"
     printf 'run: nt-v02dev-areacheck-0\nepoch: 1\n' >"${ATTEST_DIR}/${mk}-nt-v02dev-areacheck-0.txt"
     saw REFUSED "маркер ${mk}-*: исполнитель отклоняет выпущенный билет" execute "${aud}" "${plan}"
-    expect 2 "маркер ${mk}-*: arm отказывает" cmd_arm "${a}" execute "${aud}" "${plan}"
+    expect_why 2 "маркер ${mk}-*: arm отказывает" "очистка не подтверждена или операция не завершена" \
+      cmd_arm "${a}" execute "${aud}" "${plan}"
     no_ticket "маркер ${mk}-*"
-    expect 2 "маркер ${mk}-*: check отказывает" bash "${SELF}" check "${a}"
+    expect_why 2 "маркер ${mk}-*: check отказывает" "очистка прежней проверки не подтверждена" bash "${SELF}" check "${a}"
     rm -f "${ATTEST_DIR}/${mk}-nt-v02dev-areacheck-0.txt"
   done
 
-  echo "## 3a. arm: свежесть подтверждения и отказ файловых операций (review #6)"
+  echo "## 3a. arm: свежесть подтверждения и контракт аннулирования (review #6, review #9 E)"
+  attest_gone() {  # описание — постусловие аннулирования: ни подтверждения, ни билета
+    if [ ! -e "$(attest_file "${a}")" ] && [ ! -e "${tf}" ]; then echo "OK:   $1: подтверждения и билета нет"
+    else echo "FAIL: $1: подтверждение или билет остались"; ST_FAILS=$((ST_FAILS + 1)); fi
+  }
   expect 0 "check" bash "${SELF}" check "${a}"
   sleep 2
-  expect 2 "arm: подтверждение старше предела свежести (AREA_CHECK_ARM_FRESH_S=1)" \
+  expect_why 2 "arm: подтверждение старше предела свежести (AREA_CHECK_ARM_FRESH_S=1)" "подтверждение старше 1 с" \
     env AREA_CHECK_ARM_FRESH_S=1 bash "${SELF}" arm "${a}" execute "${aud}" "${plan}"
   no_ticket "arm: устаревшее подтверждение"
+  expect 0 "check" bash "${SELF}" check "${a}"
   expect 0 "arm execute" cmd_arm "${a}" execute "${aud}" "${plan}"
-  expect 2 "arm: публикация не удалась" env AREA_CHECK_FAULT=publish bash "${SELF}" arm "${a}" execute "${aud}" "${plan}"
-  no_ticket "arm: публикация не удалась (прежний билет удалён до выпуска)"
+  expect_why 2 "arm: публикация не удалась" "публикация не удалась — подтверждение и билет аннулированы" \
+    env AREA_CHECK_FAULT=publish bash "${SELF}" arm "${a}" execute "${aud}" "${plan}"
+  attest_gone "arm: публикация не удалась (область аннулирована)"
+  saw REFUSED "arm: публикация не удалась — исполнитель не принимает прежний билет" execute "${aud}" "${plan}"
+  expect 0 "check" bash "${SELF}" check "${a}"
   expect 0 "arm execute" cmd_arm "${a}" execute "${aud}" "${plan}"
-  expect 2 "arm: прежний билет не удалён" env AREA_CHECK_FAULT=annul bash "${SELF}" arm "${a}" execute "${aud}" "${plan}"
+  expect_why 2 "arm: прежний билет не удалён" "прежний билет не удалён" \
+    env AREA_CHECK_FAULT=annul bash "${SELF}" arm "${a}" execute "${aud}" "${plan}"
   mk="$(find "${ATTEST_DIR}" -maxdepth 1 -name "unclean-annul-${a}-*.txt" | head -n 1)"
   if [ -n "${mk}" ] && [ -e "${tf}" ]; then echo "OK:   неудачное аннулирование: маркер ${mk##*/}"
   else echo "FAIL: неудачное аннулирование: маркера нет (${mk:-нет})"; ST_FAILS=$((ST_FAILS + 1)); fi
   saw REFUSED "неудачное аннулирование: исполнитель не принимает прежний билет" execute "${aud}" "${plan}"
-  expect 2 "неудачное аннулирование: check отказывает до cleanup" bash "${SELF}" check "${a}"
+  expect_why 2 "неудачное аннулирование: check отказывает до cleanup" "очистка прежней проверки не подтверждена" \
+    bash "${SELF}" check "${a}"
   expect 0 "cleanup: файлы области удалены — маркер аннулирования снят" cmd_cleanup
+  cmd_up "${a}" >/dev/null; ex="$(dc "${a}" ps -q executor)"
+  # Сочетание: прежний билет не удалён И маркер не записан — исполнитель останавливается (instance меняется).
+  expect 0 "check" bash "${SELF}" check "${a}"
+  expect 0 "arm execute" cmd_arm "${a}" execute "${aud}" "${plan}"
+  expect_why 2 "arm: билет не удалён и маркер не записан" "исполнитель области остановлен" \
+    env AREA_CHECK_FAULT=annul-nomarker bash "${SELF}" arm "${a}" execute "${aud}" "${plan}"
+  if [ -e "${tf}" ] && [ -z "$(find "${ATTEST_DIR}" -maxdepth 1 -name "unclean-annul-${a}-*.txt")" ] \
+    && [ "$(docker inspect -f '{{.State.Running}}' "${ex}" 2>&1)" = false ]; then
+    echo "OK:   билет и маркер: билет остался, маркера нет, исполнитель остановлен"
+  else echo "FAIL: билет и маркер: состояние не соответствует (исполнитель: $(docker inspect -f '{{.State.Running}}' "${ex}" 2>&1))"
+    ST_FAILS=$((ST_FAILS + 1)); fi
+  cmd_up "${a}" >/dev/null; ex="$(dc "${a}" ps -q executor)"
+  saw REFUSED "после запуска исполнителя (новый instance) прежний билет не принимается" execute "${aud}" "${plan}"
+  expect 0 "cleanup" cmd_cleanup
   cmd_up "${a}" >/dev/null; ex="$(dc "${a}" ps -q executor)"
 
   echo "## 4. Демон Docker, используемый CLI"
@@ -1173,14 +1389,16 @@ cmd_selftest_interrupt() {
 
 case "${1:-}" in
   build) cmd_build ;;
-  up) serialize; cmd_up "${2:?область}" ;;
-  down) serialize; cmd_down "${2:?область}" ;;
+  # up/down/cleanup изменяют Docker: маркер pending и журнал операций до первой из них (review #9 A).
+  up) serialize; need_area "${2:?область}"; begin_mutation || exit 2; cmd_up "$2" ;;
+  down) serialize; need_area "${2:?область}"; begin_mutation || exit 2; cmd_down "$2" ;;
   check) serialize; cmd_check "${2:?область}" ;;
   verify) serialize; cmd_verify "${2:?область}" ;;
   arm) serialize; cmd_arm "${2:?область}" "${3:?admit|execute}" "${4:?идентификатор}" "${5:?digest}" ;;
   selftest) serialize; cmd_selftest ;;
   selftest-interrupt) serialize; cmd_selftest_interrupt ;;
   selftest-arm) serialize; cmd_selftest_arm ;;
-  cleanup) serialize; cmd_cleanup ;;
+  selftest-units) cmd_selftest_units ;;  # без Docker и без изменения состояния (выполняется и в selftest-arm)
+  cleanup) serialize; begin_mutation || exit 2; cmd_cleanup ;;
   *) sed -n '2,13p' "$0" >&2; exit 2 ;;
 esac

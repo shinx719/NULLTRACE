@@ -24,6 +24,8 @@
 # снимает (только AREA_CHECK_ACK_UNCONFIRMED); поддельные маркеры (нет полей, pid не из имени, другая конечная точка,
 # тайм-аут при работающем исходном демоне, текущий демон запущен до прогона) — отказ; корректный маркер без операций —
 # снимается; AREA_CHECK_RUNS, AREA_CHECK_SERIAL и унаследованный дескриптор 9 не обходят сериализацию.
+# Review #9: самостоятельный up, убитый во время compose up, оставляет маркер с журналом — cleanup не снимает его без
+# решения оператора (A); в критических случаях проверяются причины отказов, а не только коды (F).
 # Проверяются только ресурсы с меткой теста и процессы «канарейки»;
 # область catalog поднимается и удаляется этим скриптом. AREA_CHECK — проверяемый скрипт (для «до/после»).
 set -euo pipefail
@@ -54,11 +56,12 @@ test_leftovers() {
 }
 markers() { find web/.attest-v02dev -maxdepth 1 -name 'unclean-*.txt' 2>/dev/null || true; }
 pending() { find web/.attest-v02dev -maxdepth 1 -name 'pending-*.txt' 2>/dev/null || true; }
-launch() {  # журнал, переменные окружения... — check catalog в отдельной группе процессов (как selftest-interrupt)
-  local log="$1"; shift
+launch() {  # журнал, переменные окружения... — команда (LAUNCH_ARGS, по умолчанию check catalog) в отдельной группе
+  local log="$1"; shift  # процессов (как selftest-interrupt)
+  # shellcheck disable=SC2086 # LAUNCH_ARGS — аргументы area-check через пробел
   env SHIM_REAL="${REAL_DOCKER}" PATH="${WORK}/bin:${PATH}" "$@" \
     setsid python3 -c 'import os, signal, sys; signal.signal(signal.SIGINT, signal.SIG_DFL); os.execvp("bash", ["bash", *sys.argv[1:]])' \
-    "${AREA_CHECK}" check catalog >"${log}" 2>&1 &
+    "${AREA_CHECK}" ${LAUNCH_ARGS:-check catalog} >"${log}" 2>&1 &
 }
 wait_flag() {  # флаг, pid — дождаться момента «запрос отправлен» (≤ 60 с)
   for _ in $(seq 1 600); do [ -e "$1" ] && return 0; kill -0 "$2" 2>/dev/null || return 1; sleep 0.1; done
@@ -189,6 +192,10 @@ expect_rc() {  # ожидаемый код, описание, команда...
   if [ "${got}" -eq "${want}" ]; then echo "OK:   ${what} (код ${got})"
   else echo "FAIL: ${what}: код ${got}, ожидался ${want}"; sed 's/^/      /' "${WORK}/log-l4a3" | tail -n 4; FAILS=$((FAILS + 1)); fi
 }
+# Причина отказа последней команды expect_rc (review #9 F: проверяются причины, а не только коды).
+in_log() { if grep -q -- "$2" "${WORK}/log-l4a3"; then echo "OK:   $1"; else echo "FAIL: $1: нет «$2»"; FAILS=$((FAILS + 1)); fi; }
+REFUSE_CHECK="очистка прежней проверки не подтверждена"
+REFUSE_ARM="очистка не подтверждена или операция не завершена"
 expect_rc 2 "pending-write: маркер не записан — check не начинает" env AREA_CHECK_FAULT=pending bash web/scripts/area-check.sh check catalog
 left="$(test_leftovers; markers | sed 's/^/marker /'; pending | sed 's/^/pending /')"
 if [ -z "${left}" ] && [ ! -e "${ATTEST}" ] && grep -q "изменяющие операции Docker не начинаются" "${WORK}/log-l4a3"; then
@@ -203,7 +210,9 @@ if [ "${rc}" -eq 3 ] && [ -z "$(markers)" ] && [ -n "$(pending)" ] && grep -q "�
   echo "OK:   unclean-write: код 3, файл диагностики не записан, маркер $(basename "$(pending)") сохранён"
 else echo "FAIL: unclean-write: код ${rc}, диагностика: $(markers) pending: $(pending)"; FAILS=$((FAILS + 1)); fi
 expect_rc 2 "unclean-write: check отказывает до cleanup" bash web/scripts/area-check.sh check catalog
+in_log "unclean-write: причина отказа check" "${REFUSE_CHECK}"
 expect_rc 2 "unclean-write: arm отказывает до cleanup" bash web/scripts/area-check.sh arm catalog execute "${AUD}" "${PLAN}"
+in_log "unclean-write: причина отказа arm" "${REFUSE_ARM}"
 expect_rc 0 "unclean-write: cleanup снимает маркер (прогон завершён, тайм-аутов нет)" bash web/scripts/area-check.sh cleanup
 [ -z "$(pending)" ] || { echo "FAIL: unclean-write: маркер остался после cleanup"; FAILS=$((FAILS + 1)); }
 bash web/scripts/area-check.sh up catalog >/dev/null
@@ -218,6 +227,7 @@ if wait_flag "${flag}" "${pid}"; then
   if [ -n "$(pending)" ]; then echo "OK:   kill: после SIGKILL маркер $(basename "$(pending)") на месте"
   else echo "FAIL: kill: маркера pending нет"; FAILS=$((FAILS + 1)); fi
   expect_rc 2 "kill: check отказывает" bash web/scripts/area-check.sh check catalog
+  in_log "kill: причина отказа check" "${REFUSE_CHECK}"
   rc=0; bash web/scripts/area-check.sh cleanup >"${WORK}/log-kill-early" 2>&1 || rc=$?
   if [ "${rc}" -ne 0 ] && [ -n "$(pending)" ] && grep -q "ещё выполняется" "${WORK}/log-kill-early"; then
     echo "OK:   kill: файл блокировки удалён, операция идёт — cleanup маркер не снимает (код ${rc})"
@@ -238,7 +248,6 @@ fi
 bash web/scripts/area-check.sh up catalog >/dev/null
 
 # --- L4a.4: снятие маркера только при доказанном завершении ------------------------------------------------------
-in_log() { if grep -q -- "$2" "${WORK}/log-l4a3"; then echo "OK:   $1"; else echo "FAIL: $1: нет «$2»"; FAILS=$((FAILS + 1)); fi; }
 no_pending() {
   local left; left="$(test_leftovers; markers; pending)"
   if [ -z "${left}" ]; then echo "OK:   $1: маркеров и остатков нет"; else echo "FAIL: $1: остатки: $(echo ${left})"; FAILS=$((FAILS + 1)); fi
@@ -266,11 +275,43 @@ else
   echo "FAIL: wrapper-kill: операция не наступила"; FAILS=$((FAILS + 1)); wait "${pid}" || true
 fi
 
+# Самостоятельный up (review #9 A): маркер и журнал до первой изменяющей операции; основной процесс и обёртка убиты
+# во время `compose up` — завершение не доказано, cleanup маркер не снимает.
+bash web/scripts/area-check.sh down catalog >/dev/null
+flag="${WORK}/flag-upkill"; rm -f "${flag}" "${flag}.done"
+LAUNCH_ARGS="up catalog" launch "${WORK}/log-upkill" SHIM_MODE=late SHIM_MATCH='^compose .* up --detach' \
+  SHIM_FLAG="${flag}" SHIM_DELAY_S=5
+pid=$!
+if wait_flag "${flag}" "${pid}"; then
+  kill -KILL "${pid}"
+  pkill -KILL -f "pending-nt-v02dev-areacheck-${pid}\.txt|nt-v02dev-areacheck-${pid}\.lock" || true
+  wait "${pid}" 2>/dev/null || true
+  for _ in $(seq 1 240); do pgrep -f "compose .*nulltrace-v02dev-area-catalog.* up " >/dev/null || break; sleep 0.5; done
+  run="nt-v02dev-areacheck-${pid}"; p="web/.attest-v02dev/pending-${run}.txt"
+  if head -n 1 "${p}" 2>/dev/null | grep -q "незавершённая изменяющая операция" \
+      && awk '/^op-start: .* docker compose/{s++} /^op-end: /{e++} END{exit !(s > e)}' "${p}"; then
+    echo "OK:   up-kill: маркер с заголовком, compose up в журнале без op-end"
+  else echo "FAIL: up-kill: журнал $(tr '\n' ' ' <"${p}" 2>&1)"; FAILS=$((FAILS + 1)); fi
+  expect_rc 2 "up-kill: check отказывает" bash web/scripts/area-check.sh check catalog
+  in_log "up-kill: причина отказа check" "${REFUSE_CHECK}"
+  expect_rc 1 "up-kill: cleanup маркер не снимает" bash web/scripts/area-check.sh cleanup
+  in_log "up-kill: причина — операция без доказанного завершения" "без доказанного завершения"
+  expect_rc 0 "up-kill: решение оператора" env AREA_CHECK_ACK_UNCONFIRMED="${run}" bash web/scripts/area-check.sh cleanup
+  no_pending "up-kill"
+else
+  echo "FAIL: up-kill: операция не наступила"; sed 's/^/      /' "${WORK}/log-upkill" | tail -n 5; FAILS=$((FAILS + 1))
+  wait "${pid}" || true
+fi
+bash web/scripts/area-check.sh up catalog >/dev/null
+
 # Поддельные и неполные маркеры (прогон с несуществующим pid).
 FRUN="nt-v02dev-areacheck-999999"; FP="web/.attest-v02dev/pending-${FRUN}.txt"
 EP="${DOCKER_HOST:-$(docker context inspect --format '{{.Endpoints.docker.Host}}')}"
 INIT_START="$(date -d "$(ps -o lstart= -p 1)" +%s)"
-fake() { printf '%s\n' "run: ${FRUN}" "epoch: $(date +%s)" "pid: 999999" "pidstart: 1" "lock: /tmp/${FRUN}.lock" "$@" >"${FP}"; }
+fake() {  # поля сверх обязательных — аргументы; заголовок — как у begin_mutation
+  printf '%s\n' "area-check: незавершённая изменяющая операция" "run: ${FRUN}" "epoch: $(date +%s)" "pid: 999999" \
+    "pidstart: 1" "lock: /tmp/${FRUN}.lock" "$@" >"${FP}"
+}
 refused() {  # описание, ожидаемая причина
   expect_rc 1 "$1: cleanup отказывает" bash web/scripts/area-check.sh cleanup
   in_log "$1: причина" "$2"
@@ -281,16 +322,19 @@ refused() {  # описание, ожидаемая причина
 if kill -0 999999 2>/dev/null; then echo "FAIL: pid 999999 существует — поддельные маркеры не проверены"; FAILS=$((FAILS + 1))
 else
   fake; refused "fake: нет полей endpoint/daemon" "поля маркера отсутствуют или некорректны"
+  fake "endpoint: ${EP}" "daemon: unknown"; sed -i 1d "${FP}"
+  refused "fake: нет заголовка маркера" "(заголовок)"
   fake "endpoint: ${EP}" "daemon: unknown" "pid: 1"; sed -i '0,/^pid: 999999$/{/^pid: 999999$/d}' "${FP}"
   refused "fake: pid не из имени прогона" "поля маркера отсутствуют или некорректны"
   fake "endpoint: unix:///other.sock" "daemon: unknown"
   refused "fake: другая конечная точка Docker" "не к исходной конечной точке"
   fake "endpoint: ${EP}" "daemon: 1 ${INIT_START}" "timeout: 2 docker network create"
   refused "fake: тайм-аут, исходный демон (pid 1) работает" "без доказанного завершения"
-  fake "endpoint: ${EP}" "daemon: 999998 1" "op-start: 1 docker network create"
+  fake "endpoint: ${EP}" "daemon: 999998 1" "op-start: 1-1 docker network create"
   refused "fake: исходного демона нет, текущий запущен до прогона" "без доказанного завершения"
   fake "endpoint: ${EP}" "daemon: unknown"
   expect_rc 2 "fake: AREA_CHECK_RUNS не делает чужой маркер своим" env AREA_CHECK_RUNS="${FRUN}" bash web/scripts/area-check.sh check catalog
+  in_log "fake: AREA_CHECK_RUNS — причина отказа" "${REFUSE_CHECK}"
   expect_rc 0 "fake: поля корректны, операций нет, та же конечная точка — cleanup снимает" bash web/scripts/area-check.sh cleanup
   no_pending "fake: доказанное завершение"
 fi
