@@ -1,0 +1,11 @@
+# Негативный стенд в области catalog (T-027; архитектура v0.2.0 §11): только для web/scripts/web-mode-check.sh.
+#   AREA_OVERRIDES=web/areas/negative/catalog.yaml bash web/scripts/area-check.sh up catalog   (затем check)
+# Подменяется только образ стенда: манифест (catalog), сеть, hardening, лимиты и участники области — прежние,
+# поэтому check подтверждает те же границы. Поведение стенда — web/stands/negative/app.py.
+services:
+  stand:
+    build: !override
+      context: ../stands/negative
+    image: nulltrace-stand-negative:v02dev
+    environment:
+      NEG_SLOW_S: "4"

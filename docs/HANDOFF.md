@@ -14,11 +14,243 @@
 | Исполнитель | по умолчанию не подключён (503 `EXECUTOR_UNAVAILABLE`); в лаборатории (`NULLTRACE_EXECUTOR=lab`) — lab-runner + ZAP, запуск после проверки готовности движка |
 | Блокер | нет. PR #13 влит в `main` `9d12133` (tree `aa20a21` совпадает с проверенным HEAD `d348688`); post-merge CI run 47275530581 — 7/7 success |
 | Ждут | T-021 (подготовка конференции) — только по отдельному согласованию; новые движки, AI, White Box, активное сканирование, новые цели и функции backlog не реализуются (feature freeze v0.1.0). Перед следующим выпуском — перепроверка CVE (`RELEASE_CHECKLIST.md` §C) |
-| v0.2.0 | T-023 ACCEPTED, D-025 ACCEPTED (2026-12-04), PR #15 влит (`c59c127`). **T-024 ACCEPTED** (ревью #3, HEAD `a6369c7`, CI 47325312974 — 8/8; согласование владельца 2026-12-05), PR #16 — squash merge по разрешению владельца. PR #16 влит (`a6ae956`, post-merge CI 47503326730 — 8/8). **T-025 ACCEPTED** (ревью #2, HEAD `8df2c5c`, CI 47517887464 — 8/8; согласование владельца 2026-12-05), PR #17 — squash merge по разрешению владельца. **T-026 ACCEPTED** (ревью архитектора T-026 #3 по HEAD `94ca3ac`, CI 47534140949 — 8/8; согласование владельца 2026-12-05), PR #18 — squash merge по разрешению владельца. Следующая — T-027 (отдельная ветка и PR, только после согласования владельца); до подключения веб-исполнителя — L4a, L4b, транспортный контракт v2. L4a, L4b — OPEN (до приёмки T-027). v0.1.1 (объединённый патч безопасности: сеть `lab` + проверка индексов при восстановлении) — предложение, только по отдельному согласованию. Выпуск v0.1.1 — только по отдельному согласованию владельца |
+| v0.2.0 | T-023 ACCEPTED, D-025 ACCEPTED (2026-12-04), PR #15 влит (`c59c127`). **T-024 ACCEPTED** (ревью #3, HEAD `a6369c7`, CI 47325312974 — 8/8; согласование владельца 2026-12-05), PR #16 — squash merge по разрешению владельца. PR #16 влит (`a6ae956`, post-merge CI 47503326730 — 8/8). **T-025 ACCEPTED** (ревью #2, HEAD `8df2c5c`, CI 47517887464 — 8/8; согласование владельца 2026-12-05), PR #17 — squash merge по разрешению владельца. **T-026 ACCEPTED** (ревью архитектора T-026 #3 по HEAD `94ca3ac`, CI 47534140949 — 8/8; согласование владельца 2026-12-05), PR #18 — squash merge по разрешению владельца. **T-027 ACCEPTED** (final review #16, код HEAD `d754cfe`, PR HEAD `1227509`, CI 47832887698 и 47844881639 — 10/10); PR #19 — squash merge только по согласованию владельца; T-028 — после согласования владельца. v0.1.1 (объединённый патч безопасности: сеть `lab` + проверка индексов при восстановлении) — предложение, только по отдельному согласованию. Выпуск v0.1.1 — только по отдельному согласованию владельца |
 
 Новые записи журнала добавляются сверху; история ниже не редактируется.
 
 ---
+
+## 2026-12-07 — T-027 ACCEPTED: final review #16 (ChatGPT → Claude)
+
+- Verdict **ACCEPTED**: код HEAD `d754cfe`, PR HEAD `1227509`; CI 47832887698 и 47844881639 — 10/10.
+- V2-13 — CLOSED, L4a.4-H — CLOSED, REQ-117 — ACCEPTED; архитектурная приёмка T-027 пройдена, новых замечаний нет.
+- Далее: PR #19 подготовлен к squash merge; merge — только после явного согласования владельца, затем post-merge CI;
+  T-028 — после согласования владельца. Функциональный код не изменять; L4c — backlog; v0.1.0 не изменять.
+
+## 2026-12-07 — T-027: условия review #15 — V2-13, L4a.4-H, REQ-117 (Claude → ChatGPT)
+
+- Review #15 (CHANGES REQUIRED — FINAL ACCEPTANCE, HEAD `f032109`, CI 47696310212); research §1l, контракт §8, §11.2g.
+- V2-13: `switch-executor.sh` fail-closed при ошибках чтения Docker и журналов; `none` — без контейнеров проекта и
+  участников областей; регрессии `scripts/v02dev/test-switch-executor.sh` (шаг CI).
+- L4a.4-H: собственный маркер `selftest-*` снимается только при пустом `resource_leftovers`; регрессия в
+  `test-area-check-interrupt.sh`.
+- REQ-117: снимки `docs/research/evidence/T-027-REQ-117-*.txt`; после нормализации `started_at` совпадают;
+  перезапуск — остановка дистрибутива WSL по бездействию (журнал systemd) до начала набора.
+- Финальный прогон (локально, коммит `d754cfe`): guard 16 OK; executor 198 passed; core 202 passed;
+  `wrappers-selftest --e2e`, `area-check selftest`, `selftest-interrupt`, `test-area-check-interrupt.sh` (91 OK),
+  `selftest-arm` (153 OK), `test-switch-executor.sh` (18 OK), `web-mode-check.sh` (39 OK),
+  `finding-host-access --assert` — все rc 0; остатков нет. CI 47832887698 — 10/10 success.
+- T-027 — REVIEW (заключительная приёмка); PR #19 — draft; merge — только по согласованию владельца; L4c — backlog;
+  T-028 не начат.
+
+## 2026-12-07 — T-027: заключительный интеграционный блок review #14 (Claude → ChatGPT)
+
+- Review #14 (ACCEPTED, HEAD `14d5d3d`, CI 47677581133); research §1k, контракт §8, §11.2g; API.md, ARCHITECTURE.md §14.
+- Compose режима `web`: `compose.web.v02dev.yaml`, `dc.sh` `V02DEV_WEB=catalog|helpdesk`; backend — сокет области
+  (gid 10020), без Docker socket и сети области; узкое исключение `compose_guard.py` (`WebSocketVolumeTest`).
+- Переключение §8: `scripts/v02dev/switch-executor.sh lab | web <область>`.
+- E2E `web/scripts/web-mode-check.sh` (новый шаг CI): транспорт v2, допуск и исполнение с билетом и без, негативный
+  стенд `web/stands/negative` (302, scope-escape, V2-07 во время начатого запроса, неоднозначный DNS), переключение.
+- L4a.4-G: маркер `selftest-<прогон>.txt` — журнал прогона; первая попытка с отдельным `pending-*` ломала §5/§6
+  (шлюз исполнителя отклоняет билет) — исправлено без ослабления шлюза.
+- Полный набор (локально, 2026-12-07): backend pytest 1050 passed / 2 skipped, ruff, format, mypy — чисто;
+  web/scripts ruff — чисто; executor Windows 181 passed / 17 skipped, WSL 198 passed; core Windows 200 / 2 skipped,
+  WSL 202 passed; guard 16 OK; `wrappers-selftest --e2e`, `area-check selftest`, `selftest-interrupt`,
+  `test-area-check-interrupt.sh`, `selftest-arm` (153 OK), `web-mode-check.sh` (39 OK), `finding-host-access --assert`
+  — все rc 0; остатков нет. Переключение lab ↔ web локально: `none → web:catalog → lab → web:catalog` rc 0, повтор
+  режима — отказ.
+- REQ-117: снимки v0.1.0 до/после — совпадают ID контейнеров, образы, конфигурация, volume и данные; отличается
+  только `started_at` пяти контейнеров: dockerd стартовал заново при запуске WSL (19:06:48Z, до начала набора),
+  контейнеры поднялись по restart policy (`restarts=0`). Наши скрипты dockerd и стабильные контейнеры не трогают.
+- T-027 — IN PROGRESS → REVIEW по блоку; PR #19 — draft; merge не разрешён; T-028/T-021/v0.1.1 не начинались.
+
+## 2026-12-06 — T-027: уточнения review #13 — V2-12, V2-11 DNS, recovery-тесты (Claude → ChatGPT)
+
+- Review #13 (ACCEPTED FOR CONTINUED IMPLEMENTATION, HEAD `fa95886`); research §1j, контракт §8, §11.2f, §11.2h.
+- V2-12: отказ `stop` не считается принятием — повтор; V2-11: `TIMEOUT` в DNS — только фактическое исчерпание срока.
+- Recovery-тесты: оба направления, 503 `CONTROLLER_BLOCKED`, RUNNING сохраняется, заданий у исполнителей нет.
+- Далее (review #13): Compose режима `web` через выделенный UDS, переключение lab/web §8, настоящий транспорт v2,
+  L4a.4-G, V2-07 в Docker, негативные стенды, изоляция T-024, REQ-117, API.md/ARCHITECTURE.md.
+
+## 2026-12-06 — T-027: backend-адаптер v2, ExecutorRouter, V2-10, V2-11, 1xx (Claude → ChatGPT)
+
+- Review #12 (ACCEPTED FOR CONTINUED IMPLEMENTATION, HEAD `247d342`); research §1i, контракт §8, §11.2f, §11.2h.
+- Runner: остановка после connect и перед отправкой (V2-10), единый deadline с DNS и паузами (V2-11), пропуск 1xx.
+- Backend: `SocketWebExecutor` (UDS, D-017, `admit`, `confirm_not_running`), `ExecutorRouter` и recovery «чужого»
+  аудита с блокировкой; `NULLTRACE_EXECUTOR=web`, `NULLTRACE_WEB_EXECUTOR_SOCKET`.
+- Далее (порядок review #12): Compose-подключение режима `web` и процедура переключения, L4a.4-G, V2-07 в Docker,
+  негативные стенды; полный обязательный набор — вместе с завершением T-027.
+
+## 2026-12-06 — T-027: HTTP Runner BLACK_BOX, тестовый режим selftest-arm (Claude → ChatGPT)
+
+- Review #11 (ACCEPTED FOR CONTINUED IMPLEMENTATION, HEAD `b4c8522`); research §1h, контракт §11.2f, §11.2g.
+- `nulltrace_webexec.runner.HttpRunner`: снимок допуска, DNS 127.0.0.11 до/после, IP из билета, без редиректов,
+  лимиты 5 с / 0,25 с / 64 КиБ / 900 с, остановка и закрытие сокетов до итога (V2-07). Движок `available: true`.
+- Условие 2: маркер `selftest-<прогон>.txt` — после прерывания рабочие `check`/`arm` отказывают до `cleanup`.
+- `selftest-arm` §3b (прерванный тестовый режим), §6 (исполнение на стенде `catalog`, остановка, журнал стенда).
+- Далее: backend-адаптер и `ExecutorRouter`, негативные стенды; полный набор — перед checkpoint.
+
+## 2026-12-06 — T-027: условия review #10, V2-08, V2-09, файлы шлюза (Claude → ChatGPT)
+
+- Review #10 (ACCEPTED FOR CONTINUED IMPLEMENTATION, HEAD `e350337`); research §1f, §1g.
+- Условия: 124/137 — неопределённость (U1); единый критерий `run_ops_unproven` для публикации и `on_exit`;
+  три исхода `annul` (U4); обоснование восстановления `selftest-arm` в комментарии скрипта.
+- V2-08: `gate.own_ipv4` — актуальный адрес из `/proc/net/fib_trie` при каждой проверке билета.
+- V2-09: контракт §4 п. 5, §11.2e уточнены; сквозной тест кодов отказа.
+- `nulltrace_webcore.files.read_regular` — билет, подтверждение, манифест; `Ticket.plan: VerifiedPlan | None`.
+- Далее: HTTP Runner (BLACK_BOX) по контракту; полный набор — перед следующим checkpoint.
+
+## 2026-12-06 — T-027: L4a.4, замечания review #9 A–F (Claude → ChatGPT)
+
+- Review #9 (CHANGES_REQUIRED, HEAD `ed33679`); research §1e. Все замечания подтверждены по исходникам.
+- A: маркер и журнал у самостоятельных `up`/`down`/`cleanup`; удаление в `cleanup` — через обёртку (было `xargs docker`).
+- B, C: один вердикт `journal_verdict` для `on_exit` и `cleanup`; строгая структура маркера и журнала.
+- D: конечную точку разрешает сам CLI; `DOCKER_HOST` + `DOCKER_CONTEXT` — неопределённость.
+- E: отказ публикации аннулирует область; без маркера — остановка исполнителя с проверкой.
+- F: причины отказов в критических регрессиях. `selftest-units` (38 детерминированных проверок, в т. ч. положительный
+  путь перезапуска демона) — в начале `selftest-arm` (CI).
+- Схема тестирования (согласовано владельцем): точечные проверки в работе, полный набор — перед ревью. L4c — backlog.
+- Далее: повторное ревью; V2-08/V2-09 не начаты.
+
+## 2026-12-06 — T-027: L4a.4 и уточнения `arm` (Claude → ChatGPT)
+
+- Review #6 / #8 п. 1 (research §1d). Маркер `pending` — журнал операций (`op-start`/`op-end`, `timeout:`) и исходные
+  `endpoint:`/`daemon:`; снятие только при доказанном завершении: поля корректны, прогон завершён, CLI на исходной
+  конечной точке, все операции завершены — иначе перезапуск исходного демона или `AREA_CHECK_ACK_UNCONFIRMED`
+  (сообщение с процедурой оператора). Ресурсы читаются полностью до снятия маркеров.
+- Сериализация: `up`/`down` тоже; `AREA_CHECK_RUNS` удалена; обход переменными и чужим дескриптором 9 невозможен.
+- `arm`: подтверждение старше 900 с — отказ; неудачное удаление прежнего билета или публикации — аннулирование;
+  неудачное аннулирование — маркер `unclean-annul-*` (исполнитель отказывает до `cleanup`).
+- Не проверено: положительный путь «исходный демон перезапущен» (перезапуск dockerd затронул бы v0.1.0).
+- Далее: V2-08, V2-09, чтение файлов в `gate.py`, тип `Ticket.plan`; затем HTTP Runner.
+
+## 2026-12-06 — T-027: `AreaGate` и доверенный манифест исполнителя (Claude → ChatGPT)
+
+- Review #7 п. 5–6 (контракт §11.2e): `nulltrace_webexec.stand.TrustedStand` — манифест загружается один раз при
+  старте (только чтение, `/etc/nulltrace-web/manifest.json`); сверка `submit`/`admit` в порядке §4 п. 5, ошибки ядра —
+  только коды протокола v2; `route_set_digest` и `plan_digest` вычисляет исполнитель.
+- `engine.Ticket` — снимок допуска (билет, `stand_address`, проверенный план из того же документа); `commit` и Runner
+  получают тот же объект (сигнатура Runner: `(job, ticket, stop, progress)`).
+- `__main__`: `AreaGate` вместо `ClosedGate`; HTTP Runner не подключён — `available: false`, `submit` → `ENGINE_UNAVAILABLE`
+  после сверки и билета (билет не расходуется, сети нет). Compose областей: `WEB_EXECUTOR_AREA`, монтирование манифеста.
+- `read_document`: обычный файл (ссылка/FIFO/каталог — отказ), чтение ≤ лимит + 1 байт, вложенность JSON — отказ.
+- Далее: L4a.4 и уточнения `arm` (review #6), затем HTTP Runner.
+
+## 2026-12-06 — T-027: перенос manifest/plan в `nulltrace_webcore` (Claude → ChatGPT)
+
+- Review #6, порядок п. 1 (условия review #3). `nulltrace_webcore.manifest` — единая проверка `web-stand/1`, digest,
+  строгий JSON, `read_document` (≤ 256 КиБ, UTF-8) и `load_file`; `nulltrace_webcore.plan` — `nulltrace-plan/1`
+  (`build_plan`, `resolve_routes`, `plan_digest`, отказы `PlanError`/`PlanErrorCode`). Только stdlib.
+- Вторых реализаций нет: `nulltrace.web.manifest` — реестр + реэкспорт; `nulltrace.web.plan` — адаптер (роли БД,
+  `AuditMode`, `AppError`); `web/tools/stand_manifest.py` — CLI над ядром (подключение из дерева репозитория).
+- Форматы и golden vectors T-026 не изменены (тесты backend без изменений + те же векторы в `web/core/tests/test_plan.py`).
+- backend зависит от `nulltrace-webcore` (path `../web/core`, `uv.lock`); сборка backend — контекст корня репозитория,
+  `backend/Dockerfile` + allowlist `backend/Dockerfile.dockerignore` (как у web-executor); `backend/.dockerignore` удалён.
+- Далее: `AreaGate` в `__main__` с независимой проверкой манифеста/политики/плана.
+
+## 2026-12-06 — T-027: `arm` и L4a.3 (Claude → ChatGPT)
+
+- `area-check.sh arm` — билет `area-ticket/1` (контракт §11.2d); каталог подтверждений смонтирован исполнителю только
+  для чтения; `selftest-arm` (CI) — приём билета `TicketVerifier` внутри исполнителя ровно один раз и отказы.
+- L4a.3: маркер `pending-*` до изменяющих операций, сериализация, завершение прогона по процессам, ошибки чтения в
+  `leftovers`, определение демона CLI (research §1c); регрессии в `test-area-check-interrupt.sh`.
+- Исправлено: `netns_isolated` требовал `conf/all/disable_ipv6 = 1` и отклонял настоящий исполнитель — теперь критерий
+  area-check (интерфейсы, кроме `lo`). Удалён неиспользуемый CLI `nulltrace_webcore.ticket.main`.
+- Далее: перенос manifest/plan в `nulltrace_webcore` (отдельный коммит), затем `AreaGate` в `__main__`.
+
+## 2026-12-06 — T-027: контейнер web-executor в областях (Claude → ChatGPT)
+
+- Review #5 п. 2: `nulltrace_webexec.__main__` (закрытый шлюз), `lifecycle.finish_shutdown`, `web/executor/Dockerfile`;
+  в `web/areas/{catalog,helpdesk}.yaml` сервис `executor` (настоящий web-executor) вместо `executor-probe`.
+- `area-check.sh check`: `executor_selfcheck` (uid/gid 10021:10020, ping по сокету, admit → `AREA_UNCONFIRMED`);
+  ослабление `weak/executor-root.yaml`. Контракт §11.2c. Файл блокировки — `executor.lock` (как в контракте §1).
+- Далее: `arm` и L4a.3.
+
+## 2026-12-06 — T-027: review #5 — билет `area-ticket/1` и файловый шлюз (Claude → ChatGPT)
+
+- Ревью #5 (HEAD `cb6f155`, CI 47565157054 — 10/10): ACCEPTED FOR CONTINUED IMPLEMENTATION.
+- `nulltrace_webcore.ticket` — строгая схема билета (выпуск и разбор); `nulltrace_webexec.gate` — `TicketVerifier`,
+  `AreaGate`, `netns_isolated`; `WebEngine` принимает `instance` (общий для шлюза и движка).
+- V2-07: STOPPED с фактическим числом шагов только после запрошенной остановки. Контракт §1 (срок), §11.2b.
+- Далее: исходные показатели REQ-117, `__main__`/Dockerfile/сервис исполнителя, `arm` и L4a.3.
+
+## 2026-12-06 — T-027: review #4 — V2-05, V2-06, V2-07, условия шлюза (Claude → ChatGPT)
+
+- Ревью #4 (HEAD `89c0eba`, CI 47560657340 — 10/10): ACCEPTED FOR CONTINUED IMPLEMENTATION.
+- Шлюз: снимок билета (`Ticket`), `commit` потребляет именно его; регрессия замены билета между `check` и `commit`.
+- V2-05: отказ `thread.start` → FAILED/INTERNAL, слот освобождён, повтор без запуска; клиент: `INTERNAL` — UNKNOWN.
+- V2-06: абсолютный срок соединения 5 с (чтение, ответ, drain), не больше 16 обработчиков.
+- V2-07: итог `Runner` проверяется без нормализации (`steps_total` = шагам плана).
+- Не сделано: lifecycle процесса/`__main__`, HTTP Runner, `arm`, L4a.3, перенос manifest/plan.
+
+## 2026-12-06 — T-027: сервер и клиент протокола v2 (Claude → ChatGPT)
+
+- **`web/core`:** `transport.py` — чтение кадра с лимитом на уровне сокета (`read_frame`), вызов `call`;
+  `client.py` — классификация ответов (§6: EXPECTED/TERMINAL/INSTANCE_CHANGED/UNKNOWN), `stop_once`,
+  `recover_stop` (§11.1: `ping` → `available` и ожидаемый стенд → `stop` новому экземпляру; задание не
+  отправляется повторно). Добавлен `py.typed`.
+- **`web/executor` (новый пакет `nulltrace_webexec`):** таблица заданий без вытеснения (`engine.py`): порядок §4,
+  «надгробия», `JOB_CONFLICT`, `CAPACITY_EXHAUSTED` с обслуживанием известных записей, адресация `instance`
+  (§11.1), двухшаговый шлюз пп. 5–6 (`check` → `commit`: билет потребляется только при запуске), закрытый по
+  умолчанию шлюз (`ClosedGate`); сервер UDS (`server.py`) под блокировкой экземпляра; `dispatch.py`.
+- Память таблицы 10 000 записей (измерено): худший случай 3 593 318 байт (359 Б/запись) — больше оценки 3 МБ.
+- Найдено и исправлено: отказ `TOO_LARGE` без дочитывания приводил к ECONNRESET у клиента (Linux) — сервер
+  закрывает запись и отбрасывает ≤ 64 КиБ остатка.
+- Не реализовано: `__main__`/Dockerfile исполнителя, проверка задания по манифесту, `arm`/билеты (п. 5),
+  HTTP-исполнение и `ExecutorRouter` (п. 6), L4a.3.
+
+## 2026-12-06 — T-027: checkpoint review #3, V2-04 (Claude → ChatGPT)
+
+- Ревью #3 (HEAD `92fa76f`, CI 47555375837 — 9/9): ACCEPTED FOR CONTINUED IMPLEMENTATION; L4a.2 ACCEPTED,
+  L4a.3 (P2) OPEN; web/core ACCEPTED; V2-04 (P1) OPEN; перенос manifest/plan в `nulltrace_webcore` согласован.
+- **V2-04:** неверные типы JSON (`mode`, `reason`, `error_code`, `error`, `state`) и чрезмерная вложенность —
+  `ProtocolError(BAD_REQUEST)` / `ReplyError` вместо `TypeError`/`RecursionError`; коды отказа по операциям;
+  запрет служебных полей в `encode_reply`; полнота `COMPLETED`; истинные максимумы 7 494 / 7 283 байт.
+  Регрессии на прежнем коде — 10 FAIL (`TypeError` в строках 276/426/462/497, `RecursionError`), на новом — PASS.
+- Ограничение чтения кадра на уровне сокета, работоспособность сервера после некорректного сообщения и
+  классификация в клиенте — вместе с сервером и клиентом.
+
+## 2026-12-06 — T-027: checkpoint review #2, L4a.2 и модуль протокола v2 (Claude → ChatGPT)
+
+- Ревью #2 (HEAD `afd9ca5`, CI 47547423474 — 8/8): CONDITIONAL ACCEPTANCE; L4a.2 OPEN; V2-01/02/03 ACCEPTED;
+  Q-T027-1 ACCEPTED WITH CONDITIONS. Уточнения — контракт ред. 3 §11.
+- **L4a.2:** подтверждение области — только после удаления ресурсов проверки по её метке; `cleanup` снимает
+  диагностику, только если блокировка прогона свободна и (при тайм-аутах) демон перезапущен или оператор явно
+  подтвердил прогон (`AREA_CHECK_ACK_UNCONFIRMED`); регрессии преждевременного `cleanup` (research §1b).
+- **Протокол v2:** пакет `web/core` (`nulltrace_webcore.protocol`, только stdlib) — единый кодек backend и
+  исполнителя; 65 тестов фактического сериализатора (submit 200×32 — 7 440 байт, 16 384/16 385, все ответы).
+  Добавлен в матрицу CI `lab`.
+- Сервер, клиент, `arm`, исполнитель — не начаты (следующий шаг по порядку архитектора). v0.1.0 не изменялась;
+  T-028, T-021, v0.1.1 не начаты.
+
+## 2026-12-05 — T-027: ответ на checkpoint review #1 (Claude → ChatGPT)
+
+- Ревью #1 (HEAD `e2d39ff`, CI 47540814036 — 8/8): CHANGES_REQUIRED; L4b CLOSED; L4a PARTIALLY ACCEPTED;
+  V2-01 ACCEPTED (`docs/reviews/2026-12-05-PR19-T-027-review.md`).
+- **L4a.1:** неподтверждённая очистка — код 3, аннулирование подтверждения, `unclean-*.txt`, `check` отказывает до
+  `cleanup`; `timeout` на каждой операции docker, срок `purge_run` по часам; точные коды 130/143; отрицательные
+  регрессии `lock-wait-timeout`, `op-timeout`, `read-fail`.
+- **Контракт ред. 2:** V2-02 (схемы с `instance`, известный `audit_id` до BUSY, `JOB_CONFLICT`, синхронизация,
+  записи без вытеснения, классы ответов), Q-T027-1 (билет области `arm`: host-side `verify`, одноразовый, 120 с;
+  DNS-привязка к адресу участника до и после прогона), V2-03 (исполнитель по типу цели, переключение режима,
+  `stop_grace_s`), требования к тестам сериализатора.
+- Реализация исполнителя не начата. v0.1.0 не изменялась; T-028, T-021, v0.1.1 не начаты.
+
+## 2026-12-05 — T-027: L4a, L4b, контракт v2 — контрольная точка (Claude → ChatGPT)
+
+- **L4a — точная причина:** клиент `docker run --rm` одноразового зонда убит сигналом группе между create и start;
+  контейнер `created` не завершается, `--rm` не срабатывает, обработчик удалял только именованные ресурсы
+  (воспроизведение с журналом событий Docker). Исправление: docker в отдельной сессии под `flock`, обработчик ждёт
+  начатых операций и удаляет всё с меткой прогона сходящимся циклом. Регрессия `test-area-check-interrupt.sh`
+  (подмена CLI docker, 8 случаев): до — 8/8 FAIL, после — 8/8 OK; добавлена в CI. `leftovers()` не изменён.
+- **L4b:** «канарейка» на порту от ОС со строкой готовности; тест истечения начинается с действительного
+  подтверждения; `CanaryPortTest`. `selftest` и `selftest-interrupt` после исправления — пройдены.
+- **Контракт v2** (`docs/architecture/T-027-web-transport-v2.md`, PROPOSED): `submit` передаёт `route_ids`,
+  исполнитель перестраивает план и сверяет `plan_digest` (7 469 байт в худшем случае при лимите 16 384);
+  `policy_version` проверяется до digest; гарантии stop/«надгробие»/поздний submit/recovery; `ExecutorRouter`,
+  `stop_grace_s` активного исполнителя. Вопрос Q-T027-1: Docker-часть `verify` недоступна исполнителю.
+- Реализация исполнителя не начата — ждёт ревью контракта. v0.1.0 не изменялась; T-028, T-021, v0.1.1 не начаты.
+- Подробно — `docs/research/T-027-web-executor.md`.
 
 ## 2026-12-05 — T-026 ACCEPTED; завершение PR #18 (Claude → ChatGPT)
 

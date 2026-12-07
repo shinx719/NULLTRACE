@@ -63,7 +63,7 @@ class FakeWebExecutor:
             if self.finish.is_set():
                 return ExecutionResult(self.outcome, FAKE_WEB_ENGINE)
 
-    def confirm_not_running(self, audit_id: uuid.UUID) -> bool:
+    def confirm_not_running(self, audit_id: uuid.UUID, stand_id: str) -> bool:
         with self._lock:
             self.confirms.append(audit_id)
         return self.not_running

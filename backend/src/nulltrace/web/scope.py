@@ -52,7 +52,7 @@ from nulltrace.db.models import (
 from nulltrace.db.types import utcnow
 from nulltrace.web.executor import AdmitRequest
 from nulltrace.web.manifest import ManifestRegistry, ManifestRoute, StandManifest
-from nulltrace.web.plan import build_plan, resolve_routes
+from nulltrace.web.plan import POLICY_VERSION, build_plan, resolve_routes
 
 log = logging.getLogger("nulltrace.web.scope")
 
@@ -273,7 +273,9 @@ class ScopeService:
         executor = self._runner.web_executor
         if not executor.available():
             raise AppError(ErrorCode.EXECUTOR_UNAVAILABLE)
-        admit = executor.admit(AdmitRequest(manifest.stand_id, manifest.digest, route_ids))
+        admit = executor.admit(
+            AdmitRequest(revision_id, manifest.stand_id, manifest.digest, POLICY_VERSION, route_ids)
+        )
         if not admit.admitted:
             raise AppError(ErrorCode.ADMISSION_REJECTED)
 

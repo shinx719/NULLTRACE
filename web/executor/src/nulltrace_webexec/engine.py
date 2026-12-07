@@ -1,0 +1,374 @@
+"""Таблица заданий и конечный автомат web-executor (контракт v2 §4, §6, §11.1).
+
+- Одна блокировка `_lock`: решение по `submit` (пп. 3–7 §4), создание записи и запуск потока —
+  атомарно (п. 8); `stop` атомарен. Сетевые операции под блокировкой не выполняются.
+- Записи (задания и «надгробия») в пределах экземпляра **не вытесняются**: при заполнении новый
+  `submit` и `stop` неизвестного `audit_id` — `CAPACITY_EXHAUSTED` без изменения состояния;
+  операции над известными записями работают.
+- Пп. 5–6 (проверка задания по манифесту, политика, подтверждение области, билет) выполняет `Gate`
+  в два шага: `check` без побочных эффектов, затем `commit` (потребление билета) — только если
+  задание действительно запускается, в той же критической секции.
+"""
+
+from __future__ import annotations
+
+import logging
+import threading
+import time
+import uuid
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any, Protocol
+
+from nulltrace_webcore.protocol import (
+    MAX_RECORDS,
+    TERMINAL,
+    Admit,
+    ErrorCode,
+    Job,
+    Ping,
+    ProtocolError,
+    Request,
+    ResultError,
+    State,
+    Submit,
+)
+
+# Только для проверки типов: во время выполнения движок не зависит от модуля стенда (review #8).
+if TYPE_CHECKING:
+    from nulltrace_webexec.stand import VerifiedPlan
+
+log = logging.getLogger("nulltrace_webexec.engine")
+
+
+@dataclass(frozen=True, slots=True)
+class RunReport:
+    """Итог `Runner`: `COMPLETED`, `FAILED` или `STOPPED` (только после запрошенной остановки)."""
+
+    state: State
+    error: ResultError | None
+    steps_total: int
+    steps_done: int
+
+
+@dataclass(frozen=True, slots=True)
+class Ticket:
+    """Снимок допуска: `commit` потребляет именно его (не опубликованный позже билет), Runner
+    получает этот же объект — проверенный план и адрес стенда без повторного чтения (review #7)."""
+
+    ticket_id: str
+    snapshot: str  # отпечаток проверенного содержимого билета
+    stand_address: str | None = None  # ожидаемый IPv4 стенда из проверенного билета
+    plan: VerifiedPlan | None = None  # проверенный шлюзом план (review #8: тип без цикла импорта)
+
+
+# Прогон задания: (задание, потреблённый снимок допуска, событие остановки, отчёт о ходе (done,
+# total)) → итог. Выполняется в отдельном потоке без блокировки движка; обязан завершиться вскоре
+# после выставления остановки. Итог (в т. ч. исключение) — только после завершения или
+# подтверждённой отмены **всех** своих сетевых операций и закрытия ресурсов: после конечного
+# состояния фоновых задач не остаётся (V2-07).
+Runner = Callable[[Job, Ticket, threading.Event, Callable[[int, int], None]], RunReport]
+
+
+class Gate(Protocol):
+    """Пп. 5–6 §4 и `admit`. Вызывается под блокировкой движка; сетевых операций не выполняет."""
+
+    def check(self, job: Job) -> ErrorCode | Ticket:
+        """Причина отказа или снимок проверенного билета; без побочных эффектов."""
+
+    def commit(self, job: Job, ticket: Ticket) -> ErrorCode | None:
+        """Потребить **этот** снимок (только при запуске): повторно проверить срок и критические
+        условия; `None` — потреблён, иначе причина отказа (запуска нет). Потреблённый или
+        отклонённый билет повторно не используется."""
+
+    def admit(self, request: Admit) -> tuple[ErrorCode | None, str | None]:
+        """(причина отказа или `None`, `ticket_id` или `None`)."""
+
+
+class ClosedGate:
+    """Закрытый по умолчанию шлюз: пока проверка области и билеты не подключены, всё отклоняется."""
+
+    def check(self, job: Job) -> ErrorCode | Ticket:
+        return ErrorCode.AREA_UNCONFIRMED
+
+    def commit(self, job: Job, ticket: Ticket) -> ErrorCode | None:  # pragma: no cover
+        return ErrorCode.AREA_UNCONFIRMED  # `check` всегда отказывает
+
+    def admit(self, request: Admit) -> tuple[ErrorCode | None, str | None]:
+        return ErrorCode.AREA_UNCONFIRMED, None
+
+
+@dataclass(slots=True)
+class Record:
+    """Запись экземпляра. `digest is None` — «надгробие»: прогон не запускался и не запустится."""
+
+    digest: str | None
+    state: State
+    steps_total: int = 0
+    steps_done: int = 0
+    error: ResultError | None = None
+    stop: threading.Event | None = None
+    thread: threading.Thread | None = None
+
+    @property
+    def tombstone(self) -> bool:
+        return self.digest is None
+
+
+@dataclass
+class EngineConfig:
+    stand_id: str
+    policy_versions: tuple[str, ...]
+    engine_version: str
+    stop_grace_s: int
+    max_records: int = MAX_RECORDS
+    available: Callable[[], bool] = field(default=lambda: True)  # движок готов, сессия чиста (E1)
+
+
+class WebEngine:
+    def __init__(
+        self,
+        config: EngineConfig,
+        gate: Gate,
+        runner: Runner,
+        instance: uuid.UUID | None = None,
+    ) -> None:
+        self.instance = instance or uuid.uuid4()  # новый при каждом запуске процесса (C1)
+        self._config = config
+        self._gate = gate
+        self._runner = runner
+        self._lock = threading.Lock()
+        self._records: dict[uuid.UUID, Record] = {}
+        self._active: uuid.UUID | None = None
+        self._closing = False
+
+    # --- операции ------------------------------------------------------------------------------
+
+    def handle(self, request: Request) -> dict[str, Any]:
+        """Поля ответа `ok: true`; отказ — `ProtocolError`. Адресованные операции — §11.1."""
+        if isinstance(request, Ping):
+            return self.ping()
+        if isinstance(request, Admit):
+            return self.admit(request)
+        if request.instance != self.instance:
+            raise ProtocolError(ErrorCode.INSTANCE_MISMATCH)  # ничего не делает (C1, §11.1)
+        if isinstance(request, Submit):
+            return self.submit(request.job)
+        if request.op == "status":
+            return self.status(request.audit_id)
+        if request.op == "stop":
+            return self.stop(request.audit_id)
+        return self.result(request.audit_id)
+
+    def ping(self) -> dict[str, Any]:
+        with self._lock:
+            available = not self._closing and self._config.available()  # как v1: занятость — BUSY
+            left = self._config.max_records - len(self._records)
+        return {
+            "available": available,
+            "engine_version": self._config.engine_version,
+            "policy_versions": list(self._config.policy_versions),
+            "stop_grace_s": self._config.stop_grace_s,
+            "stand_id": self._config.stand_id,
+            "capacity_left": left,
+        }
+
+    def admit(self, request: Admit) -> dict[str, Any]:
+        with self._lock:
+            if self._closing:
+                raise ProtocolError(ErrorCode.SHUTTING_DOWN)
+            reason, ticket = self._gate.admit(request)
+        return {"admitted": reason is None, "reason": reason, "ticket_id": ticket}
+
+    def submit(self, job: Job) -> dict[str, Any]:
+        digest = job.digest
+        with self._lock:
+            known = self._records.get(job.audit_id)
+            if known is not None:  # п. 3 §4: до занятости, готовности и проверок; запуска нет
+                if known.tombstone:
+                    return self._submit_reply(job.audit_id, known, duplicate=True)
+                if known.digest != digest:
+                    raise ProtocolError(ErrorCode.JOB_CONFLICT)
+                return self._submit_reply(job.audit_id, known, duplicate=True)
+            if self._closing:
+                raise ProtocolError(ErrorCode.SHUTTING_DOWN)
+            if len(self._records) >= self._config.max_records:
+                raise ProtocolError(ErrorCode.CAPACITY_EXHAUSTED)
+            ticket = self._gate.check(job)
+            if isinstance(ticket, ErrorCode):
+                raise ProtocolError(ticket)
+            if self._active is not None:  # билет не расходуется
+                raise ProtocolError(ErrorCode.BUSY)
+            if not self._config.available():
+                raise ProtocolError(ErrorCode.ENGINE_UNAVAILABLE)
+            reason = self._gate.commit(job, ticket)  # тот же снимок; срок — непосредственно здесь
+            if reason is not None:
+                raise ProtocolError(reason)
+            record = Record(
+                digest=digest,
+                state=State.RUNNING,
+                steps_total=expected_steps(job),
+                stop=threading.Event(),
+            )
+            record.thread = threading.Thread(
+                target=self._run,
+                args=(job, ticket, record),
+                name=f"web-job-{job.audit_id}",
+                daemon=True,
+            )
+            self._records[job.audit_id] = record
+            self._active = job.audit_id
+            try:
+                record.thread.start()
+            except Exception as exc:  # поток не создан: прогон доказанно не начинался (V2-05)
+                log.error("job %s not started: %s", job.audit_id, type(exc).__name__)
+                record.state, record.error = State.FAILED, ResultError.INTERNAL
+                record.stop, record.thread = None, None
+                self._active = None
+                raise ProtocolError(ErrorCode.INTERNAL) from None  # запись FAILED: повтора нет
+            log.info("job %s accepted", job.audit_id)
+            return self._submit_reply(
+                job.audit_id, record, duplicate=False, ticket=ticket.ticket_id
+            )
+
+    def status(self, audit_id: uuid.UUID) -> dict[str, Any]:
+        with self._lock:
+            record = self._records.get(audit_id)
+            state = record.state if record is not None else State.UNKNOWN
+        return {"audit_id": str(audit_id), "state": state.value}
+
+    def stop(self, audit_id: uuid.UUID) -> dict[str, Any]:
+        with self._lock:
+            record = self._records.get(audit_id)
+            if record is None:
+                if len(self._records) >= self._config.max_records:
+                    raise ProtocolError(ErrorCode.CAPACITY_EXHAUSTED)  # не подтверждение (§6)
+                record = Record(digest=None, state=State.STOPPED)
+                self._records[audit_id] = record
+                log.info("job %s stop before submit (tombstone)", audit_id)
+            elif record.state is State.RUNNING and record.stop is not None:
+                record.state = State.STOPPING
+                record.stop.set()
+                log.info("job %s stop requested", audit_id)
+            return {
+                "audit_id": str(audit_id),
+                "state": record.state.value,
+                "tombstone": record.tombstone,
+            }
+
+    def result(self, audit_id: uuid.UUID) -> dict[str, Any]:
+        with self._lock:
+            record = self._records.get(audit_id)
+            if record is None:
+                return {
+                    "audit_id": str(audit_id),
+                    "state": State.UNKNOWN.value,
+                    "outcome": None,
+                    "error_code": None,
+                    "steps_total": 0,
+                    "steps_done": 0,
+                }
+            if record.state not in TERMINAL:
+                raise ProtocolError(ErrorCode.NOT_FINISHED)
+            return {
+                "audit_id": str(audit_id),
+                "state": record.state.value,
+                "outcome": record.state.value,
+                "error_code": record.error.value if record.error is not None else None,
+                "steps_total": record.steps_total,
+                "steps_done": record.steps_done,
+            }
+
+    # --- завершение работы ---------------------------------------------------------------------
+
+    def begin_shutdown(self) -> None:
+        """Прекратить приём заданий и остановить активный прогон."""
+        with self._lock:
+            self._closing = True
+            for record in self._records.values():
+                if record.state is State.RUNNING and record.stop is not None:
+                    record.state = State.STOPPING
+                    record.stop.set()
+
+    def wait_idle(self, timeout_s: float) -> bool:
+        """True — активного прогона нет (поток завершён); иначе False: слот не освобождается."""
+        deadline = time.monotonic() + timeout_s
+        while True:
+            with self._lock:
+                record = self._records.get(self._active) if self._active is not None else None
+                thread = record.thread if record is not None else None
+            if thread is None:
+                return True
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return False
+            thread.join(remaining)
+
+    # --- внутреннее ----------------------------------------------------------------------------
+
+    def _submit_reply(
+        self, audit_id: uuid.UUID, record: Record, duplicate: bool, ticket: str | None = None
+    ) -> dict[str, Any]:
+        return {
+            "audit_id": str(audit_id),
+            "state": record.state.value,
+            "duplicate": duplicate,
+            "tombstone": record.tombstone,
+            "ticket_id": ticket,
+        }
+
+    def _run(self, job: Job, ticket: Ticket, record: Record) -> None:
+        stop = record.stop
+        assert stop is not None  # noqa: S101 - запись задания всегда со событием остановки
+        expected = record.steps_total
+
+        def progress(done: int, total: int) -> None:
+            if total == expected and _count(done, total):  # иное не принимается
+                with self._lock:
+                    record.steps_done = done
+
+        try:
+            report: RunReport | None = self._runner(job, ticket, stop, progress)
+        except Exception as exc:  # прогон не должен ронять исполнитель
+            log.warning("job %s failed: %s", job.audit_id, type(exc).__name__)
+            report = None
+        with self._lock:
+            self._finalize(record, report, stop.is_set())
+            if self._active == job.audit_id:
+                self._active = None
+        log.info("job %s finished: %s", job.audit_id, record.state.value)
+
+    @staticmethod
+    def _finalize(record: Record, report: RunReport | None, stopped: bool) -> None:
+        """Конечное состояние (под `_lock`). Некорректный итог — FAILED/INTERNAL, без нормализации
+        счётчиков в успешный исход (V2-07); остановка не скрывает FAILED."""
+        if report is not None and _valid_report(report, record.steps_total, stopped):
+            state, error, done = report.state, report.error, report.steps_done
+        else:
+            state, error, done = State.FAILED, ResultError.INTERNAL, record.steps_done
+        if stopped and state is State.COMPLETED:
+            state = State.STOPPED
+        record.state, record.error, record.steps_done = state, error, done
+        record.stop, record.thread = None, None  # освободить ресурсы завершённого прогона
+
+
+def expected_steps(job: Job) -> int:
+    """Число шагов плана `nulltrace-plan/1` для BLACK_BOX — по одному на маршрут (GRAY_BOX в T-027
+    отклоняется шлюзом: MODE_NOT_SUPPORTED)."""
+    return len(job.route_ids)
+
+
+def _count(done: object, total: object) -> bool:
+    return type(done) is int and type(total) is int and 0 <= done <= total
+
+
+def _valid_report(report: RunReport, expected: int, stopped: bool) -> bool:
+    """Итог допустим: COMPLETED — все шаги, без кода; FAILED — с кодом; STOPPED — только после
+    запрошенной остановки, без кода, с фактическим числом шагов; счётчики — по плану (review #5)."""
+    if report.steps_total != expected or not _count(report.steps_done, report.steps_total):
+        return False
+    if report.state is State.COMPLETED:
+        return report.error is None and report.steps_done == report.steps_total >= 1
+    if report.state is State.STOPPED:
+        return stopped and report.error is None
+    return report.state is State.FAILED and isinstance(report.error, ResultError)

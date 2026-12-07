@@ -9,7 +9,9 @@ python3 compose_guard.py config --root КОРЕНЬ < конфигурация.j
     127.0.0.1:28000/28080; файл секрета (по каноническому пути, после разрешения ссылок) вне
     КОРЕНЬ/lab/.secrets-v02dev или КОРЕНЬ/web/.secrets-v02dev; bind mount вне КОРНЯ или Docker
     socket; именованный volume с внешним/явным именем, драйвером или driver_opts (в т. ч. bind
-    каталога хоста); сеть с внешним/явным именем; явное container_name вне префикса проекта;
+    каталога хоста; исключение — внешний volume web-socket с именем сокета области разработки
+    nulltrace-v02dev-area-{catalog|helpdesk}_web-socket, только у backend); сеть с внешним/явным
+    именем; явное container_name вне префикса проекта;
     network_mode host/container:, pid/ipc host, volumes_from контейнера, privileged.
 python3 compose_guard.py args КОНФИГУРАЦИЯ.json -- АРГУМЕНТЫ...
     Отказ, если аргументы команды Compose могут изменить проект, файлы, каталог проекта,
@@ -33,6 +35,13 @@ PROJECT = "nulltrace-v02dev"
 TAG = ":v02dev"
 ALLOWED_PORTS = frozenset({"28000", "28080"})
 SECRET_DIRS = ("lab/.secrets-v02dev", "web/.secrets-v02dev")
+# Режим web (T-027 §8, compose.web.v02dev.yaml): единственное допустимое внешнее имя — сокет
+# web-executor области разработки; volume web-socket монтирует только backend.
+WEB_SOCKET_VOLUME = "web-socket"
+WEB_SOCKET_NAMES = frozenset(
+    f"{PROJECT}-area-{area}_web-socket" for area in ("catalog", "helpdesk")
+)
+WEB_SOCKET_USERS = frozenset({"backend"})
 
 # Команды Compose: флаги без значения, флаги со значением, принимаются ли имена сервисов.
 READ_ONLY = {
@@ -116,6 +125,12 @@ def problems(config: dict[str, Any], root: str | None = None) -> list[str]:
         if any(str(v).startswith("container:") for v in svc.get("volumes_from") or []):
             out.append(f"сервис {name}: volumes_from чужого контейнера")
         for vol in svc.get("volumes") or []:
+            if (
+                vol.get("type") == "volume"
+                and vol.get("source") == WEB_SOCKET_VOLUME
+                and name not in WEB_SOCKET_USERS
+            ):
+                out.append(f"сервис {name}: volume {WEB_SOCKET_VOLUME} — только backend")
             if vol.get("type") != "bind":
                 continue
             src = str(vol.get("source", ""))
@@ -141,7 +156,9 @@ def problems(config: dict[str, Any], root: str | None = None) -> list[str]:
         for name, item in sorted((config.get(kind) or {}).items()):
             item = item or {}
             explicit = item.get("name")
-            if item.get("external") or (explicit and not str(explicit).startswith(f"{PROJECT}_")):
+            if kind == "volumes" and name == WEB_SOCKET_VOLUME and explicit in WEB_SOCKET_NAMES:
+                pass  # сокет области разработки (режим web); драйвер проверяется ниже
+            elif item.get("external") or (explicit and not str(explicit).startswith(f"{PROJECT}_")):
                 out.append(f"{kind} {name}: внешнее или явное имя вне проекта {PROJECT}")
             if kind == "volumes" and (
                 item.get("driver_opts") or item.get("driver") not in (None, "local")

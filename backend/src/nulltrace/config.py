@@ -21,8 +21,12 @@ EXECUTOR_ENV = "NULLTRACE_EXECUTOR"
 # стендов нет (регистрация веб-целей отклоняется UNKNOWN_STAND).
 WEB_MANIFESTS_DIR_ENV = "NULLTRACE_WEB_MANIFESTS_DIR"
 
-# Исполнитель аудита: по умолчанию «недоступен» (503); `lab` — lab-runner в Compose лаборатории.
-EXECUTORS = ("unavailable", "lab")
+# Исполнитель аудита: по умолчанию «недоступен» (503); `lab` — lab-runner в Compose лаборатории;
+# `web` — web-executor области (протокол v2, T-027). `lab` и `web` взаимоисключающие (контракт §8).
+EXECUTORS = ("unavailable", "lab", "web")
+# Сокет web-executor (volume `web-socket`, T-027 §1); путь задаёт оператор, запрос — нет.
+WEB_EXECUTOR_SOCKET_ENV = "NULLTRACE_WEB_EXECUTOR_SOCKET"
+DEFAULT_WEB_EXECUTOR_SOCKET = Path("/run/nulltrace-web/executor.sock")
 
 DEFAULT_DATA_DIR = Path("data")
 DATABASE_FILENAME = "nulltrace.db"
@@ -53,6 +57,7 @@ class Settings:
     allowed_hosts: tuple[str, ...] = field(default=DEFAULT_ALLOWED_HOSTS)
     executor: str = "unavailable"
     web_manifests_dir: Path | None = None
+    web_executor_socket: Path = DEFAULT_WEB_EXECUTOR_SOCKET
 
 
 def sqlite_url_for(path: Path) -> str:
@@ -113,4 +118,5 @@ def load_settings(environ: Mapping[str, str] | None = None) -> Settings:
         ),
         executor=_parse_executor(env.get(EXECUTOR_ENV)),
         web_manifests_dir=Path(raw_dir) if (raw_dir := env.get(WEB_MANIFESTS_DIR_ENV)) else None,
+        web_executor_socket=Path(env.get(WEB_EXECUTOR_SOCKET_ENV) or DEFAULT_WEB_EXECUTOR_SOCKET),
     )

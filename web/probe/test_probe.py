@@ -1,17 +1,24 @@
-"""Тесты probe.ipv6 (T-024, ревью #2 L2a): отсутствие адреса ≠ отключённый IPv6.
+"""Тесты зонда: probe.ipv6 (T-024, ревью #2 L2a) и «канарейка» probe.serve (T-027, L4b).
 
 python3 web/probe/test_probe.py
-Используется синтетическое дерево /proc во временном каталоге; настройки системы не читаются и не
+ipv6 — синтетическое дерево /proc во временном каталоге; настройки системы не читаются и не
 изменяются.
+serve — только 127.0.0.1 этой машины (процесс «канарейки» запускается и завершается тестом).
 """
 
 from __future__ import annotations
 
+import errno
 import os
+import socket
+import subprocess
+import sys
 import tempfile
 import unittest
 
-from probe import ipv6
+from probe import ipv6, listen
+
+PROBE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "probe.py")
 
 DEV_HEADER = (
     "Inter-|   Receive                            |  Transmit\n"
@@ -80,6 +87,67 @@ class Ipv6StateTest(unittest.TestCase):
 
     def test_no_dev_list(self) -> None:
         self.assertEqual(ipv6(self.proc), "IPV6_UNKNOWN")
+
+
+class CanaryPortTest(unittest.TestCase):
+    """L4b: порт «канарейки» выделяет ОС; занятый порт не приводит к ложному отказу контроля."""
+
+    def start(self, port: int, marker: str) -> tuple[subprocess.Popen[str], str]:
+        proc = subprocess.Popen(  # noqa: S603 - собственный зонд, фиксированные аргументы
+            [sys.executable, "-I", PROBE, "serve", str(port), marker],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        self.addCleanup(self.stop, proc)
+        assert proc.stdout is not None
+        return proc, proc.stdout.readline().strip()
+
+    @staticmethod
+    def stop(proc: subprocess.Popen[str]) -> None:
+        proc.kill()
+        proc.communicate(timeout=10)
+
+    @staticmethod
+    def banner(port: int) -> str:
+        with socket.create_connection(("127.0.0.1", port), timeout=5) as s:
+            return s.recv(256).decode("ascii").strip()
+
+    def occupied(self) -> int:
+        busy = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self.addCleanup(busy.close)
+        busy.bind(("0.0.0.0", 0))  # noqa: S104 - занятый порт для теста коллизии
+        busy.listen(1)
+        return int(busy.getsockname()[1])
+
+    def test_fixed_busy_port_collides(self) -> None:
+        """Воспроизведение L4b: фиксированный занятый порт — EADDRINUSE и нет строки готовности."""
+        port = self.occupied()
+        with self.assertRaises(OSError) as ctx:
+            listen(port)
+        if sys.platform.startswith("linux"):  # CI и хост Docker; Windows сообщает WSAEACCES
+            self.assertEqual(ctx.exception.errno, errno.EADDRINUSE)
+        proc, ready = self.start(port, "NTCANARYbusy")
+        self.assertEqual(ready, "")
+        self.assertNotEqual(proc.wait(timeout=10), 0)
+
+    def test_os_assigned_port_reported_and_serves_marker(self) -> None:
+        busy = self.occupied()
+        _, ready = self.start(0, "NTCANARYa")
+        word, _, port_s = ready.partition(" ")
+        self.assertEqual(word, "LISTENING")
+        port = int(port_s)
+        self.assertTrue(0 < port < 65536)
+        self.assertNotEqual(port, busy)
+        self.assertEqual(self.banner(port), "NTCANARYa")
+
+    def test_two_canaries_do_not_collide(self) -> None:
+        _, ready_a = self.start(0, "NTCANARYa")
+        _, ready_b = self.start(0, "NTCANARYb")
+        port_a, port_b = int(ready_a.split()[1]), int(ready_b.split()[1])
+        self.assertNotEqual(port_a, port_b)
+        self.assertEqual(self.banner(port_a), "NTCANARYa")
+        self.assertEqual(self.banner(port_b), "NTCANARYb")
 
 
 if __name__ == "__main__":

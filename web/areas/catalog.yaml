@@ -1,5 +1,5 @@
 # Область оценки «catalog» (T-024; D-025, архитектура v0.2.0 §6.2): ровно три участника в одной сети —
-# стенд и временные синтетические зонды на местах web-executor и web-zap (до T-027/T-028).
+# стенд, web-executor (T-027) и временный синтетический зонд на месте web-zap (до T-028).
 # Сеть: bridge, internal, режим шлюза isolated (IPv4 и IPv6), IPv6 выключен, портов на хосте нет.
 # Управление и проверка — web/scripts/area-check.sh (up|check|verify|down catalog).
 name: nulltrace-v02dev-area-catalog
@@ -40,17 +40,44 @@ services:
     mem_limit: 128m
     pids_limit: 64
 
-  executor-probe:
-    <<: *probe
+  # Сервис «executor» — настоящий web-executor (T-027, review #5 п. 2) с закрытым шлюзом: admit/submit отклоняются, пока
+  # не подключены билеты области (arm). Портов нет, Docker socket нет; сокет — только volume web-socket.
+  # probe.py смонтирован только для чтения: проверки сети area-check выполняются изнутри исполнителя.
+  # Имя сервиса не «web-executor»: имена служб NULLTRACE не должны разрешаться в области (area-check п. 4).
+  executor:
+    <<: *hardening
+    build:
+      context: ..
+      dockerfile: executor/Dockerfile
+    image: nulltrace-web-executor:v02dev
     labels:
       org.nulltrace.area: catalog
       org.nulltrace.area.role: executor
+    networks: [area]
+    environment:
+      WEB_EXECUTOR_STAND_ID: catalog
+      WEB_EXECUTOR_AREA: catalog
+    volumes:
+      - web-socket:/run/nulltrace-web
+      - ../probe/probe.py:/opt/nt-probe/probe.py:ro
+      # Доверенный манифест стенда — только чтение; исполнитель загружает его один раз при старте.
+      - ../stands/catalog/manifest.json:/etc/nulltrace-web/manifest.json:ro
+      # Каталог подтверждений и билетов (контракт §7 п. 3) — только чтение; путь задаёт area-check.sh.
+      - ${NT_ATTEST_DIR:?запуск через web/scripts/area-check.sh}:/run/nulltrace-attest:ro
+    cpus: 0.5
+    mem_limit: 128m
+    pids_limit: 64
 
   zap-probe:
     <<: *probe
     labels:
       org.nulltrace.area: catalog
       org.nulltrace.area.role: zap
+
+volumes:
+  web-socket:  # сокет web-executor (контракт v2 §1); подключение backend — следующий этап T-027
+    labels:
+      org.nulltrace.area: catalog
 
 networks:
   area:

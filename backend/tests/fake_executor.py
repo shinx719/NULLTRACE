@@ -36,6 +36,7 @@ class FakeExecutor:
     ack_stop: threading.Event = field(default_factory=threading.Event)
     stop_seen: threading.Event = field(default_factory=threading.Event)
     jobs: list[ExecutionJob] = field(default_factory=list)
+    confirms: list[uuid.UUID] = field(default_factory=list)  # вызовы confirm_not_running
     _lock: threading.Lock = field(default_factory=threading.Lock)
 
     @property
@@ -67,6 +68,8 @@ class FakeExecutor:
                 return ExecutionResult(self.outcome, self.result_engine_version, self.error_code)
 
     def confirm_not_running(self, audit_id: uuid.UUID) -> bool:
+        with self._lock:
+            self.confirms.append(audit_id)
         return self.confirm_not_running_answer
 
     @property

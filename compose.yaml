@@ -22,7 +22,9 @@ services:
     <<: *hardening
     restart: "no"
     build:
-      context: ./backend
+      # Корень репозитория: нужен web/core (T-027); файлы контекста — backend/Dockerfile.dockerignore.
+      context: .
+      dockerfile: backend/Dockerfile
     image: nulltrace-backend:dev
     command: ["nulltrace-migrate"]
     volumes:
@@ -37,7 +39,9 @@ services:
   backend:
     <<: *hardening
     build:
-      context: ./backend
+      # Корень репозитория: нужен web/core (T-027); файлы контекста — backend/Dockerfile.dockerignore.
+      context: .
+      dockerfile: backend/Dockerfile
     image: nulltrace-backend:dev
     depends_on:
       migrate:

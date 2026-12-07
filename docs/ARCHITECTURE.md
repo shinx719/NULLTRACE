@@ -86,6 +86,9 @@
 - SQLite лежит в именованном volume, смонтированном в каталог данных backend. Корневая ФС контейнеров `read_only`.
 - Порты публикуются только на `127.0.0.1`. Лаборатория и ZAP не публикуют порты на хосте.
 - Локальная среда разработки: WSL2 + Docker Engine (D-006), см. `infra/wsl/`.
+- Режим исполнителя (`NULLTRACE_EXECUTOR`) — `lab` или `web`, взаимоисключающие (T-027 §8, раздел 14); в разработке
+  v0.2.0 — `scripts/v02dev/dc.sh` с `V02DEV_LAB=1` или `V02DEV_WEB=<область>`, переключение —
+  `scripts/v02dev/switch-executor.sh`.
 
 ## 7. Управление аудитами (T-013, REVIEW)
 
@@ -365,6 +368,30 @@ GET  /v1/comparisons/{id}[/endpoints|/findings] ─▶ ComparisonService.get:
   с CSP отчёта (D-023 п. 7).
 - UI: раздел «Отчёты» и кнопки экспорта на страницах аудита и сравнения. Примеры (синтетические данные тестовой
   имитации): `docs/reports/examples/`; скриншоты: `docs/ui/t019/`.
+
+## 14. Веб-исполнитель и режим web (T-027, IN PROGRESS)
+
+Контракт — `docs/architecture/T-027-web-transport-v2.md` (протокол v2, §7 билеты области, §8 `ExecutorRouter`,
+§11.2f HTTP Runner, §11.2h backend-адаптер); архитектура v0.2.0 — `docs/architecture/V0.2.0.md`.
+
+- **Компоненты.** `web-executor` (`web/executor`) работает внутри области оценки (`web/areas/<область>.yaml`:
+  internal-сеть, шлюз `isolated`, три участника) и исполняет только проверенный план по билету `area-ticket/1`
+  (`web/scripts/area-check.sh arm`). Backend — `SocketWebExecutor` (`nulltrace.web.socket_executor`) поверх
+  клиента v2 (`nulltrace_webcore`).
+- **Связь.** Только Unix-сокет `/run/nulltrace-web/executor.sock` в volume `web-socket`, созданном областью
+  (`nulltrace-v02dev-area-<область>_web-socket`); backend подключает его как внешний volume (`compose.web.v02dev.yaml`),
+  доступ — группа 10020 (`group_add`). Backend не входит в сеть области; Docker socket нет ни у backend, ни у
+  исполнителя. `compose_guard.py` допускает это внешнее имя только для volume `web-socket` и только у backend.
+- **Маршрутизация.** `ExecutorRouter` (`nulltrace.audits.router`): исполнитель — по типу цели; в режиме `web`
+  лабораторный недоступен, в режиме `lab` — веб. Recovery «чужого» RUNNING-аудита блокирует управляющий процесс
+  (503 `CONTROLLER_BLOCKED`) без опроса неактивного исполнителя; возврат прежнего режима даёт подтверждённую остановку.
+- **Переключение lab/web** (§8) — `scripts/v02dev/switch-executor.sh`: нет RUNNING-аудитов → остановка backend с
+  подтверждённым shutdown → удаление стека → подтверждённая остановка исполнителя прежнего режима (контейнеры
+  лаборатории удалены или область удалена с аннулированием подтверждения и билета) → для `web` область поднята и
+  подтверждена (`check`) → стек в новом режиме → recovery без блокировок.
+- **Итог.** До T-028/T-029 успешный итог веб-задания не принимается: `FAILED/EXECUTOR_ERROR` (контракт §9).
+- **Проверки.** `web/scripts/web-mode-check.sh` — настоящий транспорт, допуск и исполнение по билетам, V2-07 в
+  Docker, негативный стенд (`web/stands/negative`: редирект, ссылки на стенд B, медленный ответ) и неоднозначный DNS.
 
 ## 6. Источники инженерного обзора
 
