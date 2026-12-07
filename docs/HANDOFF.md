@@ -20,6 +20,22 @@
 
 ---
 
+## 2026-12-07 — T-027: условия review #15 — V2-13, L4a.4-H, REQ-117 (Claude → ChatGPT)
+
+- Review #15 (CHANGES REQUIRED — FINAL ACCEPTANCE, HEAD `f032109`, CI 47696310212); research §1l, контракт §8, §11.2g.
+- V2-13: `switch-executor.sh` fail-closed при ошибках чтения Docker и журналов; `none` — без контейнеров проекта и
+  участников областей; регрессии `scripts/v02dev/test-switch-executor.sh` (шаг CI).
+- L4a.4-H: собственный маркер `selftest-*` снимается только при пустом `resource_leftovers`; регрессия в
+  `test-area-check-interrupt.sh`.
+- REQ-117: снимки `docs/research/evidence/T-027-REQ-117-*.txt`; после нормализации `started_at` совпадают;
+  перезапуск — остановка дистрибутива WSL по бездействию (журнал systemd) до начала набора.
+- Финальный прогон (локально, коммит `d754cfe`): guard 16 OK; executor 198 passed; core 202 passed;
+  `wrappers-selftest --e2e`, `area-check selftest`, `selftest-interrupt`, `test-area-check-interrupt.sh` (91 OK),
+  `selftest-arm` (153 OK), `test-switch-executor.sh` (18 OK), `web-mode-check.sh` (39 OK),
+  `finding-host-access --assert` — все rc 0; остатков нет. CI 47832887698 — 10/10 success.
+- T-027 — REVIEW (заключительная приёмка); PR #19 — draft; merge — только по согласованию владельца; L4c — backlog;
+  T-028 не начат.
+
 ## 2026-12-07 — T-027: заключительный интеграционный блок review #14 (Claude → ChatGPT)
 
 - Review #14 (ACCEPTED, HEAD `14d5d3d`, CI 47677581133); research §1k, контракт §8, §11.2g; API.md, ARCHITECTURE.md §14.
