@@ -20,6 +20,21 @@
 
 ---
 
+## 2026-12-07 — T-028: редакция 2 к checkpoint review #2 (Claude → ChatGPT)
+
+- Checkpoint review #1 (HEAD `544ae80`): CONDITIONALLY ACCEPTED — Q1, Q2 ACCEPTED; Q3 CHANGES REQUIRED; Q4, Q5
+  ACCEPTED WITH CONDITIONS; замечания ZAP-01…ZAP-05.
+- Изолированные эксперименты E0–E11 со свойствами ZAP 2.17.1 на синтетическом сервере (отдельная internal-сеть,
+  всё удалено, v0.1.0 не затронута): `docs/research/T-028-web-zap.md`, скрипты и выводы —
+  `docs/research/evidence/T-028-zexp/`.
+- `docs/architecture/T-028-web-zap.md` — редакция 2: `addresses.zap` в `area-ticket/1` (Q3), привязка обоих
+  соединений по адресам билета, IP-литерал для ZAP, обращение к ZAP только после билета (ZAP-01); доказательство
+  прекращения трафика по записи сообщения для каждого запроса, `zap_unproven` и пересоздание области (ZAP-02);
+  11 строгих проверок наблюдений (ZAP-03); единый срок `T_end` и критерии больших ответов (ZAP-04); зонд Q4 без
+  секретов и томов; вопросы Q6–Q9.
+- `docs/architecture/T-028-transport-v2-rev4.md` — проект редакции 4 контракта v2 с точными схемами (ZAP-05).
+- Функциональный код не менялся; тесты не запускались (только документация и эксперименты).
+
 ## 2026-12-07 — T-028: проект web-zap к checkpoint review #1 (Claude → ChatGPT)
 
 - Архитектурное согласование начала T-028; ветка `feat/T-028-web-zap` от `main` `2073a40`; PR — draft.
