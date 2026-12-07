@@ -38,7 +38,7 @@
 # (целостность файла, срок, структура, отпечаток, события Docker после начала проверки) и живые проверки
 # маршрута и IPv6 внутри каждого участника. Любое несоответствие — файл удаляется, код 1.
 #
-# AREA_CHECK_FAULT=control|decoy|dns|pending|unclean-write|annul|annul-nomarker|publish — внедрение отказа контрольной
+# AREA_CHECK_FAULT=control|decoy|dns|pending|unclean-write|annul|annul-nomarker|publish|selftest-leftover — внедрение отказа контрольной
 # проверки, записи маркера/диагностики (L4a.3), удаления, маркера аннулирования или публикации билета (L4a.4; только
 # для тестов); может лишь
 # привести к отказу (код 2), но не к выдаче подтверждения.
@@ -491,6 +491,12 @@ on_exit() {
   # если журнал корректен и все операции завершены.
   local why_ops; why_ops="$(run_ops_unproven)"
   [ -z "${why_ops}" ] || unclean+=("${why_ops}")
+  # L4a.4-H: маркер тестового режима снимается, только если очистка ФАКТИЧЕСКИ подтверждена — ресурсов проверок и
+  # областей, подтверждений, билетов и «канарейки» нет (ошибка чтения Docker — остаток); завершённого журнала мало.
+  if [ "${RUN_MUTATES}" = 1 ] && [ "${PENDING##*/}" = "selftest-${TMP}.txt" ]; then
+    local st_left; st_left="$(resource_leftovers)"
+    [ -z "${st_left}" ] || unclean+=("очистка тестового режима не подтверждена: $(tr '\n' ';' <<<"${st_left}")")
+  fi
   if [ "${#unclean[@]}" -ne 0 ]; then
     [ -z "${CURRENT_AREA}" ] || annul "${CURRENT_AREA}"
     unclean_report "${unclean[@]}" || true
@@ -1287,6 +1293,10 @@ cmd_selftest_arm() {
   local st_marker="${ATTEST_DIR}/selftest-${TMP}.txt"
   enter_test_mode || { echo "SELFTEST-ARM: НЕ НАЧАТ (тестовый режим не включён)"; return 2; }
   SELFTEST_ACTIVE=1
+  if [ "${FAULT}" = selftest-leftover ]; then  # L4a.4-H: остаток, который on_exit не удаляет (без метки прогона)
+    docker network create --internal --label "${TEST_LABEL}" "${TMP}-leftover" >/dev/null
+    echo "SELFTEST-ARM: прерван (AREA_CHECK_FAULT=selftest-leftover)"; return 1
+  fi
   local a=catalog md sid inst ex tf aud plan rev rsd out mk
   cmd_down "${a}"; cmd_up "${a}" >/dev/null
   md="$(python3 web/tools/stand_manifest.py digest "$(manifest_of "${a}")")"

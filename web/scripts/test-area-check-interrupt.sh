@@ -353,6 +353,23 @@ expect_rc 2 "serialize: дескриптор 9 на тот же файл бло�
 pkill -P "${holder}" 2>/dev/null || true; kill "${holder}" 2>/dev/null || true; wait "${holder}" 2>/dev/null || true
 bash web/scripts/area-check.sh up catalog >/dev/null
 
+# L4a.4-H (review #15): журнал selftest-arm доказывает завершение операций, но ресурс остался (сеть с меткой теста без
+# метки прогона — on_exit её не удаляет) — маркер тестового режима не снимается, код 3, check и arm отказывают; cleanup
+# удаляет остаток и снимает маркер по журналу (решение оператора не требуется).
+st_markers() { find web/.attest-v02dev -maxdepth 1 -name 'selftest-*.txt' 2>/dev/null || true; }
+expect_rc 3 "L4a.4-H: selftest-arm с неудалённым ресурсом — очистка не подтверждена" \
+  env AREA_CHECK_FAULT=selftest-leftover bash web/scripts/area-check.sh selftest-arm
+in_log "L4a.4-H: причина — очистка тестового режима не подтверждена" "очистка тестового режима не подтверждена"
+if [ -n "$(st_markers)" ] && [ -n "$(markers)" ] && [ -n "$(docker network ls -q --filter "label=${TEST_LABEL}")" ]; then
+  echo "OK:   L4a.4-H: маркер selftest-*, диагностика и остаток сохранены"
+else echo "FAIL: L4a.4-H: маркер «$(st_markers)», диагностика «$(markers)»"; FAILS=$((FAILS + 1)); fi
+expect_rc 2 "L4a.4-H: check при маркере selftest-arm" bash web/scripts/area-check.sh check catalog
+in_log "L4a.4-H: check — причина отказа" "${REFUSE_CHECK}"
+expect_rc 0 "L4a.4-H: cleanup — остаток удалён, журнал доказывает завершение" bash web/scripts/area-check.sh cleanup
+if [ -z "$(st_markers)" ]; then no_pending "L4a.4-H: после cleanup"
+else echo "FAIL: L4a.4-H: маркер selftest-* не снят"; FAILS=$((FAILS + 1)); fi
+bash web/scripts/area-check.sh up catalog >/dev/null
+
 bash web/scripts/area-check.sh down catalog
 if [ "${FAILS}" -ne 0 ]; then echo "REGRESSION L4a: ПРОВАЛ (${FAILS})"; exit 1; fi
 echo "REGRESSION L4a: ПРОЙДЕН"

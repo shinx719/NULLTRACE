@@ -275,6 +275,15 @@ jobs:
       # исполнение по билетам, V2-07 в Docker, негативный стенд и неоднозначный DNS, переключение режима §8.
       - name: Web mode — real transport v2, admission/execution, V2-07, negative stand, mode switch (web-mode-check)
         run: bash web/scripts/web-mode-check.sh
+      # T-027 (review #15, V2-13): переключение lab/web — fail-closed при ошибках чтения Docker и журналов backend.
+      # Секреты лаборатории v02dev — синтетические, создаются и удаляются в задании.
+      - name: Executor mode switch — fail-closed on Docker read errors, none state, normal switching (V2-13)
+        run: |
+          set -euo pipefail
+          LAB_SECRETS_DIR=lab/.secrets-v02dev bash lab/scripts/generate-lab-secrets.sh
+          V02DEV_LAB=1 bash scripts/v02dev/dc.sh build
+          bash scripts/v02dev/test-switch-executor.sh
+          LAB_SECRETS_DIR=lab/.secrets-v02dev bash lab/scripts/generate-lab-secrets.sh --remove
       - name: v0.1.0 finding — expected observations asserted (synthetic canary)
         run: bash web/scripts/finding-host-access.sh --assert
       - if: always()

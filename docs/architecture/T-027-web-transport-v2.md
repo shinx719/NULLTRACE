@@ -234,7 +234,8 @@ web-executor доступа к Docker не получают. Механизм T-
   `web-socket` с этим точным именем, монтирует только backend (регрессии `WebSocketVolumeTest`). Процедура
   переключения — `scripts/v02dev/switch-executor.sh lab | web <область>`: шаги (1)–(5) выше с проверкой каждого;
   отказ при RUNNING-аудите, при неподтверждённом shutdown (код выхода ≠ 0 или «audit stop not confirmed»), при
-  оставшихся контейнерах прежнего режима и при `blocked`/`unconfirmed` в recovery нового backend.
+  оставшихся контейнерах прежнего режима и при `blocked`/`unconfirmed` в recovery нового backend. Fail-closed (V2-13, review #15): ошибка чтения состояния Docker или журналов shutdown/recovery —
+  отказ; режим `none` — только без контейнеров проекта v02dev и участников областей.
 
 ## 9. Объём T-027
 
@@ -414,6 +415,8 @@ digest → `stand_id` → `manifest_digest` → `route_ids` по своему м
 конечная точка, все операции завершены); иначе и для маркера прежнего формата — только решение оператора
 `AREA_CHECK_ACK_UNCONFIRMED=<прогон>`. Регрессии — §3b (без журнала, незавершённая операция, доказанное
 завершение) и §3c.
+**L4a.4-H (review #15).** Собственный маркер снимается в `on_exit`, только если и журнал доказывает завершение,
+и `resource_leftovers` пуст (ошибка чтения — остаток); иначе маркер и `unclean-*` остаются, код 3.
 
 **11.2h. Backend-адаптер протокола v2 (review #12).** `nulltrace.web.socket_executor.SocketWebExecutor` реализует
 `WebAuditExecutor` поверх `nulltrace_webcore.transport.call` (UDS) и клиента §6 (`classify`, `stop_once`,
