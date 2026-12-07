@@ -18,9 +18,17 @@ class H(BaseHTTPRequestHandler):
     def log_message(self, *a):
         return
 
+    def setup(self):
+        super().setup()
+        log(f"conn-open port={self.client_address[1]}")
+
+    def finish(self):
+        log(f"conn-close port={self.client_address[1]}")
+        super().finish()
+
     def do_GET(self):
         p = self.path
-        log(f"begin {self.command} {p} host={self.headers.get('Host')}")
+        log(f"begin {self.command} {p} host={self.headers.get('Host')} conn={self.headers.get('Connection')} port={self.client_address[1]}")
         try:
             if p.startswith("/size/"):
                 n = int(p.split("/")[2])

@@ -20,6 +20,19 @@
 
 ---
 
+## 2026-12-07 — T-028: редакция 3 к checkpoint review #3 (Claude → ChatGPT)
+
+- Checkpoint review #2 (HEAD `5c5f461`): CONDITIONALLY ACCEPTED; Q8 — CHANGES REQUIRED; условия ZAP-02a, ZAP-02b (P1),
+  ZAP-03a, ZAP-04a, ZAP-05a (P2).
+- Эксперименты E12–E15 (keep-alive, неполный запрос, немедленное закрытие): `docs/research/T-028-web-zap.md`.
+- `docs/architecture/T-028-web-zap.md` §19 (приоритет над §1–§18): исполнитель стартует с `zap_unproven`, снятие —
+  только по хостовому `area-zap-clear/1` из `check`, привязанному к экземпляру (ZAP-02a, вместо Q8); исключительность
+  трафика, неопределённая отправка, `Connection: close` в записи, шаги без пересечения обменов (ZAP-02b);
+  классификация `Location` с `AMBIGUOUS` (ZAP-03a); единая точка публикации `COMPLETED` до `T_end` (ZAP-04a).
+- `docs/architecture/T-028-transport-v2-rev4.md` §8: `plan_digest`, `engine_version`, `zap_version` в digest,
+  роль `ROUTE`, жадные границы страниц, отмена при загрузке, коды backend (ZAP-05a).
+- Функциональный код не менялся; тесты не запускались.
+
 ## 2026-12-07 — T-028: редакция 2 к checkpoint review #2 (Claude → ChatGPT)
 
 - Checkpoint review #1 (HEAD `544ae80`): CONDITIONALLY ACCEPTED — Q1, Q2 ACCEPTED; Q3 CHANGES REQUIRED; Q4, Q5
