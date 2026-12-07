@@ -79,7 +79,7 @@ def main():
         for m in d.get("messages", []):
             rh = m.get("requestHeader", "").split("\r\n")
             sh = m.get("responseHeader", "").split("\r\n")
-            host = [x for x in rh if x.lower().startswith("host:")]
+            host = [x for x in rh if x.lower().startswith(("host:", "connection:"))]
             print(
                 f"  id={m.get('id')} type={m.get('type')} req={rh[0][:90]!r} {host} res={sh[0][:40]!r}"
                 f" rtt={m.get('rtt')} resBodyLen={len(m.get('responseBody', ''))}"

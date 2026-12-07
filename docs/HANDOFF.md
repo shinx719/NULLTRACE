@@ -24,7 +24,7 @@
 
 - Checkpoint review #2 (HEAD `5c5f461`): CONDITIONALLY ACCEPTED; Q8 — CHANGES REQUIRED; условия ZAP-02a, ZAP-02b (P1),
   ZAP-03a, ZAP-04a, ZAP-05a (P2).
-- Эксперименты E12–E15 (keep-alive, неполный запрос, немедленное закрытие): `docs/research/T-028-web-zap.md`.
+- Эксперименты E12–E16 (keep-alive, неполный запрос, немедленное закрытие): `docs/research/T-028-web-zap.md`.
 - `docs/architecture/T-028-web-zap.md` §19 (приоритет над §1–§18): исполнитель стартует с `zap_unproven`, снятие —
   только по хостовому `area-zap-clear/1` из `check`, привязанному к экземпляру (ZAP-02a, вместо Q8); исключительность
   трафика, неопределённая отправка, `Connection: close` в записи, шаги без пересечения обменов (ZAP-02b);
