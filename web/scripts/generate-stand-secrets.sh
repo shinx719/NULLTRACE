@@ -17,7 +17,7 @@ if [ "${1:-}" = "--remove" ]; then
   exit 0
 fi
 umask 077
-rand() { LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom | head -c "$1" || true; }
+rand() { LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom 2>/dev/null | head -c "$1" || true; }  # SIGPIPE tr — норма
 if [ -e "${FILE}" ] && [ "${1:-}" != "--force" ]; then
   echo "OK:   ${FILE} уже существует (для замены: --force)"
 else

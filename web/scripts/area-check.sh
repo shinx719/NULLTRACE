@@ -323,6 +323,8 @@ cmd_build() {
   # web-zap не собирается: apk upgrade в lab/zap/Dockerfile делает сборку невоспроизводимой (T-028).
   docker image inspect "${ZAP_IMAGE}" >/dev/null 2>&1 \
     || { echo "НЕТ ОБРАЗА ${ZAP_IMAGE}: соберите его потоком лаборатории (V02DEV_LAB=1 bash scripts/v02dev/dc.sh build zap)" >&2; return 2; }
+  # Зонд проверок (web/probe): участником области не является (T-028) — собирается отдельно.
+  docker build --quiet -t "${PROBE_IMAGE}" web/probe >/dev/null
   local a; for a in "${AREAS[@]}"; do dc "${a}" build; done
   # Негативный стенд (T-027, web/areas/negative/catalog.yaml) — только образ; запускается web-mode-check.sh.
   AREA_OVERRIDES=web/areas/negative/catalog.yaml dc catalog build stand
