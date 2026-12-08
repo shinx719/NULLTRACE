@@ -741,7 +741,8 @@ class _RawServer:
                 return
             data += chunk
         self.requests.append(data)
-        conn.setblocking(False)
+        # Сокет блокирующий (тайм-аут 5 с): на Linux неблокирующий `sendall` 8 МиБ давал
+        # `BlockingIOError` и обрывал ответ; `recv` вызывается только после `select`.
         tail = [] if self._eof else [(10.0, b"")]
         for pause, part in [*self._script, *tail]:
             readable, _, _ = select.select([conn], [], [], pause)
@@ -755,9 +756,7 @@ class _RawServer:
 
     def _client_closed(self, conn: socket.socket) -> bool:
         try:
-            closed = conn.recv(1) == b""
-        except BlockingIOError:
-            return False
+            closed = conn.recv(1) == b""  # сокет готов к чтению (`select`): без блокировки
         except OSError:
             closed = True
         if closed:
