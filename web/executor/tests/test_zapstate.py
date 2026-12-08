@@ -19,7 +19,7 @@ from nulltrace_webexec import zap
 from nulltrace_webexec.engine import ClosedGate, EngineConfig, WebEngine
 from nulltrace_webexec.zapstate import ZapClearance
 from tests.fakezap import FakeZap, alert, proxied, service
-from tests.test_engine import engine_with, finish, make_job, submit
+from tests.test_engine import FakeRunner, engine_with, finish, make_job, rt, submit
 
 ZAP_IP = "172.30.0.4"
 T0 = 1_800_000_000.0
@@ -326,3 +326,83 @@ def test_engine_ping_follows_clearance(env: Env) -> None:
     assert engine.handle(p.Ping())["available"] is True
     env.clearance.retire()
     assert engine.handle(p.Ping())["available"] is False
+
+
+# --- ZAP-09: атомарное подтверждение отсутствия прогона -----------------------------------------
+
+
+def wired(env: Env) -> tuple[WebEngine, FakeRunner]:
+    """Движок, связанный с `ZapClearance`, как в `__main__`."""
+    engine, runner = engine_with(available=env.clearance.available, quiesced=env.clearance.quiesced)
+    env.clearance.when_idle = engine.when_idle
+    return engine, runner
+
+
+def quiesced(engine: WebEngine) -> bool:
+    return rt(engine, p.Quiesced()).fields["quiesced"] is True
+
+
+def test_retire_during_active_run_blocks_check_traffic(env: Env) -> None:
+    """ZAP-09: активный Runner, `retire()`, затем `check` (маркер pending): `ping.available` уже
+    false, но подтверждения `quiesced` нет ни во время прогона, ни после него — трафик `check`
+    через ZAP не начинается (нужно пересоздание области)."""
+    engine, runner = wired(env)
+    env.publish()
+    assert env.clearance.try_clear() is None
+    assert submit(engine, make_job()).ok
+    env.clearance.retire()
+    (env.dir / "pending-check.txt").write_text("x")
+    assert rt(engine, p.Ping()).fields["available"] is False  # прежний критерий check выполнен бы
+    assert not quiesced(engine)
+    assert env.clearance.try_clear() == "retired"
+    finish(engine, runner)
+    assert not quiesced(engine)
+    assert submit(engine, make_job()).error is p.ErrorCode.ENGINE_UNAVAILABLE
+
+
+def test_active_run_with_marker_quiesced_only_after_revoke(env: Env) -> None:
+    """ZAP-09: при маркере `check` подтверждение — только после окончания прогона и возврата флага;
+    затем прогон не начинается, пока маркер есть."""
+    engine, runner = wired(env)
+    env.publish()
+    assert env.clearance.try_clear() is None
+    assert submit(engine, make_job()).ok
+    (env.dir / "pending-check.txt").write_text("x")
+    assert not quiesced(engine)
+    assert env.clearance.try_clear() is None  # прогон идёт — флаг не возвращается
+    assert not quiesced(engine)
+    finish(engine, runner)
+    assert not quiesced(engine)  # флаг ещё снят: возможен запуск
+    assert env.clearance.try_clear() == "revoked"
+    assert quiesced(engine)
+    assert submit(engine, make_job()).error is p.ErrorCode.ENGINE_UNAVAILABLE
+    assert env.clearance.try_clear() == "markers" and quiesced(engine)
+    (env.dir / "pending-check.txt").unlink()
+    assert not quiesced(engine)  # без маркера подтверждения нет
+
+
+def test_marker_during_zap_check_prevents_clearing(env: Env) -> None:
+    """ZAP-09: маркер, появившийся во время проверки ZAP при снятии флага, снятия не допускает
+    (повторная проверка маркеров под блокировкой движка); подтверждение `quiesced` сохраняется."""
+    engine, _runner = wired(env)
+    env.publish()
+
+    def late_marker(_f: FakeZap, path: str, _a: dict[str, str]) -> None:
+        if path == "core/action/newSession":
+            (env.dir / "pending-check.txt").write_text("x")
+
+    env.zap.hooks.append(late_marker)
+    assert env.clearance.try_clear() == "markers"
+    assert not env.clearance.available()
+    assert quiesced(engine)
+    assert submit(engine, make_job()).error is p.ErrorCode.ENGINE_UNAVAILABLE
+    (env.dir / "pending-check.txt").unlink()
+    assert env.clearance.try_clear() == "used-file"  # нужен новый area-zap-clear/1
+
+
+def test_fresh_instance_with_marker_is_quiesced(env: Env) -> None:
+    """ZAP-09: новый экземпляр (флаг не снимался, прогонов не было) при маркере `check`."""
+    engine, _runner = wired(env)
+    assert not quiesced(engine)  # без маркера — нет
+    (env.dir / "pending-check.txt").write_text("x")
+    assert quiesced(engine)

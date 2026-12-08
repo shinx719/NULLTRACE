@@ -774,6 +774,12 @@ class ZapAnalyzer:
             plugin_id = _int(_field(alert, "pluginId"))
             if ref.split("-")[0] != str(plugin_id):
                 raise AnalysisFailedError("zap alert invalid")
+            # ZAP-10: принадлежность записи прокси этого аудита — до фильтра ложных срабатываний.
+            msg_id = _field(alert, "messageId")
+            valid = isinstance(msg_id, str) and ID_RE.fullmatch(msg_id) is not None
+            step = by_id.get(int(msg_id)) if valid else None
+            if step is None:
+                raise AnalysisFailedError("zap alert outside proxy messages")
             confidence = _field(alert, "confidence")
             if confidence == "False Positive":
                 continue  # ложное срабатывание — не находка
@@ -786,11 +792,6 @@ class ZapAnalyzer:
             if not isinstance(cwe_raw, str) or not CWE_RE.fullmatch(cwe_raw):
                 raise AnalysisFailedError("zap alert invalid")
             cwe = int(cwe_raw) if int(cwe_raw) > 0 else None
-            msg_id = _field(alert, "messageId")
-            valid = isinstance(msg_id, str) and ID_RE.fullmatch(msg_id) is not None
-            step = by_id.get(int(msg_id)) if valid else None
-            if step is None:
-                raise AnalysisFailedError("zap alert outside proxy messages")
             found.add(FindingObs(ref, plugin_id, risk, conf, cwe, step))
         if len(found) > MAX_FINDINGS:
             raise LimitExceededError("too many findings")

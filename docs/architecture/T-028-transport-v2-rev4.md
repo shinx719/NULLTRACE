@@ -15,6 +15,7 @@
 | `admit`, `submit` | билет `area-ticket/1` с обязательным `addresses.zap` (T-028 §3); иначе `AREA_UNCONFIRMED` |
 | `result` | новое обязательное поле `observations` (§3); новые `error_code`: `ANALYSIS_FAILED`, `LIMIT_EXCEEDED` |
 | `observations` | реализуется (§4); в редакции 3 — `BAD_REQUEST` |
+| `quiesced` | новая, только хост (§9, T-028 ZAP-09; к checkpoint review #6) |
 
 `error_code` результата (только при `outcome` = `FAILED`): `AREA_CHANGED`, `STEP_FAILED`, `TIMEOUT`, `INTERNAL`,
 `ANALYSIS_FAILED`, `LIMIT_EXCEEDED`.
@@ -192,3 +193,16 @@ T-028 §19.3).
 | сигнал остановки во время загрузки | `STOPPED` (§8.5) |
 
 Новых кодов backend не вводится: `ANALYSIS_FAILED` и `LIMIT_EXCEEDED` существуют с T-015.
+
+## 9. Операция `quiesced` (T-028 ZAP-09, к checkpoint review #6)
+
+Только для хоста: `area-check.sh check` через `docker exec` в контейнере исполнителя перед трафиком через web-zap
+(T-028 §22). Backend её не использует.
+
+- Запрос: `{"v": 2, "op": "quiesced"}` — ровно эти поля, без `instance` (как `ping`).
+- Ответ `ok: true`: поле `quiesced` (bool) и служебные `v`, `ok`, `instance`; иных полей нет.
+- Отказы: `BAD_REQUEST`, `TOO_LARGE`, `INTERNAL`.
+- Семантика: вычисляется под блокировкой движка; `true` ⇔ активного прогона нет, флаг `zap_unproven` поднят не
+  окончательно и есть маркер области. Пока маркер есть, флаг не снимается и `submit` не запускает прогон. Состояния
+  не меняет, к ZAP не обращается.
+- Реализация: `nulltrace_webcore.protocol` (`Quiesced`, `REPLY_FIELDS`, `OP_ERRORS`), `WebEngine.quiesced`.

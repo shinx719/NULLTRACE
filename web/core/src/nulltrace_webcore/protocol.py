@@ -103,6 +103,7 @@ _COMMON_ERRORS = frozenset({ErrorCode.BAD_REQUEST, ErrorCode.TOO_LARGE, ErrorCod
 _ADDRESSED_ERRORS = _COMMON_ERRORS | {ErrorCode.INSTANCE_MISMATCH}
 OP_ERRORS: dict[str, frozenset[ErrorCode]] = {
     "ping": _COMMON_ERRORS | {ErrorCode.SHUTTING_DOWN},
+    "quiesced": _COMMON_ERRORS,  # T-028 ZAP-09: только хост (`area-check.sh check`)
     "admit": _COMMON_ERRORS | {ErrorCode.SHUTTING_DOWN},  # отказы проверки — поле `reason`
     "submit": _ADDRESSED_ERRORS
     | ADMIT_REASONS
@@ -267,6 +268,13 @@ class Ping:
 
 
 @dataclass(frozen=True, slots=True)
+class Quiesced:
+    """T-028 ZAP-09: нет активного прогона, и запуск невозможен, пока есть маркер области."""
+
+    op = "quiesced"
+
+
+@dataclass(frozen=True, slots=True)
 class Admit:
     revision_id: uuid.UUID
     stand_id: str
@@ -292,7 +300,7 @@ class Addressed:
     audit_id: uuid.UUID
 
 
-Request = Ping | Admit | Submit | Addressed
+Request = Ping | Quiesced | Admit | Submit | Addressed
 ADDRESSED_OPS = frozenset({"status", "stop", "result"})
 
 
@@ -339,6 +347,8 @@ def decode_request(raw: bytes) -> Request:
         raise ProtocolError(ErrorCode.BAD_REQUEST)
     if op == "ping" and _keys(obj, ("v", "op")):
         return Ping()
+    if op == "quiesced" and _keys(obj, ("v", "op")):
+        return Quiesced()
     if op == "admit" and _keys(
         obj,
         ("v", "op", "revision_id", "stand_id", "manifest_digest", "policy_version", "route_ids"),
@@ -422,6 +432,7 @@ REPLY_FIELDS: dict[str, tuple[str, ...]] = {
         "stand_id",
         "capacity_left",
     ),
+    "quiesced": ("quiesced",),
     "admit": ("admitted", "reason", "ticket_id"),
     "submit": ("audit_id", "state", "duplicate", "tombstone", "ticket_id"),
     "status": ("audit_id", "state"),
@@ -455,6 +466,11 @@ def _check_ping(f: dict[str, Any]) -> None:
         or not _is_int(f["capacity_left"], 0, MAX_RECORDS)
     ):
         raise _bad("ping")
+
+
+def _check_quiesced(f: dict[str, Any]) -> None:
+    if type(f["quiesced"]) is not bool:
+        raise _bad("quiesced")
 
 
 def _check_admit(f: dict[str, Any]) -> None:
@@ -510,6 +526,7 @@ def _check_result(f: dict[str, Any]) -> None:
 
 _CHECKS = {
     "ping": _check_ping,
+    "quiesced": _check_quiesced,
     "admit": _check_admit,
     "submit": _check_submit,
     "status": lambda f: _state(f["state"]),

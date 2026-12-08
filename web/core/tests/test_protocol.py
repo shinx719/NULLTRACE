@@ -94,6 +94,7 @@ MAX_REPLIES: dict[str, dict[str, Any]] = {
         "stand_id": "s" * 32,
         "capacity_left": p.MAX_RECORDS,
     },
+    "quiesced": {"quiesced": True},  # T-028 ZAP-09
     "admit": {"admitted": False, "reason": "AREA_UNCONFIRMED", "ticket_id": TICKET},
     "submit": {
         "audit_id": str(AUDIT),
@@ -146,6 +147,7 @@ def test_error_reply_carries_instance() -> None:
         b'{"v":2,"op":"ping","url":"http://x"}\n',  # неизвестное поле (URL в протоколе нет)
         b'{"v":2,"op":"observations","audit_id":"' + str(AUDIT).encode() + b'","page":0}\n',
         b'{"v":2,"op":"shell"}\n',
+        b'{"v":2,"op":"quiesced","instance":"' + str(INSTANCE).encode() + b'"}\n',
         b'{"v":2,"op":"ping"}',  # без `\n`
         b'{"v":2,"op":"ping"}\n{"v":2,"op":"ping"}\n',  # два сообщения
         b'\xff{"v":2,"op":"ping"}\n',
@@ -235,6 +237,9 @@ def reply(op: str, **changes: Any) -> bytes:
         ("result", {"steps_done": p.MAX_STEPS + 1}),
         ("status", {"state": "DONE"}),
         ("status", {"extra": 1}),
+        ("quiesced", {"quiesced": 1}),
+        ("quiesced", {"quiesced": None}),
+        ("quiesced", {"available": True}),
     ],
 )
 def test_inconsistent_replies_rejected(op: str, changes: dict[str, Any]) -> None:
@@ -341,6 +346,7 @@ def test_excessive_nesting_is_rejected_and_codec_stays_usable() -> None:
             p.decode_reply("stop", raw, AUDIT)
     # после некорректных сообщений кодек обрабатывает следующие без изменений
     assert p.decode_request(p.encode_request(p.Ping())) == p.Ping()
+    assert p.decode_request(p.encode_request(p.Quiesced())) == p.Quiesced()  # ZAP-09
     assert p.decode_reply("stop", reply("stop"), AUDIT).fields["state"] == "STOPPED"
 
 

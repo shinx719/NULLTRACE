@@ -28,6 +28,7 @@ from nulltrace_webcore.protocol import (
     Job,
     Ping,
     ProtocolError,
+    Quiesced,
     Request,
     ResultError,
     State,
@@ -126,6 +127,9 @@ class EngineConfig:
     # Движок готов, сессия чиста (E1); с T-028 — `ZapClearance.available` (§19.1): вызывается под
     # блокировкой движка, только чтение флага.
     available: Callable[[], bool] = field(default=lambda: True)
+    # T-028 ZAP-09: `ZapClearance.quiesced` — под блокировкой движка, без обращения к ZAP; без него
+    # подтверждения нет (fail-closed).
+    quiesced: Callable[[], bool] = field(default=lambda: False)
 
 
 class WebEngine:
@@ -151,6 +155,8 @@ class WebEngine:
         """Поля ответа `ok: true`; отказ — `ProtocolError`. Адресованные операции — §11.1."""
         if isinstance(request, Ping):
             return self.ping()
+        if isinstance(request, Quiesced):
+            return self.quiesced()
         if isinstance(request, Admit):
             return self.admit(request)
         if request.instance != self.instance:
@@ -175,6 +181,13 @@ class WebEngine:
             "stand_id": self._config.stand_id,
             "capacity_left": left,
         }
+
+    def quiesced(self) -> dict[str, Any]:
+        """T-028 ZAP-09: под блокировкой движка — активного прогона нет и запуск невозможен, пока
+        есть маркер области (`ZapClearance.quiesced`). `ping.available: false` этого не доказывает
+        (флаг поднят `retire` при активном прогоне, завершение работы). Только чтение."""
+        with self._lock:
+            return {"quiesced": self._active is None and self._config.quiesced()}
 
     def admit(self, request: Admit) -> dict[str, Any]:
         with self._lock:
@@ -293,15 +306,12 @@ class WebEngine:
                     record.state = State.STOPPING
                     record.stop.set()
 
-    def when_idle(self, action: Callable[[], None]) -> bool:
-        """Выполнить `action` под блокировкой движка, если активного прогона нет (T-028 ZAP-06).
-        `submit` проверяет готовность под той же блокировкой, поэтому прогон не начнётся между
-        проверкой и действием. True — выполнено."""
+    def when_idle(self, action: Callable[[], bool]) -> bool:
+        """Под блокировкой движка: без активного прогона — результат `action`, иначе False (T-028
+        ZAP-06, ZAP-09). `submit` и `quiesced` читают состояние под той же блокировкой, поэтому
+        прогон не начнётся между проверкой и действием."""
         with self._lock:
-            if self._active is not None:
-                return False
-            action()
-            return True
+            return self._active is None and action()
 
     def wait_idle(self, timeout_s: float) -> bool:
         """True — активного прогона нет (поток завершён); иначе False: слот не освобождается."""

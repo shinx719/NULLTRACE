@@ -306,14 +306,36 @@ def test_busy_and_unavailable_consume_no_ticket() -> None:
 
 
 def test_when_idle_acts_only_without_active_job() -> None:
-    """T-028 ZAP-06: действие под блокировкой движка — только без активного прогона."""
+    """T-028 ZAP-06, ZAP-09: действие под блокировкой движка — только без активного прогона;
+    результат — результат действия."""
     engine, runner = engine_with()
     calls: list[int] = []
+
+    def act(n: int) -> bool:
+        calls.append(n)
+        return True
+
     submit(engine, make_job())
-    assert not engine.when_idle(lambda: calls.append(1))
+    assert not engine.when_idle(lambda: act(1))
     finish(engine, runner)
-    assert engine.when_idle(lambda: calls.append(2))
+    assert engine.when_idle(lambda: act(2))
+    assert not engine.when_idle(lambda: False)
     assert calls == [2]
+
+
+def test_quiesced_requires_no_active_job() -> None:
+    """T-028 ZAP-09: `quiesced` (через кодек) — нет активного прогона и подтверждение состояния
+    под блокировкой движка; без источника состояния — отказ (fail-closed)."""
+    state = {"value": True}
+    engine, runner = engine_with(quiesced=lambda: state["value"])
+    assert rt(engine, p.Quiesced()).fields == {"quiesced": True}
+    submit(engine, make_job())
+    assert rt(engine, p.Quiesced()).fields == {"quiesced": False}
+    finish(engine, runner)
+    assert rt(engine, p.Quiesced()).fields == {"quiesced": True}
+    state["value"] = False
+    assert rt(engine, p.Quiesced()).fields == {"quiesced": False}
+    assert rt(engine_with()[0], p.Quiesced()).fields == {"quiesced": False}
 
 
 def test_closed_gate_is_default_fail_closed() -> None:

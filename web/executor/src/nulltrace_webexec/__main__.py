@@ -103,7 +103,12 @@ def main() -> int:
         resolve=resolve_a,
     )
     config = EngineConfig(
-        stand_id, POLICY_VERSIONS, ENGINE_VERSION, STOP_GRACE_S, available=clearance.available
+        stand_id,
+        POLICY_VERSIONS,
+        ENGINE_VERSION,
+        STOP_GRACE_S,
+        available=clearance.available,
+        quiesced=clearance.quiesced,  # ZAP-09
     )
     verifier = TicketVerifier(
         attest_dir,
@@ -116,7 +121,8 @@ def main() -> int:
     )
     engine = WebEngine(config, AreaGate(verifier, stand), HttpRunner(), instance=instance)
     server = WebSocketServer(socket_path, engine, lock)
-    clearance.when_idle = engine.when_idle  # ZAP-06: возврат флага только без активного прогона
+    # ZAP-06, ZAP-09: возврат и снятие флага — под блокировкой движка (атомарно с submit и quiesced)
+    clearance.when_idle = engine.when_idle
     clearance_stop = threading.Event()
     clearance.start(clearance_stop)  # до подтверждения `ping.available: false` (T-028 §19.1)
     log.info("web-executor started (area gate, http runner), instance %s", engine.instance)

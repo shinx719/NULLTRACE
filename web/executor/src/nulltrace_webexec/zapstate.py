@@ -21,10 +21,17 @@ RUNNING (D-017).
 ZAP-06 (проверочный и рабочий трафик ZAP не пересекаются): опрос продолжается и после снятия
 флага. Маркер `pending-*`/`unclean-*` (идёт `check` или иная изменяющая операция области) при
 отсутствии активного прогона возвращает флаг — под блокировкой движка, атомарно с `submit`
-(`WebEngine.when_idle`). Поэтому `ping.available: false` при маркере означает: прогона нет и он не
-начнётся (шлюз при маркерах билет не принимает, к ZAP исполнитель при маркерах не обращается);
-`check` отправляет трафик через web-zap только после этого. Повторное снятие — только по
-`area-zap-clear/1`, выпущенному позже уже принятого (тот же файл повторно не используется).
+(`WebEngine.when_idle`); шлюз при маркерах билет не принимает, к ZAP исполнитель при маркерах не
+обращается. Повторное снятие — только по `area-zap-clear/1`, выпущенному позже уже принятого (тот
+же файл повторно не используется).
+
+ZAP-09: `ping.available: false` не доказывает отсутствия прогона (флаг поднят `retire` при
+активном прогоне, завершение работы), поэтому `check` ждёт операцию `quiesced`: под блокировкой
+движка — активного прогона нет, флаг поднят не окончательно и есть маркер области (`quiesced`).
+Снятие флага (`_grant`) и его возврат (`_revoke`) проверяют маркеры под той же блокировкой:
+маркер, появившийся во время проверки ZAP, снятия не допускает. Значит, после положительного
+ответа флаг не снимется и прогон не начнётся, пока маркер `check` существует. `retire` вызывается
+прогоном до его завершения; после `retire` подтверждения нет (нужно пересоздание области).
 """
 
 from __future__ import annotations
@@ -82,13 +89,18 @@ class ZapClearance:
         self._consumed: int | None = None  # issued_at принятого area-zap-clear/1
         # Действие под блокировкой движка при отсутствии активного прогона (`WebEngine.when_idle`);
         # без движка прогонов нет.
-        self.when_idle: Callable[[Callable[[], None]], bool] = _run_now
+        self.when_idle: Callable[[Callable[[], bool]], bool] = _run_now
 
     # --- состояние -------------------------------------------------------------------------------
 
     def available(self) -> bool:
         """ZAP доказан чистым для этого экземпляра (только чтение флага)."""
         return self._cleared.is_set() and not self._retired.is_set()
+
+    def quiesced(self) -> bool:
+        """ZAP-09 (под блокировкой движка): флаг поднят не окончательно и есть маркер области —
+        пока он есть, флаг не снимется (`_grant`). Только чтение, без блокировки снятия."""
+        return not self._cleared.is_set() and not self._retired.is_set() and self._markers_present()
 
     def retire(self) -> None:
         """Поднять `zap_unproven` окончательно (прекращение трафика или очистка не доказаны)."""
@@ -105,14 +117,15 @@ class ZapClearance:
             if self._retired.is_set():
                 return "retired"
             if self._cleared.is_set():
-                if not self._markers_present() or not self.when_idle(self._cleared.clear):
+                if not self.when_idle(self._revoke):
                     return None
                 log.info("zap clearance revoked: area operation in progress")
                 self._last_reason = "revoked"
                 return "revoked"
             reason = self._attempt()
+            if reason is None and not self.when_idle(self._grant):
+                reason = "markers"  # ZAP-09: маркер появился во время проверки ZAP
             if reason is None:
-                self._cleared.set()
                 log.info("zap state proven clean (area-zap-clear/1)")
             elif reason != self._last_reason:
                 log.info("zap state not proven: %s", reason)
@@ -134,6 +147,20 @@ class ZapClearance:
         return thread
 
     # --- внутреннее -----------------------------------------------------------------------------
+
+    def _revoke(self) -> bool:
+        """Под блокировкой движка (ZAP-06): маркер есть — флаг возвращается."""
+        if not self._markers_present():
+            return False
+        self._cleared.clear()
+        return True
+
+    def _grant(self) -> bool:
+        """Под блокировкой движка (ZAP-09): снятие только при отсутствии маркеров."""
+        if self._markers_present():
+            return False
+        self._cleared.set()
+        return True
 
     def _markers_present(self) -> bool:
         try:
@@ -195,6 +222,5 @@ class ZapClearance:
         return None
 
 
-def _run_now(action: Callable[[], None]) -> bool:
-    action()
-    return True
+def _run_now(action: Callable[[], bool]) -> bool:
+    return action()

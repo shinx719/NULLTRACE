@@ -272,6 +272,9 @@ jobs:
       # демон завершает создание позже) — детерминированно, через подмену CLI docker.
       - name: Assessment areas — interrupt during unfinished Docker operation leaves no resources (L4a regression)
         run: bash web/scripts/test-area-check-interrupt.sh
+      # T-028 ZAP-09: трафик check через web-zap — только после quiesced = true исполнителя (не по available=false).
+      - name: Assessment areas — check sends web-zap traffic only after executor quiesced (ZAP-09 regression)
+        run: bash web/scripts/test-zap-quiesce.sh
       # T-027: билет области area-ticket/1 — выпуск (arm), приём исполнителем, отказы.
       - name: Assessment areas — area ticket issue, executor acceptance and refusals (selftest-arm)
         run: bash web/scripts/area-check.sh selftest-arm

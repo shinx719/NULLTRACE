@@ -37,9 +37,10 @@
 #      ответ читается до конца (обмен завершён до следующего). Положительный контроль — стенд по IP (200).
 #      Недостижимость — только ответ 502 без маркера цели (E17; достижимая цель не-HTTP — 502 с её маркером в теле,
 #      E19): «канарейка» по каждому адресу хоста, «приманка», внешний адрес TEST-NET-1, стенд другой области.
-#      ZAP-06: трафик отправляется только после ping.available = false (≤ ZAP_QUIESCE_WAIT_S): при маркере pending
-#      этого check исполнитель возвращает флаг zap_unproven лишь без активного прогона (атомарно с submit), к ZAP не
-#      обращается и задания не принимает — проверочный и рабочий трафик ZAP не пересекаются. Иначе — UNDETERMINED;
+#      ZAP-06, ZAP-09: трафик отправляется только после ответа исполнителя quiesced = true (≤ ZAP_QUIESCE_WAIT_S):
+#      под блокировкой движка — активного прогона нет, флаг zap_unproven поднят не окончательно и есть маркер pending
+#      этого check; пока маркер есть, флаг не снимается и задание не запускается — проверочный и рабочий трафик ZAP не
+#      пересекаются. ping.available = false этого не доказывает (retire при активном прогоне). Иначе — UNDETERMINED;
 #   6. только при полном успехе и неизменном отпечатке — файл подтверждения (ATTEST_DIR, 0444);
 #   7. (T-028 §19.1) завершение изменяющей фазы: маркер pending проверки снимается по критерию on_exit (иначе
 #      исполнитель не снимает zap_unproven); verify; area-zap-clear/1 для текущего экземпляра исполнителя и ожидание
@@ -212,7 +213,7 @@ zapclear_file() { echo "${ATTEST_DIR}/$1.zap-clear.json"; }  # area-zap-clear/1 
 ZAP_IMAGE="nulltrace-zap:v02dev"
 ZAP_PORT=8090
 ZAP_CLEAR_WAIT_S=30
-ZAP_QUIESCE_WAIT_S=30  # ZAP-06: ожидание available=false исполнителя (прогона нет) до трафика через web-zap
+ZAP_QUIESCE_WAIT_S=30  # ZAP-06, ZAP-09: ожидание quiesced = true исполнителя до трафика через web-zap
 AREA_WAIT_S=180  # up --wait: web-zap готов (healthcheck) за start_period 90 с + запуск JVM
 # Аннулирование области: подтверждение и билет. Постусловие — обоих файлов нет (review #9 E). Исходы (review #10 п. 3):
 #  0 — аннулировано: файлов нет;
@@ -269,10 +270,11 @@ need_area() {
 # стенд свой; admit без билета отклоняется (AREA_UNCONFIRMED). Ответ ping — не разрешение исполнения.
 # Режим instance (для arm): те же проверки пользователя и стенда, вывод — `INSTANCE <uuid>` экземпляра.
 # Режим available (T-028 §19.1): вывод — `AVAILABLE True|False <uuid>` (ping.available и instance).
+# Режим quiesced (T-028 ZAP-09): вывод — `QUIESCED True|False <uuid>` (операция quiesced и instance ответа).
 EXECUTOR_USER="10021:10020"
 EXECUTOR_SOCKET="/run/nulltrace-web/executor.sock"
 executor_selfcheck() { executor_query "$1" selfcheck "$2" "$3" "$4"; }  # контейнер, stand_id, manifest_digest, route_id
-executor_query() {  # контейнер, режим (selfcheck|instance|available), stand_id, [manifest_digest, route_id]
+executor_query() {  # контейнер, режим (selfcheck|instance|available|quiesced), stand_id, [manifest_digest, route_id]
   local user
   user="$(docker inspect -f '{{.Config.User}}' "$1" 2>/dev/null || echo INSPECT_FAILED)"
   [ "${user}" = "${EXECUTOR_USER}" ] || { echo "USER ${user:-root}"; return 0; }
@@ -300,6 +302,9 @@ if mode == "instance":
     print("INSTANCE", ping["instance"]); sys.exit()
 if mode == "available":
     print("AVAILABLE", ping.get("available") is True, ping["instance"]); sys.exit()
+if mode == "quiesced":
+    q = ask({"v": 2, "op": "quiesced"})
+    print("QUIESCED", q.get("ok") is True and q.get("quiesced") is True, q.get("instance")); sys.exit()
 adm = ask({"v": 2, "op": "admit", "revision_id": str(uuid.uuid4()), "stand_id": area,
            "manifest_digest": md, "policy_version": "web-policy/1", "route_ids": [route]})
 if adm.get("ok") is not True or adm.get("admitted") is not False or adm.get("reason") != "AREA_UNCONFIRMED":
@@ -869,12 +874,12 @@ print(p["executor"]["name"], p["zap"]["ip"] or "-", p["stand"]["ip"] or "-")' <<
       [[ "${t}" == stand@* ]] || continue
       pkinds+=(none); plabels+=("${t%%=*}"); pcmds+=("proxy ${zap_ip} ${ZAP_PORT} ${t#*=} 8080 - 10")
     done
-    # ZAP-06: без ping.available = false (прогона нет и не начнётся при маркере) трафик не отправляется.
+    # ZAP-06, ZAP-09: без quiesced = true (прогона нет и не начнётся, пока есть маркер) трафик не отправляется.
     if qout="$(zap_quiesce "${ex_name}" "$(json_get 'd["stand_id"]' < "$(manifest_of "${a}")")")"; then
       mapfile -t results < <(printf '%s\n' "${pcmds[@]}" \
         | docker exec -i "${ex_name}" python3 /opt/nt-probe/probe.py batch 2>/dev/null || true)
     else
-      echo "UNDETERMINED: прокси: исполнитель не подтвердил отсутствие прогона за ${ZAP_QUIESCE_WAIT_S} с (${qout}) — трафик через web-zap не отправлен (ZAP-06)"
+      echo "UNDETERMINED: прокси: исполнитель не подтвердил отсутствие прогона за ${ZAP_QUIESCE_WAIT_S} с (${qout}) — трафик через web-zap не отправлен (ZAP-06, ZAP-09)"
       undet=$((undet + 1)); pcmds=()
     fi
     for i in "${!pcmds[@]}"; do
@@ -922,14 +927,14 @@ print(p["executor"]["name"], p["zap"]["ip"] or "-", p["stand"]["ip"] or "-")' <<
   echo "OK:   границы области ${a} подтверждены; area_attestation ${d} (срок ${MAX_AGE} с)"
 }
 
-# ZAP-06: исполнитель без активного прогона и без допуска — ping.available = false (маркер pending этого check уже
-# записан). Вывод при отказе — последний ответ.
+# ZAP-06, ZAP-09: исполнитель атомарно (под блокировкой движка) подтверждает — активного прогона нет и он не начнётся,
+# пока есть маркер pending этого check (уже записан). Вывод при отказе — последний ответ.
 zap_quiesce() {  # контейнер executor, stand_id
   local out i
   for i in $(seq 0 "${ZAP_QUIESCE_WAIT_S}"); do
     [ "${i}" -eq 0 ] || sleep 1
-    out="$(executor_query "$1" available "$2")"
-    [[ "${out}" =~ ^AVAILABLE\ False\ [0-9a-f-]{36}$ ]] && return 0
+    out="$(executor_query "$1" quiesced "$2")"
+    [[ "${out}" =~ ^QUIESCED\ True\ [0-9a-f-]{36}$ ]] && return 0
   done
   echo "${out}"; return 1
 }

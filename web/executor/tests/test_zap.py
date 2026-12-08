@@ -404,6 +404,14 @@ def _with(fz: FakeZap, index: int, **changes: Any) -> None:
         ),
         pytest.param(lambda f: f.alerts.append(alert(9, 2)), id="finding-on-service-record"),
         pytest.param(lambda f: f.alerts.append(alert(9, 77)), id="finding-unknown-message"),
+        pytest.param(  # ZAP-10: ложное срабатывание не освобождает от проверки messageId
+            lambda f: f.alerts.append(alert(9, 77, confidence="False Positive")),
+            id="false-positive-unknown-message",
+        ),
+        pytest.param(
+            lambda f: f.alerts.append(alert(9, 2, confidence="False Positive")),
+            id="false-positive-on-service-record",
+        ),
         pytest.param(lambda f: f.alerts.append(alert(9, 1, "10020-1", risk="Critical")), id="risk"),
         pytest.param(lambda f: f.alerts.append(alert(9, 1, "x1")), id="alert-ref"),
         pytest.param(

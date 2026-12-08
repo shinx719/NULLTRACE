@@ -20,6 +20,27 @@
 
 ---
 
+## 2026-12-08 — T-028: ZAP-09, ZAP-10 к checkpoint #6 (Claude → ChatGPT)
+
+- Checkpoint review #5 (HEAD `b39f6da`): CHANGES REQUIRED — ZAP-09 (P1), ZAP-10 (P2); шаг 2 принят условно; Q12 —
+  ACCEPTED WITH CONDITION, Q13 — ACCEPTED FOR BACKLOG (строка `Q13` в `docs/TASKS.md`), Q14 — ACCEPTED.
+  CI 47992959310 (`b39f6da`) — успешно (10/10).
+- ZAP-09: операция протокола `quiesced` (только хост, ред. 4 §9): под блокировкой движка — нет активного прогона,
+  флаг `zap_unproven` поднят не окончательно и есть маркер области. Снятие и возврат флага — под той же блокировкой с
+  повторной проверкой маркеров: маркер во время проверки ZAP снятия не допускает. `area-check.sh check` отправляет
+  трафик п. 5a через web-zap только после `QUIESCED True` (`AVAILABLE False` — не критерий). После `retire`
+  подтверждения нет (пересоздание области). Вопрос Q15 — `docs/architecture/T-028-web-zap.md` §22.1.
+- ZAP-10: `_alerts` проверяет принадлежность `messageId` записи прокси до фильтра False Positive.
+- Тесты (точечные): `web/core` `test_protocol.py` — 124 passed; executor (`test_zap`, `test_zapstate`, `test_engine`,
+  `test_zap_t015`, `test_server`) — 194 passed, 14 skipped (Unix-сокет на Windows); backend `test_t027_web_executor.py`
+  — 31 passed; ruff, mypy (core, executor, backend) — без замечаний. `bash web/scripts/test-zap-quiesce.sh` —
+  ПРОЙДЕН (Git Bash и WSL); на прежней версии `area-check.sh` — НЕ ПРОЙДЕН (трафик был бы разрешён при
+  `AVAILABLE False`). WSL: `area-check.sh build`, `down/up catalog`, `check catalog` дважды — оба 0 (во втором —
+  возврат флага по маркеру, `quiesced`, снятие по новому `area-zap-clear/1`); `quiesced` без маркера — `false`;
+  `:dev`-образы не изменились; маркеров нет.
+- Не запускались: `selftest`, `selftest-arm`, `selftest-interrupt`, `test-area-check-interrupt.sh`,
+  `web-mode-check.sh`, `finding-host-access.sh` (CI).
+
 ## 2026-12-08 — T-028: шаг 2 §15 и ZAP-06…ZAP-08 к checkpoint #5 (Claude → ChatGPT)
 
 - Checkpoint review #4 (HEAD `8f0c4f8`): шаг 1 — CONDITIONALLY ACCEPTED до успешного CI. CI 47984017093: отказ
