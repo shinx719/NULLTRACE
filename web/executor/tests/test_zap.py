@@ -5,8 +5,11 @@
 from __future__ import annotations
 
 import http.server
+import select
+import socket
 import threading
-from collections.abc import Iterator
+import time
+from collections.abc import Iterator, Sequence
 from typing import Any
 
 import pytest
@@ -697,3 +700,215 @@ def test_drain_and_cleanup_budget_exhausted_are_unproven() -> None:
     with pytest.raises(zap.ZapUnprovenError):
         an.cleanup()  # бюджет очистки исчерпан — не доказано
     assert "core/action/newSession" not in fz.paths()
+
+
+# --- ZAP-12: абсолютный срок вызова на сетевом уровне --------------------------------------------
+
+
+class _RawServer:
+    """TCP-сервер теста: на каждое соединение читает запрос и выдаёт ответ по сценарию
+    `(пауза, байты)`; между частями через `select` фиксирует закрытие соединения клиентом."""
+
+    def __init__(self, script: Sequence[tuple[float, bytes]], eof: bool = False) -> None:
+        self._script = script
+        self._eof = eof  # после сценария закрыть соединение (тело без длины)
+        self._sock = socket.create_server(("127.0.0.1", 0))
+        self._sock.settimeout(0.1)
+        self.port = self._sock.getsockname()[1]
+        self.accepted = 0
+        self.requests: list[bytes] = []
+        self.closed_at: list[float] = []  # момент, когда сервер увидел закрытие клиентом
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._serve, daemon=True)
+        self._thread.start()
+
+    def _serve(self) -> None:
+        while not self._stop.is_set():
+            try:
+                conn, _ = self._sock.accept()
+            except TimeoutError:
+                continue
+            self.accepted += 1
+            with conn:
+                self._one(conn)
+
+    def _one(self, conn: socket.socket) -> None:
+        conn.settimeout(5)
+        data = b""
+        while b"\r\n\r\n" not in data:
+            chunk = conn.recv(4096)
+            if not chunk:
+                return
+            data += chunk
+        self.requests.append(data)
+        conn.setblocking(False)
+        tail = [] if self._eof else [(10.0, b"")]
+        for pause, part in [*self._script, *tail]:
+            readable, _, _ = select.select([conn], [], [], pause)
+            if readable and self._client_closed(conn):
+                return
+            try:
+                conn.sendall(part)
+            except OSError:
+                self.closed_at.append(time.monotonic())
+                return
+
+    def _client_closed(self, conn: socket.socket) -> bool:
+        try:
+            closed = conn.recv(1) == b""
+        except BlockingIOError:
+            return False
+        except OSError:
+            closed = True
+        if closed:
+            self.closed_at.append(time.monotonic())
+        return closed
+
+    def close(self) -> None:
+        self._stop.set()
+        self._thread.join(15)
+        self._sock.close()
+
+
+def _served(script: Sequence[tuple[float, bytes]]) -> Iterator[_RawServer]:
+    server = _RawServer(script)
+    try:
+        yield server
+    finally:
+        server.close()
+
+
+HEAD = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+BODY = b'{"version": "2.17.1"}'
+
+
+def _bounded_failure(script: Sequence[tuple[float, bytes]], timeout: float = 0.6) -> None:
+    """Вызов прекращается по абсолютному сроку; после отказа клиент соединение закрыл, повторных
+    соединений нет, фоновых потоков клиента нет."""
+    for server in _served(script):
+        api = zap.HttpZapApi("127.0.0.1", KEY, port=server.port)
+        threads = threading.active_count()
+        started = time.monotonic()
+        with pytest.raises(zap.ZapError, match="timeout"):
+            api.get("core/view/version", timeout_s=timeout)
+        returned = time.monotonic()
+        assert timeout - 0.05 <= returned - started <= timeout + 0.35
+        assert threading.active_count() == threads
+        deadline = returned + 2.0
+        while not server.closed_at and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert server.closed_at, "клиент не закрыл соединение"
+        assert server.closed_at[0] - returned < 0.5  # сетевая работа клиента прекращена
+        time.sleep(0.3)
+        assert server.accepted == 1 and len(server.requests) == 1
+
+
+def test_http_api_delayed_headers_bounded() -> None:
+    _bounded_failure([(3.0, HEAD + b"Content-Length: 21\r\n\r\n" + BODY)])
+
+
+def test_http_api_slow_headers_bounded() -> None:
+    """Заголовки по байту каждые 50 мс: тайм-аут сокета на каждое чтение срок не продлевает."""
+    trickle = [(0.05, bytes([c])) for c in b"X-Slow: " + b"a" * 200]
+    _bounded_failure([(0.0, b"HTTP/1.1 200 OK\r\n"), *trickle])
+
+
+def test_http_api_slow_body_bounded() -> None:
+    trickle = [(0.05, b"x")] * 200
+    _bounded_failure([(0.0, HEAD + b"Content-Length: 200\r\n\r\n"), *trickle])
+
+
+def test_http_api_slow_chunked_body_bounded() -> None:
+    trickle = [(0.05, b"1\r\nx\r\n")] * 200
+    _bounded_failure([(0.0, HEAD + b"Transfer-Encoding: chunked\r\n\r\n"), *trickle])
+
+
+@pytest.mark.parametrize(
+    "script",
+    [
+        [  # Content-Length: заголовки и тело несколькими частями
+            (0.0, b"HTTP/1.1 200 OK\r\nContent-"),
+            (0.05, b"Length: 21\r\n\r\n"),
+            (0.05, BODY[:5]),
+            (0.05, BODY[5:12]),
+            (0.05, BODY[12:]),
+        ],
+        [  # chunked, части разной длины
+            (0.0, HEAD + b"Transfer-Encoding: chunked\r\n\r\n"),
+            (0.05, b"5\r\n" + BODY[:5] + b"\r\n"),
+            (0.05, b"10\r\n" + BODY[5:21] + b"\r\n"),
+            (0.05, b"0\r\n\r\n"),
+        ],
+        [(0.0, HEAD + b"\r\n" + BODY[:9]), (0.05, BODY[9:]), (0.05, b"")],  # без длины, до EOF
+    ],
+    ids=["content-length", "chunked", "until-eof"],
+)
+def test_http_api_reads_multi_part_reply(script: list[tuple[float, bytes]]) -> None:
+    eof = script[-1][1] == b""  # без длины: тело завершается закрытием соединения сервером
+    server = _RawServer(script[:-1] if eof else script, eof=eof)
+    try:
+        api = zap.HttpZapApi("127.0.0.1", KEY, port=server.port)
+        assert api.get("core/view/version", timeout_s=2.0) == {"version": "2.17.1"}
+        request = server.requests[0]
+        assert request.startswith(b"GET /JSON/core/view/version/ HTTP/1.1\r\n")
+        assert f"X-ZAP-API-Key: {KEY}\r\n".encode() in request
+        assert b"Connection: close\r\n" in request and KEY.encode() not in request.split(b"\r\n")[0]
+    finally:
+        server.close()
+
+
+@pytest.mark.parametrize(
+    "head",
+    [
+        b"Content-Length: %d\r\n\r\n" % (zap.MAX_RESPONSE_BYTES + 1),
+        b"Transfer-Encoding: chunked\r\n\r\n%x\r\n" % (zap.MAX_RESPONSE_BYTES + 1),
+    ],
+    ids=["content-length", "chunked"],
+)
+def test_http_api_response_over_limit_is_unproven(head: bytes) -> None:
+    for server in _served([(0.0, HEAD + head)]):
+        api = zap.HttpZapApi("127.0.0.1", KEY, port=server.port)
+        with pytest.raises(zap.ZapUnprovenError, match="too large"):
+            api.get("core/view/version", timeout_s=2.0)
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nContent-Length: 2\r\n\r\n{}",
+        b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nTransfer-Encoding: chunked\r\n\r\n{}",
+        b"HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: 2\r\n\r\n{}",
+        b"HTTP/1.1 200 OK\r\n folded: x\r\nContent-Length: 2\r\n\r\n{}",
+        b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}",
+        b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n",
+    ],
+    ids=["dup-length", "length-and-chunked", "gzip", "folded", "interim", "bad-chunk"],
+)
+def test_http_api_rejects_ambiguous_framing(reply: bytes) -> None:
+    for server in _served([(0.0, reply)]):
+        api = zap.HttpZapApi("127.0.0.1", KEY, port=server.port)
+        with pytest.raises(zap.ZapError) as exc:
+            api.get("core/view/version", timeout_s=2.0)
+        assert not isinstance(exc.value, zap.ZapUnprovenError)
+
+
+def test_http_api_ignores_system_proxy(
+    target: tuple[_Server, list[tuple[str, str | None]]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    server, log = target
+    for name in ("HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"):
+        monkeypatch.setenv(name, "http://127.0.0.1:9")
+    monkeypatch.delenv("NO_PROXY", raising=False)
+    monkeypatch.delenv("no_proxy", raising=False)
+    api = zap.HttpZapApi("127.0.0.1", KEY, port=server.port)
+    assert api.get("core/view/version") == {"version": "2.17.1"}
+    assert log == [("/JSON/core/view/version/", KEY)]
+
+
+def test_http_api_budget_counts_body() -> None:
+    for server in _served([(0.0, HEAD + b"Content-Length: 21\r\n\r\n" + BODY)]):
+        api = zap.HttpZapApi("127.0.0.1", KEY, port=server.port)
+        budget = zap.Budget(limit=20)
+        with pytest.raises(zap.LimitExceededError):
+            api.get("core/view/version", budget=budget, timeout_s=2.0)
+        assert budget.used == 21

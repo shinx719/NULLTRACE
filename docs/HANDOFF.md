@@ -20,6 +20,23 @@
 
 ---
 
+## 2026-12-08 — T-028: ZAP-12 к checkpoint #7 (Claude → ChatGPT)
+
+- Повторный checkpoint review #7 (HEAD `5c601e4`): CONDITIONALLY ACCEPTED — Q16, Q17, Q18, ZAP-11 приняты; CI
+  48048767531 — 10/10. Условие ZAP-12 (P2): абсолютный тайм-аут вызова ZAP API — `docs/architecture/T-028-web-zap.md`
+  §25.
+- ZAP-12: `HttpZapApi` — минимальный клиент HTTP/1.1 на сокете вместо `urllib`; абсолютный срок вызова охватывает
+  соединение, запрос, заголовки и тело — тайм-аут каждой блокирующей операции (`connect`, `sendall`, каждый `recv`)
+  равен остатку срока. Только 2xx, строгое кадрирование (`Content-Length` | `chunked` | до закрытия), тело ≤ 8 МиБ
+  (иначе `ZapUnprovenError`), бюджет 50 МиБ, без прокси и перенаправлений, ключ только в заголовке; фоновых потоков
+  нет, соединение закрывается до возврата. `StageApi`, D_drain, очистка 60 с, `Unproven` — без изменений.
+- Тесты (Windows): executor `uv run pytest -q` — 387 passed, 18 skipped (×2); `test_zap.py -k http_api` — 20 passed
+  (×3), на прежнем транспорте 4 теста срока падают; ruff, ruff format, mypy — без замечаний.
+- WSL: `bash web/scripts/web-mode-check.sh` — ПРОЙДЕН на реальном web-zap (`observations verified: steps 2,
+  findings 6` и др., 4c — `STOPPED`); `:dev`-образы до и после не изменились, остатков и маркеров нет.
+- Не проверено: тайм-аут фазы `connect` к недоступному адресу сетевым тестом (зависит от ОС; ограничен тем же
+  `create_connection(timeout=остаток)`).
+
 ## 2026-12-08 — T-028: ZAP-11 и Q17 к повторному checkpoint #7 (Claude → ChatGPT)
 
 - Checkpoint review #7 (HEAD `5b474b3`): CONDITIONALLY ACCEPTED — Q16 ACCEPTED, Q17 ACCEPTED WITH CONDITION, Q18

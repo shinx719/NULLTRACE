@@ -8,7 +8,9 @@
 - ключ API — в заголовке `X-ZAP-API-Key`, не в URL; значение и сырые ответы не журналируются;
 - операции ограничены `ALLOWED_API_PATHS` независимо от состава образа; ответ ≤ 8 МиБ;
 - ZAP-11: тайм-аут вызова — не больше `API_TIMEOUT_MAX_S` (10 с); `StageApi` урезает его остатком
-  срока текущей фазы прогона и проверяет срок до и после каждого вызова.
+  срока текущей фазы прогона и проверяет срок до и после каждого вызова;
+- ZAP-12: тайм-аут вызова — абсолютный срок всего обмена (соединение, запрос, заголовки, тело):
+  `HttpZapApi` ограничивает каждую блокирующую операцию сокета остатком этого срока.
 
 Очистка сессии (§8, ZAP-07) — `clean_session`: `newSession` выполняется только после доказанного
 простоя (очередь пассивного анализа пуста, выполняющихся задач нет, число сообщений и находок
@@ -28,15 +30,13 @@ import enum
 import ipaddress
 import json
 import re
+import socket
 import threading
 import time
-import urllib.error
 import urllib.parse
-import urllib.request
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
-from http.client import HTTPMessage
-from typing import IO, Any, Protocol
+from typing import Any, Protocol
 
 from nulltrace_webcore.manifest import TYPE_RE, Segment, parse_template
 
@@ -54,6 +54,10 @@ API_TIMEOUT_S = 5.0  # тайм-аут вызова по умолчанию (≤
 API_TIMEOUT_MAX_S = 10.0  # §9: тайм-аут вызова API = min(10 с, остаток)
 READ_CHUNK = 65536
 MAX_RESPONSE_BYTES = 8 * 1024 * 1024
+HEADER_LINE_MAX = 8192  # строка статуса, заголовка, размера части
+HEADER_COUNT_MAX = 100
+HEADER_NAME_RE = re.compile(r"[a-z0-9!#$%&'*+.^_`|~-]{1,64}")
+CHUNK_SIZE_RE = re.compile(rb"[0-9A-Fa-f]{1,8}")
 KEY_RE = re.compile(r"[A-Za-z0-9]{32,128}")
 # `lab_runner.zap.ALLOWED_API_PATHS` (пассивный набор T-015) плюс тайм-аут ZAP к стенду (§4.1, §12).
 ALLOWED_API_PATHS = frozenset(
@@ -220,23 +224,127 @@ class StageApi:
 # --- транспорт ----------------------------------------------------------------------------------
 
 
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    """ZAP-08: перенаправление не выполняется — ответ 3xx становится ошибкой HTTP."""
+class _Deadline:
+    """ZAP-12: абсолютный срок полного вызова API (монотонные часы)."""
 
-    def redirect_request(
-        self,
-        req: urllib.request.Request,
-        fp: IO[bytes],
-        code: int,
-        msg: str,
-        headers: HTTPMessage,
-        newurl: str,
-    ) -> urllib.request.Request | None:
-        return None
+    def __init__(self, timeout_s: float) -> None:
+        self._end = time.monotonic() + timeout_s
+
+    def left(self) -> float:
+        """Остаток срока для следующей блокирующей операции; исчерпан — `ZapError`."""
+        left = self._end - time.monotonic()
+        if left <= 0:
+            raise ZapError("zap api timeout")
+        return left
+
+
+class _Reader:
+    """Чтение ответа: каждый `recv` ждёт не дольше остатка срока вызова (ZAP-12)."""
+
+    def __init__(self, sock: socket.socket, deadline: _Deadline) -> None:
+        self._sock = sock
+        self._deadline = deadline
+        self._buf = bytearray()
+        self.eof = False
+
+    def _fill(self) -> None:
+        self._sock.settimeout(self._deadline.left())
+        chunk = self._sock.recv(READ_CHUNK)
+        if not chunk:
+            self.eof = True
+        self._buf += chunk
+
+    def line(self, limit: int) -> bytes:
+        """Строка до CRLF (без него) не длиннее `limit`."""
+        while (i := self._buf.find(b"\r\n", 0, limit + 2)) < 0:
+            if len(self._buf) >= limit + 2 or self.eof:
+                raise ZapError("zap api invalid reply")
+            self._fill()
+        out = bytes(self._buf[:i])
+        del self._buf[: i + 2]
+        return out
+
+    def exact(self, n: int) -> bytes:
+        while len(self._buf) < n:
+            if self.eof:
+                raise ZapError("zap api invalid reply")
+            self._fill()
+        out = bytes(self._buf[:n])
+        del self._buf[:n]
+        return out
+
+    def until_eof(self, limit: int) -> bytes:
+        """Тело без длины (`Connection: close`): до закрытия соединения, не больше `limit` + 1."""
+        while not self.eof and len(self._buf) <= limit:
+            self._fill()
+        out = bytes(self._buf[: limit + 1])
+        self._buf.clear()
+        return out
+
+
+def _headers(reader: _Reader) -> tuple[int, dict[str, str]]:
+    status = STATUS_LINE_RE.fullmatch(reader.line(HEADER_LINE_MAX).decode("latin-1"))
+    if status is None:
+        raise ZapError("zap api invalid reply")
+    headers: dict[str, str] = {}
+    for _ in range(HEADER_COUNT_MAX + 1):
+        raw = reader.line(HEADER_LINE_MAX)
+        if not raw:
+            return int(status.group(1)), headers
+        name, sep, value = raw.decode("latin-1").partition(":")
+        name = name.lower()
+        if not sep or HEADER_NAME_RE.fullmatch(name) is None or name in headers:
+            raise ZapError("zap api invalid reply")  # в т. ч. повтор Content-Length
+        headers[name] = value.strip(" \t")
+    raise ZapError("zap api invalid reply")
+
+
+def _body(reader: _Reader, headers: dict[str, str]) -> bytes:
+    """Тело ответа ≤ `MAX_RESPONSE_BYTES`; больше — `ZapUnprovenError` (§9: запись не прочитать)."""
+    if headers.get("content-encoding", "identity").lower() != "identity":
+        raise ZapError("zap api invalid reply")
+    coding = headers.get("transfer-encoding")
+    length = headers.get("content-length")
+    if coding is not None:
+        if coding.lower() != "chunked" or length is not None:
+            raise ZapError("zap api invalid reply")
+        body = bytearray()
+        while True:
+            size_hex = reader.line(HEADER_LINE_MAX).split(b";", 1)[0].strip()
+            if CHUNK_SIZE_RE.fullmatch(size_hex) is None:
+                raise ZapError("zap api invalid reply")
+            size = int(size_hex, 16)
+            if size == 0:
+                for _ in range(HEADER_COUNT_MAX + 1):  # трейлер
+                    if not reader.line(HEADER_LINE_MAX):
+                        return bytes(body)
+                raise ZapError("zap api invalid reply")
+            if len(body) + size > MAX_RESPONSE_BYTES:
+                raise ZapUnprovenError("zap response too large")
+            body += reader.exact(size)
+            if reader.line(0) != b"":
+                raise ZapError("zap api invalid reply")
+    if length is not None:
+        if not length.isdigit() or len(length) > 12:
+            raise ZapError("zap api invalid reply")
+        if int(length) > MAX_RESPONSE_BYTES:
+            raise ZapUnprovenError("zap response too large")
+        return reader.exact(int(length))
+    data = reader.until_eof(MAX_RESPONSE_BYTES)
+    if len(data) > MAX_RESPONSE_BYTES:
+        raise ZapUnprovenError("zap response too large")
+    return data
 
 
 class HttpZapApi:
-    """GET к ZAP API по IPv4 без прокси и перенаправлений, с ключом в заголовке и лимитом ответа."""
+    """GET к ZAP API по IPv4 без прокси и перенаправлений, с ключом в заголовке и лимитом ответа.
+
+    ZAP-12: собственный минимальный клиент HTTP/1.1 на сокете (без `urllib`): абсолютный срок
+    вызова охватывает соединение, отправку запроса, заголовки и тело — перед каждой блокирующей
+    операцией тайм-аут сокета равен остатку срока, поэтому медленная выдача по частям срок не
+    продлевает. Фоновых потоков нет; при любом исходе соединение закрывается до возврата.
+    Системные прокси не используются (прямое соединение), перенаправления не выполняются
+    (ответ не 2xx — отказ, ZAP-08)."""
 
     def __init__(
         self, address: str, key: str, timeout_s: float = API_TIMEOUT_S, port: int = ZAP_PORT
@@ -249,11 +357,10 @@ class HttpZapApi:
             raise ValueError("ZAP address: ожидается частный IPv4 в канонической записи")
         if KEY_RE.fullmatch(key) is None:
             raise ValueError("ZAP API key: недопустимый формат")
-        self._base = f"http://{address}:{port}"
+        self._address = (address, port)
+        self._host = f"{address}:{port}"
         self._key = key
         self._timeout = timeout_s
-        # Прямое соединение (без системных прокси), обработчик перенаправлений заменён (ZAP-08).
-        self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
 
     def get(
         self,
@@ -268,30 +375,27 @@ class HttpZapApi:
         if not 0 < timeout <= API_TIMEOUT_MAX_S:
             raise ZapError("zap api timeout out of range")
         query = urllib.parse.urlencode(params or {})
-        url = f"{self._base}/JSON/{path}/" + (f"?{query}" if query else "")
-        req = urllib.request.Request(url, method="GET")  # noqa: S310 - адрес из подтверждения
-        req.add_header("X-ZAP-API-Key", self._key)
-        # Тайм-аут сокета — на каждую операцию; общий срок вызова проверяется между частями ответа.
-        end = time.monotonic() + timeout
+        target = f"/JSON/{path}/" + (f"?{query}" if query else "")
+        request = (
+            f"GET {target} HTTP/1.1\r\nHost: {self._host}\r\nX-ZAP-API-Key: {self._key}\r\n"
+            "Accept: application/json\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n"
+        ).encode("ascii")
+        deadline = _Deadline(timeout)
         try:
-            with self._opener.open(req, timeout=timeout) as resp:
-                data = b""
-                while len(data) <= MAX_RESPONSE_BYTES:
-                    if time.monotonic() >= end:
-                        raise ZapError("zap api timeout")
-                    chunk = resp.read(min(READ_CHUNK, MAX_RESPONSE_BYTES + 1 - len(data)))
-                    if not chunk:
-                        break
-                    data += chunk
-        except urllib.error.HTTPError as exc:  # не 2xx, в т. ч. 3xx (ZAP-08)
-            exc.close()
-            raise ZapError("zap api refused") from None
+            with socket.create_connection(self._address, timeout=deadline.left()) as sock:
+                sock.settimeout(deadline.left())
+                sock.sendall(request)  # тайм-аут sendall — на всю отправку (Python ≥ 3.5)
+                reader = _Reader(sock, deadline)
+                status, headers = _headers(reader)
+                if not 200 <= status < 300:  # в т. ч. 3xx (ZAP-08) и 1xx
+                    raise ZapError("zap api refused")
+                data = _body(reader, headers)
         except ZapError:
             raise
-        except (urllib.error.URLError, OSError, ValueError):
+        except TimeoutError:
+            raise ZapError("zap api timeout") from None
+        except (OSError, ValueError):
             raise ZapError("zap api unavailable") from None
-        if len(data) > MAX_RESPONSE_BYTES:
-            raise ZapUnprovenError("zap response too large")  # §9: запись не прочитать
         if budget is not None:
             budget.take(len(data))
         try:
