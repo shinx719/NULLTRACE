@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import os
 import threading
+import time
 import uuid
 from pathlib import Path
 from typing import Any
@@ -17,40 +18,18 @@ from nulltrace_webcore.zapclear import build_zap_clear
 from nulltrace_webexec import zap
 from nulltrace_webexec.engine import ClosedGate, EngineConfig, WebEngine
 from nulltrace_webexec.zapstate import ZapClearance
+from tests.fakezap import FakeZap, alert, proxied, service
+from tests.test_engine import engine_with, finish, make_job, submit
 
 ZAP_IP = "172.30.0.4"
 T0 = 1_800_000_000.0
-ADDONS = [{"id": k, "version": v} for k, v in zap.EXPECTED_ADDONS.items()]
 
 
-class FakeZap:
-    """ZAP API: ответы по путям; счётчики сессии задаются последовательностью."""
-
-    def __init__(self) -> None:
-        self.version = zap.EXPECTED_VERSION
-        self.scanners: list[Any] = []
-        self.after_new_session = [(0, 0, 0), (0, 0, 0)]
-        self.calls: list[str] = []
-        self._reads = 0
-
-    def get(self, path: str, params: dict[str, str] | None = None) -> Any:
-        self.calls.append(path)
-        if path == "core/view/version":
-            return {"version": self.version}
-        if path == "autoupdate/view/installedAddons":
-            return {"installedAddons": ADDONS}
-        if path == "ascan/view/scanners":
-            return {"scanners": self.scanners}
-        if path in ("pscan/action/clearQueue", "core/action/newSession"):
-            return {"Result": "OK"}
-        m, a, q = self.after_new_session[min(self._reads // 3, len(self.after_new_session) - 1)]
-        self._reads += 1
-        key = {
-            "core/view/numberOfMessages": ("numberOfMessages", m),
-            "core/view/numberOfAlerts": ("numberOfAlerts", a),
-            "pscan/view/recordsToScan": ("recordsToScan", q),
-        }[path]
-        return {key[0]: str(key[1])}
+def check_traffic(fz: FakeZap) -> None:
+    """Записи проверочного трафика `check` в сессии до снятия флага (E17: `type` 1 и 0)."""
+    fz.messages = [proxied(1, "/"), service(2)]
+    fz.alerts = [alert(0, 1)]
+    fz.queue = 1
 
 
 class Env:
@@ -59,6 +38,7 @@ class Env:
         self.instance = uuid.uuid4()
         self.t = T0
         self.zap = FakeZap()
+        check_traffic(self.zap)
         self.dns: str | None = ZAP_IP
         self.dns_timeout = False
         self.addresses: list[str] = []
@@ -115,9 +95,14 @@ def test_cleared_by_own_file_with_zap_checks(env: Env) -> None:
     assert env.clearance.try_clear() is None
     assert env.clearance.available()
     assert env.addresses == [ZAP_IP]  # адрес — из подтверждения, проверенный DNS
-    calls = env.zap.calls
-    assert calls.index("pscan/action/clearQueue") < calls.index("core/action/newSession")
-    assert calls.count("core/view/numberOfMessages") == 2  # пустота — в двух чтениях
+    calls = env.zap.paths()
+    new_session = calls.index("core/action/newSession")
+    assert calls.index("pscan/action/clearQueue") < new_session
+    # ZAP-07: до newSession — простой и неизменная сессия в двух чтениях, после — пустота в двух.
+    assert calls[:new_session].count("pscan/view/currentTasks") == 2
+    assert calls[:new_session].count("core/view/numberOfMessages") == 2
+    assert calls[new_session:].count("core/view/numberOfMessages") == 2
+    assert env.zap.messages == [] and env.zap.alerts == []
 
 
 def test_clear_is_one_time(env: Env) -> None:
@@ -213,8 +198,52 @@ def test_zap_engine_mismatch_does_not_clear(env: Env) -> None:
 def test_late_record_after_new_session_does_not_clear(env: Env) -> None:
     """E11: запись, появившаяся после newSession, — сессия не пуста во втором чтении."""
     env.publish()
-    env.zap.after_new_session = [(0, 0, 0), (1, 0, 0)]
+    reads: list[str] = []
+
+    def late(fz: FakeZap, path: str, _params: dict[str, str]) -> None:
+        if "core/action/newSession" in fz.paths() and path == "core/view/numberOfMessages":
+            reads.append(path)
+            if len(reads) == 2:
+                fz.messages = [proxied(1, "/")]
+
+    env.zap.hooks.append(late)
     assert env.clearance.try_clear() == "zap-session"
+    assert not env.clearance.available()
+
+
+def test_passive_task_finishing_then_clears(env: Env) -> None:
+    """ZAP-07: выполняющаяся пассивная задача — ожидание её завершения до newSession."""
+    env.publish()
+    env.zap.tasks = [[{"id": "1"}], [{"id": "1"}]]
+    assert env.clearance.try_clear() is None
+    calls = env.zap.paths()
+    new_session = calls.index("core/action/newSession")
+    assert calls[:new_session].count("pscan/view/currentTasks") == 4
+
+
+def test_passive_task_not_finishing_keeps_flag(env: Env) -> None:
+    """ZAP-07: завершение пассивной задачи не доказано — newSession не выполняется, флаг поднят."""
+    env.publish()
+    env.zap.tasks = [[{"id": "1"}]] * 1000
+    assert env.clearance.try_clear() == "zap-session"
+    assert "core/action/newSession" not in env.zap.paths()
+    assert not env.clearance.available()
+    env.zap.tasks = []  # задача завершилась: следующая попытка (тот же файл) снимает флаг
+    assert env.clearance.try_clear() is None and env.clearance.available()
+
+
+def test_check_exchange_still_recording_keeps_flag(env: Env) -> None:
+    """ZAP-07: число записей растёт между двумя чтениями (проверочный обмен не завершён) —
+    newSession не выполняется, флаг поднят."""
+    env.publish()
+
+    def grow(fz: FakeZap, path: str, _params: dict[str, str]) -> None:
+        if path == "core/view/numberOfMessages":
+            fz.messages.append(service(len(fz.messages) + 1, f"/n{len(fz.messages)}"))
+
+    env.zap.hooks.append(grow)
+    assert env.clearance.try_clear() == "zap-session"
+    assert "core/action/newSession" not in env.zap.paths()
     assert not env.clearance.available()
 
 
@@ -233,10 +262,49 @@ def test_background_run_clears_when_file_appears(env: Env) -> None:
     thread = env.clearance.start(stop)
     try:
         env.publish()
-        thread.join(5)
-        assert not thread.is_alive() and env.clearance.available()
+        for _ in range(500):
+            if env.clearance.available():
+                break
+            time.sleep(0.01)
+        assert env.clearance.available() and thread.is_alive()  # опрос продолжается (ZAP-06)
     finally:
         stop.set()
+        thread.join(5)
+    assert not thread.is_alive()
+
+
+def test_marker_revokes_clearance_when_idle_and_needs_newer_file(env: Env) -> None:
+    """ZAP-06: маркер операции области без активного прогона возвращает флаг; к ZAP исполнитель
+    при маркере не обращается; снятие — только по новому area-zap-clear/1."""
+    env.publish()
+    assert env.clearance.try_clear() is None
+    calls = len(env.zap.calls)
+    (env.dir / "pending-check.txt").write_text("x")
+    assert env.clearance.try_clear() == "revoked"
+    assert not env.clearance.available()
+    assert env.clearance.try_clear() == "markers"
+    assert len(env.zap.calls) == calls
+    (env.dir / "pending-check.txt").unlink()
+    assert env.clearance.try_clear() == "used-file"  # прежний файл повторно не принимается
+    env.t += 60
+    env.publish()
+    assert env.clearance.try_clear() is None and env.clearance.available()
+
+
+def test_marker_does_not_revoke_during_active_run(env: Env) -> None:
+    """ZAP-06: возврат флага ждёт окончания прогона и атомарен с submit (блокировка движка)."""
+    engine, runner = engine_with(available=env.clearance.available)
+    env.clearance.when_idle = engine.when_idle
+    env.publish()
+    assert env.clearance.try_clear() is None
+    job = make_job()
+    assert submit(engine, job).ok
+    (env.dir / "unclean-x.txt").write_text("x")
+    assert env.clearance.try_clear() is None and env.clearance.available()
+    finish(engine, runner)
+    assert env.clearance.try_clear() == "revoked"
+    assert engine.handle(p.Ping())["available"] is False
+    assert submit(engine, make_job()).error is p.ErrorCode.ENGINE_UNAVAILABLE
 
 
 def test_engine_ping_follows_clearance(env: Env) -> None:

@@ -305,6 +305,17 @@ def test_busy_and_unavailable_consume_no_ticket() -> None:
     assert len(gate.committed) == 1
 
 
+def test_when_idle_acts_only_without_active_job() -> None:
+    """T-028 ZAP-06: действие под блокировкой движка — только без активного прогона."""
+    engine, runner = engine_with()
+    calls: list[int] = []
+    submit(engine, make_job())
+    assert not engine.when_idle(lambda: calls.append(1))
+    finish(engine, runner)
+    assert engine.when_idle(lambda: calls.append(2))
+    assert calls == [2]
+
+
 def test_closed_gate_is_default_fail_closed() -> None:
     engine, runner = engine_with(ClosedGate())
     assert submit(engine, make_job()).error is p.ErrorCode.AREA_UNCONFIRMED

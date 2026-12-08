@@ -20,6 +20,33 @@
 
 ---
 
+## 2026-12-08 — T-028: шаг 2 §15 и ZAP-06…ZAP-08 к checkpoint #5 (Claude → ChatGPT)
+
+- Checkpoint review #4 (HEAD `8f0c4f8`): шаг 1 — CONDITIONALLY ACCEPTED до успешного CI. CI 47984017093: отказ
+  `assessment-areas` (образ зонда собирался удалённым сервисом `zap-probe`) — исправлено в `298090a`.
+- ZAP-08: клиент ZAP API исполнителя не выполняет перенаправления (3xx — отказ, ключ по `Location` не уходит).
+- ZAP-07: `zap.clean_session` — `newSession` только после доказанного простоя пассивного анализа (`recordsToScan` = 0,
+  `currentTasks` пуст) и неизменной сессии в двух чтениях; иначе флаг `zap_unproven` остаётся.
+- ZAP-06: исполнитель возвращает флаг при маркере `pending-*`/`unclean-*` только без активного прогона (атомарно с
+  `submit`), повторное снятие — по новому `area-zap-clear/1`; `check` отправляет трафик через web-zap только после
+  `ping.available = false` (≤ 30 с, иначе `UNDETERMINED`).
+- Шаг 2: `ZapAnalyzer` в `nulltrace_webexec/zap.py` — инициализация §4.1, запись каждого запроса (§6, §19.2), строгая
+  проверка §5 и §19.3, находки, очистка §8; сверка с T-015 (`tests/test_zap_t015.py`). Runner к прокси не подключён
+  (шаг 3).
+- E20: `start` в `core/view/messages`/`alerts` — с 1 (`start=0` ≡ `start=1`); исполнитель читает запись k как
+  `start = k + 1`. В T-015 пагинация с `start=0` ломается при > 50 записях — v0.1.0 не меняется, вопрос Q13 (§21.1).
+  E21: T_z = 4 применяется и читается.
+- Документы: `docs/architecture/T-028-web-zap.md` §21 (вопросы Q12–Q14), `docs/research/T-028-web-zap.md` (E20, E21,
+  `exp9.sh`, `out9.txt`).
+- Тесты (точечные): executor — 323 passed, 18 skipped (в т. ч. `test_zap.py` 100, `test_zap_t015.py` 13,
+  `test_zapstate.py` 29, `test_engine.py` 46); ruff, mypy — без замечаний. WSL: `area-check.sh build`, `down/up
+  catalog`, `check catalog` дважды — оба 0; во втором исполнитель вернул флаг при маркере check (`zap clearance
+  revoked`) и снял его по новому `area-zap-clear/1`; `:dev`-образы не изменились. `area-check.sh selftest-arm` —
+  ПРОЙДЕН (171 OK, 0 FAIL, 1832 с; прошлый прогон — 1102 с, причина роста не установлена). CI 47985091322
+  (`298090a`) — успешно.
+- Не запускались: `selftest`, `selftest-interrupt`, `test-area-check-interrupt.sh`, `web-mode-check.sh`,
+  `finding-host-access.sh` (CI; полный набор — перед итоговой приёмкой).
+
 ## 2026-12-08 — T-028: шаг 1 §15 к checkpoint #4 (Claude → ChatGPT)
 
 - Checkpoint review #3 (HEAD `49cd102`): ACCEPTED FOR IMPLEMENTATION; Q10, Q11 — ACCEPTED. PR #21 — draft.

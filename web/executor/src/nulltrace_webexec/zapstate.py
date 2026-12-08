@@ -8,13 +8,23 @@ RUNNING (D-017).
 Флаг снимает только хостовое подтверждение `area-zap-clear/1` (`area-check.sh check`), привязанное
 к этому экземпляру, области, стенду и текущему подтверждению области, после чего исполнитель сам
 проверяет web-zap по адресу из подтверждения: DNS имени web-zap → тот же адрес, закреплённые версия
-и дополнения, нет правил активного анализа, очистка очереди и новая пустая сессия (0/0/0 в двух
-чтениях с интервалом). Проверочный трафик `check` к этому моменту завершён (подтверждение
-выпускается после получения всех ответов и удаления временных контейнеров проверки).
+и дополнения, нет правил активного анализа, затем `zap.clean_session` (ZAP-07): очистка очереди,
+доказанный простой пассивного анализа и неизменность сессии в двух чтениях — только после этого
+`newSession` и пустая сессия в двух чтениях с интервалом. Проверочный трафик `check` к этому
+моменту завершён (подтверждение выпускается после получения всех ответов и удаления временных
+контейнеров проверки); простой не доказан — флаг остаётся поднятым, попытка повторяется.
 
 Проверка выполняется фоновым потоком (опрос), не в обработчике сокета и не под блокировкой
 движка; `available()` только читает флаг. Флаг, поднятый во время работы (`retire`), этим путём не
 снимается: нужен новый экземпляр после пересоздания области.
+
+ZAP-06 (проверочный и рабочий трафик ZAP не пересекаются): опрос продолжается и после снятия
+флага. Маркер `pending-*`/`unclean-*` (идёт `check` или иная изменяющая операция области) при
+отсутствии активного прогона возвращает флаг — под блокировкой движка, атомарно с `submit`
+(`WebEngine.when_idle`). Поэтому `ping.available: false` при маркере означает: прогона нет и он не
+начнётся (шлюз при маркерах билет не принимает, к ZAP исполнитель при маркерах не обращается);
+`check` отправляет трафик через web-zap только после этого. Повторное снятие — только по
+`area-zap-clear/1`, выпущенному позже уже принятого (тот же файл повторно не используется).
 """
 
 from __future__ import annotations
@@ -38,7 +48,6 @@ log = logging.getLogger("nulltrace_webexec.zapstate")
 
 POLL_S = 1.0
 DNS_TIMEOUT_S = 2.0
-SETTLE_S = 1.0  # интервал между двумя проверками пустой сессии
 
 
 class ZapClearance:
@@ -70,6 +79,10 @@ class ZapClearance:
         self._retired = threading.Event()
         self._lock = threading.Lock()  # одна попытка снятия одновременно
         self._last_reason: str | None = None
+        self._consumed: int | None = None  # issued_at принятого area-zap-clear/1
+        # Действие под блокировкой движка при отсутствии активного прогона (`WebEngine.when_idle`);
+        # без движка прогонов нет.
+        self.when_idle: Callable[[Callable[[], None]], bool] = _run_now
 
     # --- состояние -------------------------------------------------------------------------------
 
@@ -86,12 +99,17 @@ class ZapClearance:
     # --- снятие флага ---------------------------------------------------------------------------
 
     def try_clear(self) -> str | None:
-        """Одна попытка снятия: `None` — флаг снят, иначе причина (фиксированный код)."""
+        """Одна итерация опроса: `None` — флаг снят, иначе причина (фиксированный код). Снятый
+        флаг возвращается при маркерах и отсутствии активного прогона (ZAP-06)."""
         with self._lock:
             if self._retired.is_set():
                 return "retired"
             if self._cleared.is_set():
-                return None
+                if not self._markers_present() or not self.when_idle(self._cleared.clear):
+                    return None
+                log.info("zap clearance revoked: area operation in progress")
+                self._last_reason = "revoked"
+                return "revoked"
             reason = self._attempt()
             if reason is None:
                 self._cleared.set()
@@ -102,8 +120,8 @@ class ZapClearance:
             return reason
 
     def run(self, stop: threading.Event, poll_s: float = POLL_S) -> None:
-        """Фоновый опрос до снятия флага, окончательного подъёма или остановки."""
-        while not stop.is_set() and not self._cleared.is_set() and not self._retired.is_set():
+        """Фоновый опрос до окончательного подъёма флага или остановки."""
+        while not stop.is_set() and not self._retired.is_set():
             try:
                 self.try_clear()
             except Exception as exc:  # опрос не должен останавливаться; флаг остаётся поднятым
@@ -140,6 +158,8 @@ class ZapClearance:
             clear = parse_zap_clear(raw)
         except ZapClearError:
             return "invalid-file"
+        if self._consumed is not None and clear.issued_at <= self._consumed:
+            return "used-file"  # ZAP-06: после возврата флага нужен новый файл
         now = self._now()
         if (
             clear.instance != self._instance
@@ -164,12 +184,17 @@ class ZapClearance:
         try:
             api = self._api_for(clear.zap_address)
             zap.check_engine(api)
-            zap.new_empty_session(api)
-            self._sleep(SETTLE_S)
-            if zap.counts(api) != (0, 0, 0):
-                return "zap-session"
+            zap.clean_session(api, self._sleep)
+        except zap.ZapUnprovenError:
+            return "zap-session"
         except zap.ZapError:
             return "zap"
         except ValueError:
             return "zap-config"
+        self._consumed = clear.issued_at
         return None
+
+
+def _run_now(action: Callable[[], None]) -> bool:
+    action()
+    return True

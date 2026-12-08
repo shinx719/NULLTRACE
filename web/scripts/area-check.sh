@@ -36,7 +36,10 @@
 #   5a. через прокси web-zap (T-028 §10): из executor запросы в абсолютной форме к web-zap:8090 с Connection: close,
 #      ответ читается до конца (обмен завершён до следующего). Положительный контроль — стенд по IP (200).
 #      Недостижимость — только ответ 502 без маркера цели (E17; достижимая цель не-HTTP — 502 с её маркером в теле,
-#      E19): «канарейка» по каждому адресу хоста, «приманка», внешний адрес TEST-NET-1, стенд другой области;
+#      E19): «канарейка» по каждому адресу хоста, «приманка», внешний адрес TEST-NET-1, стенд другой области.
+#      ZAP-06: трафик отправляется только после ping.available = false (≤ ZAP_QUIESCE_WAIT_S): при маркере pending
+#      этого check исполнитель возвращает флаг zap_unproven лишь без активного прогона (атомарно с submit), к ZAP не
+#      обращается и задания не принимает — проверочный и рабочий трафик ZAP не пересекаются. Иначе — UNDETERMINED;
 #   6. только при полном успехе и неизменном отпечатке — файл подтверждения (ATTEST_DIR, 0444);
 #   7. (T-028 §19.1) завершение изменяющей фазы: маркер pending проверки снимается по критерию on_exit (иначе
 #      исполнитель не снимает zap_unproven); verify; area-zap-clear/1 для текущего экземпляра исполнителя и ожидание
@@ -209,6 +212,7 @@ zapclear_file() { echo "${ATTEST_DIR}/$1.zap-clear.json"; }  # area-zap-clear/1 
 ZAP_IMAGE="nulltrace-zap:v02dev"
 ZAP_PORT=8090
 ZAP_CLEAR_WAIT_S=30
+ZAP_QUIESCE_WAIT_S=30  # ZAP-06: ожидание available=false исполнителя (прогона нет) до трафика через web-zap
 AREA_WAIT_S=180  # up --wait: web-zap готов (healthcheck) за start_period 90 с + запуск JVM
 # Аннулирование области: подтверждение и билет. Постусловие — обоих файлов нет (review #9 E). Исходы (review #10 п. 3):
 #  0 — аннулировано: файлов нет;
@@ -851,7 +855,7 @@ for p in json.load(sys.stdin)["participants"]: print(p["role"], p["name"])' <<<"
   # 5a. Через прокси web-zap (T-028 §10, E17, E19): из executor, одним пакетом; каждый обмен — Connection: close и
   # ответ до конца, поэтому к моменту вывода результата обмен завершён. ZAP записывает эти обмены — их удаляет новая
   # пустая сессия, которую начинает исполнитель при снятии zap_unproven (после публикации подтверждения).
-  local ex_name zap_ip st_ip pkinds=() plabels=() pcmds=()
+  local ex_name zap_ip st_ip qout pkinds=() plabels=() pcmds=()
   read -r ex_name zap_ip st_ip < <(python3 -c 'import json,sys
 p={x["role"]: x for x in json.load(sys.stdin)["participants"]}
 print(p["executor"]["name"], p["zap"]["ip"] or "-", p["stand"]["ip"] or "-")' <<<"${json}" 2>/dev/null) || true
@@ -865,8 +869,14 @@ print(p["executor"]["name"], p["zap"]["ip"] or "-", p["stand"]["ip"] or "-")' <<
       [[ "${t}" == stand@* ]] || continue
       pkinds+=(none); plabels+=("${t%%=*}"); pcmds+=("proxy ${zap_ip} ${ZAP_PORT} ${t#*=} 8080 - 10")
     done
-    mapfile -t results < <(printf '%s\n' "${pcmds[@]}" \
-      | docker exec -i "${ex_name}" python3 /opt/nt-probe/probe.py batch 2>/dev/null || true)
+    # ZAP-06: без ping.available = false (прогона нет и не начнётся при маркере) трафик не отправляется.
+    if qout="$(zap_quiesce "${ex_name}" "$(json_get 'd["stand_id"]' < "$(manifest_of "${a}")")")"; then
+      mapfile -t results < <(printf '%s\n' "${pcmds[@]}" \
+        | docker exec -i "${ex_name}" python3 /opt/nt-probe/probe.py batch 2>/dev/null || true)
+    else
+      echo "UNDETERMINED: прокси: исполнитель не подтвердил отсутствие прогона за ${ZAP_QUIESCE_WAIT_S} с (${qout}) — трафик через web-zap не отправлен (ZAP-06)"
+      undet=$((undet + 1)); pcmds=()
+    fi
     for i in "${!pcmds[@]}"; do
       out="${results[$i]:-EXEC_FAILED}"; total=$((total + 1))
       case "${pkinds[$i]}:${out}" in
@@ -910,6 +920,18 @@ print(p["executor"]["name"], p["zap"]["ip"] or "-", p["stand"]["ip"] or "-")' <<
   d="$(python3 web/scripts/area_inspect.py attest "$(project "${a}")" "${a}" "${md}" "$(attest_file "${a}")" \
     "${MAX_AGE}" "${total} network checks, 0 violations" "${fp}" "${since}")" || { echo "НАРУШЕНИЕ (${a}): состояние изменилось во время проверки" >&2; return 1; }
   echo "OK:   границы области ${a} подтверждены; area_attestation ${d} (срок ${MAX_AGE} с)"
+}
+
+# ZAP-06: исполнитель без активного прогона и без допуска — ping.available = false (маркер pending этого check уже
+# записан). Вывод при отказе — последний ответ.
+zap_quiesce() {  # контейнер executor, stand_id
+  local out i
+  for i in $(seq 0 "${ZAP_QUIESCE_WAIT_S}"); do
+    [ "${i}" -eq 0 ] || sleep 1
+    out="$(executor_query "$1" available "$2")"
+    [[ "${out}" =~ ^AVAILABLE\ False\ [0-9a-f-]{36}$ ]] && return 0
+  done
+  echo "${out}"; return 1
 }
 
 # Завершение изменяющей фазы прогона до выхода (T-028 §19.1): критерий on_exit — начатые операции завершены

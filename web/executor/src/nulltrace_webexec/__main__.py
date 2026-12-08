@@ -116,6 +116,7 @@ def main() -> int:
     )
     engine = WebEngine(config, AreaGate(verifier, stand), HttpRunner(), instance=instance)
     server = WebSocketServer(socket_path, engine, lock)
+    clearance.when_idle = engine.when_idle  # ZAP-06: возврат флага только без активного прогона
     clearance_stop = threading.Event()
     clearance.start(clearance_stop)  # до подтверждения `ping.available: false` (T-028 §19.1)
     log.info("web-executor started (area gate, http runner), instance %s", engine.instance)

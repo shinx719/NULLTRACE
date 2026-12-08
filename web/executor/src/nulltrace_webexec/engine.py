@@ -293,6 +293,16 @@ class WebEngine:
                     record.state = State.STOPPING
                     record.stop.set()
 
+    def when_idle(self, action: Callable[[], None]) -> bool:
+        """Выполнить `action` под блокировкой движка, если активного прогона нет (T-028 ZAP-06).
+        `submit` проверяет готовность под той же блокировкой, поэтому прогон не начнётся между
+        проверкой и действием. True — выполнено."""
+        with self._lock:
+            if self._active is not None:
+                return False
+            action()
+            return True
+
     def wait_idle(self, timeout_s: float) -> bool:
         """True — активного прогона нет (поток завершён); иначе False: слот не освобождается."""
         deadline = time.monotonic() + timeout_s

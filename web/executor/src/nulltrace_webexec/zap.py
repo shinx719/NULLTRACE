@@ -1,24 +1,42 @@
-"""Клиент ZAP API web-executor (T-028; перенос транспорта и проверки движка T-015, Q1).
+"""Клиент ZAP API и пассивный анализ web-executor (T-028; перенос T-015 `lab_runner.zap`, Q1).
 
-Шаг 1 §15: только операции, нужные для подтверждения чистоты ZAP (§19.1): версия, дополнения,
-отсутствие правил активного анализа, очистка очереди, новая сессия, счётчики сообщений и находок.
-Перенос `ZapAnalyzer` (сбор наблюдений) и тест сверки с `lab_runner.zap` — шаг 2.
+Транспорт (§12, ZAP-08):
 
-- Соединение — только с IPv4 web-zap из подтверждённого источника (билет или `area-zap-clear/1`),
-  без разрешения имён и без системных прокси.
-- Ключ API — в заголовке `X-ZAP-API-Key`, не в URL; значение и сырые ответы не журналируются.
-- Операции ограничены `ALLOWED_API_PATHS` независимо от состава образа; размер ответа ограничен.
+- соединение — только с IPv4 web-zap из подтверждённого источника (билет или `area-zap-clear/1`),
+  без разрешения имён, без системных прокси и **без перенаправлений**: ответ 3xx — отказ, запрос
+  с ключом по `Location` не повторяется;
+- ключ API — в заголовке `X-ZAP-API-Key`, не в URL; значение и сырые ответы не журналируются;
+- операции ограничены `ALLOWED_API_PATHS` независимо от состава образа; ответ ≤ 8 МиБ.
+
+Очистка сессии (§8, ZAP-07) — `clean_session`: `newSession` выполняется только после доказанного
+простоя (очередь пассивного анализа пуста, выполняющихся задач нет, число сообщений и находок
+неизменно в двух чтениях с интервалом); затем пустая сессия — в двух чтениях. Не доказано —
+`ZapUnprovenError`, флаг `zap_unproven` остаётся поднятым.
+
+Анализ прогона — `ZapAnalyzer` (шаг 2 §15): инициализация §4.1, запись каждого запроса журнала
+как доказательство завершения обмена (§6, §19.2), ожидание пассивного анализа, строгая проверка
+L5 (§5, §19.3) и находки. Записи ZAP читаются по одной, `start` — с 1 (E20: `start=0` и `start=1`
+возвращают первую запись). Наружу выходят только индекс шага, код, `rd` и атрибуты находок;
+конкретные пути, заголовки, тела и `Location` остаются в памяти проверки и не журналируются.
 """
 
 from __future__ import annotations
 
+import enum
 import ipaddress
 import json
 import re
+import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from typing import Any, Protocol
+from collections.abc import Callable, Iterator, Sequence
+from dataclasses import dataclass
+from http.client import HTTPMessage
+from typing import IO, Any, Protocol
+
+from nulltrace_webcore.manifest import TYPE_RE, Segment, parse_template
 
 EXPECTED_VERSION = "2.17.1"
 EXPECTED_ADDONS = {
@@ -33,7 +51,7 @@ ZAP_PORT = 8090
 API_TIMEOUT_S = 5.0
 MAX_RESPONSE_BYTES = 8 * 1024 * 1024
 KEY_RE = re.compile(r"[A-Za-z0-9]{32,128}")
-# Подмножество `lab_runner.zap.ALLOWED_API_PATHS` (пассивный набор T-015).
+# `lab_runner.zap.ALLOWED_API_PATHS` (пассивный набор T-015) плюс тайм-аут ZAP к стенду (§4.1, §12).
 ALLOWED_API_PATHS = frozenset(
     {
         "core/view/version",
@@ -41,26 +59,130 @@ ALLOWED_API_PATHS = frozenset(
         "ascan/view/scanners",
         "core/view/numberOfMessages",
         "core/view/numberOfAlerts",
+        "core/view/messages",
+        "core/view/alerts",
+        "core/view/optionTimeoutInSecs",
+        "core/action/setOptionTimeoutInSecs",
         "core/action/newSession",
+        "context/action/newContext",
+        "context/action/includeInContext",
+        "context/action/setContextInScope",
         "pscan/view/recordsToScan",
         "pscan/view/currentTasks",
+        "pscan/action/setEnabled",
+        "pscan/action/enableAllScanners",
+        "pscan/action/setScanOnlyInScope",
         "pscan/action/clearQueue",
     }
 )
+
+T_Z_S = 4  # тайм-аут простоя ZAP к стенду (§4.1 п. 3)
+D_DRAIN_S = 60.0  # предел ожидания записи запроса от его отправки (§6)
+POLL_S = 0.25
+SETTLE_S = 1.0  # интервал двух чтений (§8)
+IDLE_WAIT_S = 10.0  # предел ожидания простоя пассивного анализа при очистке (ZAP-07)
+CONTEXT = "nulltrace"
+
+# Лимиты T-015 (REQ-046).
+PAGE_SIZE = 50
+MAX_RAW_BYTES = 50 * 1024 * 1024
+MAX_MESSAGES = 10000
+MAX_FINDINGS = 5000
+
+MESSAGE_TYPE_PROXIED = "1"
+MESSAGE_TYPE_SERVICE = "0"
+MESSAGE_KEYS = frozenset(
+    {
+        "cookieParams",
+        "id",
+        "note",
+        "requestBody",
+        "requestHeader",
+        "responseBody",
+        "responseHeader",
+        "rtt",
+        "tags",
+        "timestamp",
+        "type",
+    }
+)
+RISKS = {"High": "HIGH", "Medium": "MEDIUM", "Low": "LOW", "Informational": "INFO"}
+CONFIDENCES = {"Confirmed": "CONFIRMED", "High": "HIGH", "Medium": "MEDIUM", "Low": "LOW"}
+ID_RE = re.compile(r"[1-9][0-9]{0,9}")
+ALERT_REF_RE = re.compile(r"[0-9]{1,6}(-[0-9]{1,3})?")
+CWE_RE = re.compile(r"-?[0-9]{1,6}")
+REQUEST_LINE_RE = re.compile(r"([A-Z]{3,7}) ([\x21-\x7e]{1,4096}) HTTP/1\.1")
+STATUS_LINE_RE = re.compile(r"HTTP/1\.[01] ([1-5][0-9]{2})(?: [\x20-\x7e]*)?")
+SERVICE_STATUS_LINE = "HTTP/1.0 0"
+SCHEME_RE = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*")
+PORT_RE = re.compile(r"[1-9][0-9]{0,4}")
+LDH_LABEL_RE = re.compile(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?")
+NUMERIC_LABEL_RE = re.compile(r"[0-9]+|0x[0-9a-f]*")
 
 
 class ZapError(Exception):
     """Сбой или неопределённое состояние ZAP. Сообщение — фиксированное, без данных ZAP."""
 
 
+class ZapUnprovenError(ZapError):
+    """Прекращение трафика прокси или чистота сессии не доказаны (§6, §8, §9) → `zap_unproven`."""
+
+
+class AnalysisFailedError(ZapError):
+    """Отказ инициализации §4.1 или нарушение строгой проверки §5 → `FAILED/ANALYSIS_FAILED`."""
+
+
+class ProxyTimeoutError(ZapError):
+    """Запись с кодом 504 (§5 п. 7: тайм-аут прокси неотличим от ответа стенда) → `STEP_FAILED`."""
+
+
+class LimitExceededError(ZapError):
+    """Лимит данных T-015 (§9; при доказанном прекращении) → `FAILED/LIMIT_EXCEEDED`."""
+
+
+@dataclass
+class Budget:
+    """Общий бюджет байтов ответов ZAP на один прогон (T-015)."""
+
+    limit: int = MAX_RAW_BYTES
+    used: int = 0
+
+    def take(self, n: int) -> None:
+        self.used += n
+        if self.used > self.limit:
+            raise LimitExceededError("raw data limit")
+
+
 class ZapApi(Protocol):
-    def get(self, path: str, params: dict[str, str] | None = None) -> Any: ...
+    def get(
+        self, path: str, params: dict[str, str] | None = None, budget: Budget | None = None
+    ) -> Any: ...
+
+
+# --- транспорт ----------------------------------------------------------------------------------
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """ZAP-08: перенаправление не выполняется — ответ 3xx становится ошибкой HTTP."""
+
+    def redirect_request(
+        self,
+        req: urllib.request.Request,
+        fp: IO[bytes],
+        code: int,
+        msg: str,
+        headers: HTTPMessage,
+        newurl: str,
+    ) -> urllib.request.Request | None:
+        return None
 
 
 class HttpZapApi:
-    """GET к ZAP API по IPv4 без прокси, с ключом в заголовке и ограничением размера ответа."""
+    """GET к ZAP API по IPv4 без прокси и перенаправлений, с ключом в заголовке и лимитом ответа."""
 
-    def __init__(self, address: str, key: str, timeout_s: float = API_TIMEOUT_S) -> None:
+    def __init__(
+        self, address: str, key: str, timeout_s: float = API_TIMEOUT_S, port: int = ZAP_PORT
+    ) -> None:
         try:
             ip = ipaddress.IPv4Address(address)
         except ValueError:
@@ -69,12 +191,15 @@ class HttpZapApi:
             raise ValueError("ZAP address: ожидается частный IPv4 в канонической записи")
         if KEY_RE.fullmatch(key) is None:
             raise ValueError("ZAP API key: недопустимый формат")
-        self._base = f"http://{address}:{ZAP_PORT}"
+        self._base = f"http://{address}:{port}"
         self._key = key
         self._timeout = timeout_s
-        self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        # Прямое соединение (без системных прокси), обработчик перенаправлений заменён (ZAP-08).
+        self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
 
-    def get(self, path: str, params: dict[str, str] | None = None) -> Any:
+    def get(
+        self, path: str, params: dict[str, str] | None = None, budget: Budget | None = None
+    ) -> Any:
         if path not in ALLOWED_API_PATHS:
             raise ZapError("zap api operation not allowed")
         query = urllib.parse.urlencode(params or {})
@@ -84,10 +209,15 @@ class HttpZapApi:
         try:
             with self._opener.open(req, timeout=self._timeout) as resp:
                 data = resp.read(MAX_RESPONSE_BYTES + 1)
+        except urllib.error.HTTPError as exc:  # не 2xx, в т. ч. 3xx (ZAP-08)
+            exc.close()
+            raise ZapError("zap api refused") from None
         except (urllib.error.URLError, OSError, ValueError):
             raise ZapError("zap api unavailable") from None
         if len(data) > MAX_RESPONSE_BYTES:
-            raise ZapError("zap response too large")
+            raise ZapUnprovenError("zap response too large")  # §9: запись не прочитать
+        if budget is not None:
+            budget.take(len(data))
         try:
             return json.loads(data)
         except (ValueError, RecursionError):
@@ -120,6 +250,9 @@ def _ok(reply: Any) -> None:
         raise ZapError("zap api action failed")
 
 
+# --- движок и сессия ----------------------------------------------------------------------------
+
+
 def check_engine(api: ZapApi) -> None:
     """Версия ядра и набор дополнений — закреплённые; правил активного анализа нет (как T-015)."""
     if _field(api.get("core/view/version"), "version") != EXPECTED_VERSION:
@@ -138,17 +271,527 @@ def check_engine(api: ZapApi) -> None:
         raise ZapError("zap active scan rules present")
 
 
-def counts(api: ZapApi) -> tuple[int, int, int]:
-    """(сообщения, находки, записи в очереди пассивного анализа) текущей сессии."""
+def totals(api: ZapApi) -> tuple[int, int]:
+    """(сообщения, находки) текущей сессии."""
     messages = _int(_field(api.get("core/view/numberOfMessages"), "numberOfMessages"))
     alerts = _int(_field(api.get("core/view/numberOfAlerts"), "numberOfAlerts"))
+    return messages, alerts
+
+
+def idle(api: ZapApi) -> bool:
+    """Очередь пассивного анализа пуста и нет выполняющихся пассивных задач."""
     queue = _int(_field(api.get("pscan/view/recordsToScan"), "recordsToScan"))
-    return messages, alerts, queue
+    tasks = _field(api.get("pscan/view/currentTasks"), "currentTasks")
+    if not isinstance(tasks, list):
+        raise ZapError("zap api invalid reply")
+    return queue == 0 and not tasks
 
 
-def new_empty_session(api: ZapApi) -> None:
-    """Очистка очереди и новая сессия с фактической проверкой пустоты (T-015, T-028 §8)."""
+def _await_idle(api: ZapApi, sleep: Callable[[float], None]) -> bool:
+    for _ in range(round(IDLE_WAIT_S / POLL_S)):
+        if idle(api):
+            return True
+        sleep(POLL_S)
+    return idle(api)
+
+
+def clean_session(api: ZapApi, sleep: Callable[[float], None] = time.sleep) -> None:
+    """§8, ZAP-07: удалить данные сессии только после доказанного простоя.
+
+    1. `clearQueue`, затем простой пассивного анализа не дольше `IDLE_WAIT_S`: выполняющаяся задача
+       могла бы записать находку уже в новую сессию;
+    2. простой и неизменные числа сообщений и находок в двух чтениях с интервалом `SETTLE_S`:
+       записанные обмены прокси (проверочные или прогона) завершены, новых нет;
+    3. `newSession`; 0 сообщений, 0 находок и простой — в двух чтениях с интервалом `SETTLE_S`
+       (поздняя запись в новой сессии, E11).
+
+    Не доказано — `ZapUnprovenError`; до п. 2 `newSession` не выполняется.
+    """
     _ok(api.get("pscan/action/clearQueue"))
+    if not _await_idle(api, sleep):
+        raise ZapUnprovenError("zap passive scan not idle")
+    before = totals(api)
+    sleep(SETTLE_S)
+    if not idle(api) or totals(api) != before:
+        raise ZapUnprovenError("zap session not settled")
     _ok(api.get("core/action/newSession"))
-    if counts(api) != (0, 0, 0):
-        raise ZapError("zap session not empty")
+    for attempt in range(2):
+        if attempt:
+            sleep(SETTLE_S)
+        if totals(api) != (0, 0) or not idle(api):
+            raise ZapUnprovenError("zap session not empty")
+
+
+# --- перенаправления (§5 п. 8, §19.3) -----------------------------------------------------------
+
+
+class Redirect(enum.StrEnum):
+    IN_SCOPE = "IN_SCOPE"
+    OUT_OF_SCOPE = "OUT_OF_SCOPE"
+    AMBIGUOUS = "AMBIGUOUS"
+    NONE = "NONE"
+
+
+def _canonical_ipv4(host: str) -> bool:
+    try:
+        return str(ipaddress.IPv4Address(host)) == host
+    except ValueError:
+        return False
+
+
+def _authority(auth: str, stand: str, port: int, names: frozenset[str]) -> Redirect:
+    if not auth or any(c in auth for c in "%@["):
+        return Redirect.AMBIGUOUS
+    host, sep, port_s = auth.partition(":")
+    if sep and (not PORT_RE.fullmatch(port_s) or int(port_s) > 65535):
+        return Redirect.AMBIGUOUS
+    target_port = int(port_s) if sep else 80
+    host = host.lower()
+    if not host:
+        return Redirect.AMBIGUOUS
+    if _canonical_ipv4(host):
+        same = host == stand
+    elif NUMERIC_LABEL_RE.fullmatch(host.rstrip(".").rsplit(".", 1)[-1]):
+        return Redirect.AMBIGUOUS  # неканонический IPv4: 127.1, 0x7f.1, ведущие нули
+    elif all(LDH_LABEL_RE.fullmatch(x) for x in host.removesuffix(".").split(".")):
+        same = host in names  # имя с завершающей точкой — иной хост
+    else:
+        return Redirect.AMBIGUOUS
+    return Redirect.IN_SCOPE if same and target_port == port else Redirect.OUT_OF_SCOPE
+
+
+def classify_location(
+    values: Sequence[str], folded: bool, *, stand: str, port: int, names: frozenset[str]
+) -> Redirect:
+    """Признак `rd` по значениям `Location` записи ZAP (§19.3). Значение не сохраняется."""
+    if not values:
+        return Redirect.NONE
+    if len(values) > 1 or folded:
+        return Redirect.AMBIGUOUS
+    value = values[0]
+    if not value or "\\" in value or any(not 0x21 <= ord(c) <= 0x7E for c in value):
+        return Redirect.AMBIGUOUS
+    if value.startswith("//"):
+        rest = value[2:]
+    else:
+        head = re.split(r"[/?#]", value, maxsplit=1)[0]
+        if ":" not in head:
+            return Redirect.IN_SCOPE  # относительная ссылка: тот же источник (RFC 3986 §5.2)
+        scheme, _, tail = value.partition(":")
+        if not SCHEME_RE.fullmatch(scheme):
+            return Redirect.AMBIGUOUS  # в т. ч. `%` в схеме
+        if scheme.lower() != "http":
+            return Redirect.OUT_OF_SCOPE
+        if not tail.startswith("//"):
+            return Redirect.AMBIGUOUS
+        rest = tail[2:]
+    return _authority(re.split(r"[/?#]", rest, maxsplit=1)[0], stand, port, names)
+
+
+# --- записи ZAP ---------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class _Header:
+    first: str
+    fields: tuple[tuple[str, str, bool], ...]  # имя (нижний регистр), значение, за ним obs-fold
+    malformed: bool
+
+
+def _header(block: str) -> _Header:
+    lines = block.split("\r\n")
+    fields: list[tuple[str, str, bool]] = []
+    malformed = False
+    for line in lines[1:]:
+        if not line:
+            break
+        if line[0] in " \t":
+            if not fields:
+                malformed = True
+            else:
+                name, value, _ = fields[-1]
+                fields[-1] = (name, value, True)
+            continue
+        name, sep, value = line.partition(":")
+        if not sep or not name or name != name.strip():
+            malformed = True
+            continue
+        fields.append((name.lower(), value.strip(" \t"), False))
+    return _Header(lines[0], tuple(fields), malformed)
+
+
+@dataclass(frozen=True, slots=True)
+class _Record:
+    msg_id: int
+    proxied: bool
+    method: str = ""
+    url: str = ""
+    host: str | None = None  # единственный `Host` запроса
+    close: bool = False  # `Connection: close` в `requestHeader` (§19.2, E16)
+    status: int | None = None
+    rd: Redirect | None = None  # только для 3xx
+    service_ok: bool = False  # формат служебной записи (E1, E9)
+    problem: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class SentRequest:
+    """Запись журнала прогона (§4.2 п. 1): запрос, отправленный в прокси (в т. ч. прерванный)."""
+
+    step: int  # индекс шага плана
+    method: str
+    path: str  # конкретный путь
+    template: str  # шаблон этого шага
+    code: int | None  # конечный код, прочитанный исполнителем; None — не прочитан
+
+
+@dataclass(frozen=True, slots=True)
+class StepObs:
+    step: int
+    status: int
+    rd: Redirect | None  # None — не 3xx (контракт ред. 4: `rd` null)
+
+
+@dataclass(frozen=True, slots=True)
+class FindingObs:
+    rule_ref: str  # alertRef ZAP, например 10020-1
+    plugin_id: int
+    risk: str
+    confidence: str
+    cwe: int | None
+    step: int  # шаг, на сообщении которого правило сработало
+
+
+@dataclass(frozen=True, slots=True)
+class Observations:
+    steps: tuple[StepObs, ...]
+    findings: tuple[FindingObs, ...]
+    raw_bytes: int
+
+
+def _finding_order(f: FindingObs) -> tuple[int, str, int, str, str, int]:
+    return (f.step, f.rule_ref, f.plugin_id, f.risk, f.confidence, -1 if f.cwe is None else f.cwe)
+
+
+def _template_matches(segments: tuple[Segment, ...], path: str) -> bool:
+    if not segments:
+        return path == "/"
+    parts = path[1:].split("/")
+    if not path.startswith("/") or len(parts) != len(segments):
+        return False
+    for seg, part in zip(segments, parts, strict=True):
+        if seg.static is not None:
+            if part != seg.static:
+                return False
+        elif (kind := TYPE_RE.get(seg.kind or "")) is None or not kind.fullmatch(part):
+            return False
+    return True
+
+
+# --- анализатор ---------------------------------------------------------------------------------
+
+
+class ZapAnalyzer:
+    """Пассивный анализ одного прогона через web-zap (§4.1, §5, §6, §8). Поток прогона, без
+    блокировок движка; каждая стадия вызывается Runner (шаг 3 §15)."""
+
+    def __init__(
+        self,
+        api: ZapApi,
+        *,
+        stand: str,
+        port: int,
+        host: str,
+        sleep: Callable[[float], None] = time.sleep,
+        clock: Callable[[], float] = time.monotonic,
+        poll_s: float = POLL_S,
+    ) -> None:
+        if not _canonical_ipv4(stand) or not 1 <= port <= 65535:
+            raise ValueError("stand: ожидается IPv4 в канонической записи и порт")
+        self._api = api
+        self._stand = stand
+        self._port = port
+        self._names = frozenset({host.lower()})
+        self._origin = f"http://{stand}:{port}"
+        self._host_header = f"{stand}:{port}"
+        self._sleep = sleep
+        self._clock = clock
+        self._poll = poll_s
+        self._budget = Budget(MAX_RAW_BYTES)
+        self._records: list[_Record] = []
+        self._problems: list[str] = []
+        self._matched = 0  # запросов журнала с доказанной записью
+        self._next = 0  # индекс записи, с которой ищется следующая запись журнала
+        self._last_id = 0
+
+    # --- §4.1 ---------------------------------------------------------------------------------
+
+    def init(self) -> None:
+        """§4.1 пп. 2–5 (DNS п. 1 — Runner). Отказ — `AnalysisFailedError` (запросов к стенду не
+        было) или `ZapUnprovenError` (простой ZAP не доказан, §8)."""
+        api = self._api
+        try:
+            check_engine(api)
+            _ok(api.get("core/action/setOptionTimeoutInSecs", {"Integer": str(T_Z_S)}))
+            if _field(api.get("core/view/optionTimeoutInSecs"), "TimeoutInSecs") != str(T_Z_S):
+                raise AnalysisFailedError("zap timeout option")
+            clean_session(api, self._sleep)
+            _ok(api.get("pscan/action/setEnabled", {"enabled": "true"}))
+            _ok(api.get("pscan/action/enableAllScanners"))
+            _ok(api.get("pscan/action/setScanOnlyInScope", {"onlyInScope": "true"}))
+            context = api.get("context/action/newContext", {"contextName": CONTEXT})
+            _int(_field(context, "contextId"))
+            scope = {"contextName": CONTEXT, "regex": "^" + re.escape(self._origin) + "/.*$"}
+            _ok(api.get("context/action/includeInContext", scope))
+            _ok(
+                api.get(
+                    "context/action/setContextInScope",
+                    {"contextName": CONTEXT, "booleanInScope": "true"},
+                )
+            )
+        except (AnalysisFailedError, ZapUnprovenError):
+            raise
+        except ZapError:
+            raise AnalysisFailedError("zap init failed") from None
+
+    # --- §6, §19.2 ----------------------------------------------------------------------------
+
+    def await_record(self, entry: SentRequest, stop_at: float) -> None:
+        """Запись `type` = 1 этого запроса (метод, конкретный путь, `Host`, `Connection: close`) —
+        доказательство завершения обмена ZAP со стендом. Записи журнала ищутся по порядку;
+        лишние записи пропускаются здесь и нарушают §5 в `collect`. Ожидание — до `stop_at`
+        (монотонные часы). Не найдена, ZAP недоступен, лимиты — `ZapUnprovenError`."""
+        try:
+            while True:
+                total = totals(self._api)[0]
+                if total > MAX_MESSAGES:
+                    raise ZapUnprovenError("too many messages")
+                while len(self._records) < total:
+                    self._read()
+                while self._next < len(self._records):
+                    rec = self._records[self._next]
+                    self._next += 1
+                    if self._is(rec, entry):
+                        self._matched += 1
+                        return
+                if self._clock() >= stop_at:
+                    raise ZapUnprovenError("zap record not found")
+                self._sleep(self._poll)
+        except ZapUnprovenError:
+            raise
+        except ZapError:  # в т. ч. лимит загрузки: сообщения не дочитаны
+            raise ZapUnprovenError("zap record not proven") from None
+
+    def wait_passive(self, stop: threading.Event, stop_at: float) -> bool:
+        """§4.2 п. 3: True — пассивный анализ завершён; False — остановка или срок `stop_at`."""
+        while not stop.is_set():
+            if idle(self._api):
+                return True
+            if self._clock() >= stop_at:
+                return False
+            self._sleep(self._poll)
+        return False
+
+    # --- §5 -----------------------------------------------------------------------------------
+
+    def collect(self, journal: Sequence[SentRequest], templates: Sequence[str]) -> Observations:
+        """Строгая проверка среза сессии (§5) после доказательства §6 для всего журнала и простоя
+        пассивного анализа. `templates` — шаблоны всех шагов плана."""
+        if self._matched != len(journal):
+            raise ZapUnprovenError("zap records not proven")
+        try:
+            before = totals(self._api)
+            if before[0] > MAX_MESSAGES:
+                raise LimitExceededError("too many messages")
+            if before[1] > MAX_FINDINGS:
+                raise LimitExceededError("too many findings")
+            while len(self._records) < before[0]:
+                self._read()
+            if len(self._records) != before[0]:
+                raise AnalysisFailedError("zap session changed")
+            steps, by_id = self._verify(journal, templates)
+            findings = self._alerts(before[1], by_id)
+            if totals(self._api) != before:  # п. 10: запись появилась во время чтения
+                raise AnalysisFailedError("zap session changed")
+        except (AnalysisFailedError, LimitExceededError, ProxyTimeoutError, ZapUnprovenError):
+            raise
+        except ZapError:
+            raise AnalysisFailedError("zap api failure") from None
+        return Observations(steps, findings, self._budget.used)
+
+    # --- §8 -----------------------------------------------------------------------------------
+
+    def cleanup(self) -> None:
+        """Очистка после прогона (после доказательства §6): не доказана — `ZapUnprovenError`."""
+        try:
+            clean_session(self._api, self._sleep)
+        except ZapUnprovenError:
+            raise
+        except ZapError:
+            raise ZapUnprovenError("zap cleanup not proven") from None
+
+    # --- внутреннее ---------------------------------------------------------------------------
+
+    def _is(self, rec: _Record, entry: SentRequest) -> bool:
+        return (
+            rec.problem is None
+            and rec.proxied
+            and rec.method == entry.method
+            and rec.url == self._origin + entry.path
+            and rec.host == self._host_header
+            and rec.close
+        )
+
+    def _read(self) -> None:
+        """Следующая запись (`start` — с 1, E20); нарушения формата — в список нарушений §5."""
+        k = len(self._records) + 1
+        reply = self._api.get(
+            "core/view/messages", {"start": str(k), "count": "1"}, budget=self._budget
+        )
+        items = _field(reply, "messages")
+        if not isinstance(items, list) or len(items) != 1:
+            raise ZapError("zap api invalid page")
+        rec = self._parse(items[0])
+        if rec.problem is None and rec.msg_id <= self._last_id:
+            rec = _Record(rec.msg_id, rec.proxied, problem="message order")  # п. 2
+        if rec.problem is not None:
+            self._problems.append(rec.problem)
+        self._last_id = max(self._last_id, rec.msg_id)
+        self._records.append(rec)
+
+    def _parse(self, msg: Any) -> _Record:
+        if not isinstance(msg, dict) or set(msg) != MESSAGE_KEYS:
+            return _Record(0, False, problem="message keys")  # п. 1
+        msg_id, kind = msg["id"], msg["type"]
+        if not isinstance(msg_id, str) or not ID_RE.fullmatch(msg_id):
+            return _Record(0, False, problem="message id")
+        if kind not in (MESSAGE_TYPE_PROXIED, MESSAGE_TYPE_SERVICE):
+            return _Record(int(msg_id), False, problem="message type")  # п. 3
+        texts = [msg[k] for k in ("requestHeader", "responseHeader", "requestBody", "responseBody")]
+        if not all(isinstance(t, str) for t in texts) or not isinstance(msg["rtt"], str):
+            return _Record(int(msg_id), False, problem="message fields")
+        req, res = _header(texts[0]), _header(texts[1])
+        line = REQUEST_LINE_RE.fullmatch(req.first)
+        if line is None or req.malformed:
+            return _Record(int(msg_id), False, problem="request header")
+        hosts = [v for n, v, _ in req.fields if n == "host"]
+        close = any(
+            "close" in (t.strip(" \t").lower() for t in v.split(","))
+            for n, v, _ in req.fields
+            if n == "connection"
+        )
+        method, url, host = line.group(1), line.group(2), hosts[0] if len(hosts) == 1 else None
+        if kind == MESSAGE_TYPE_SERVICE:
+            service_ok = (
+                method == "GET"
+                and res.first == SERVICE_STATUS_LINE
+                and msg["rtt"] == "0"
+                and texts[2] == ""
+                and texts[3] == ""
+            )
+            return _Record(int(msg_id), False, method, url, host, close, service_ok=service_ok)
+        status = STATUS_LINE_RE.fullmatch(res.first)
+        if status is None or res.malformed:
+            return _Record(int(msg_id), True, problem="response header")
+        code = int(status.group(1))
+        rd = None
+        if 300 <= code <= 399:
+            locations = [(v, f) for n, v, f in res.fields if n == "location"]
+            rd = classify_location(
+                [v for v, _ in locations],
+                any(f for _, f in locations),
+                stand=self._stand,
+                port=self._port,
+                names=self._names,
+            )
+        return _Record(int(msg_id), True, method, url, host, close, code, rd)
+
+    def _nodes(self, url: str) -> set[str]:
+        """Узлы дерева сайта, которые порождает запись прокси (E1, E9): источник и собственные
+        префиксы пути по границе сегмента."""
+        if not url.startswith(self._origin + "/"):
+            return set()
+        parts = url[len(self._origin) + 1 :].split("/")
+        return {self._origin} | {
+            self._origin + "/" + "/".join(parts[:i]) for i in range(1, len(parts))
+        }
+
+    def _verify(
+        self, journal: Sequence[SentRequest], templates: Sequence[str]
+    ) -> tuple[tuple[StepObs, ...], dict[int, int]]:
+        if self._problems:
+            raise AnalysisFailedError(self._problems[0])
+        proxied = [r for r in self._records if r.proxied]
+        if len(proxied) != len(journal):
+            raise AnalysisFailedError("unexpected proxy message")  # пп. 4, 11
+        parsed = {t: parse_template(t) for t in set(templates)}
+        for rec, entry in zip(proxied, journal, strict=True):
+            if not self._is(rec, entry):
+                raise AnalysisFailedError("proxy message mismatch")  # п. 4
+            if {t for t, s in parsed.items() if _template_matches(s, entry.path)} != {
+                entry.template
+            }:
+                raise AnalysisFailedError("path template mismatch")
+            if entry.code is not None and rec.status != entry.code:
+                raise AnalysisFailedError("status mismatch")  # п. 6
+        generated: set[str] = set()
+        nodes: set[str] = set()
+        for rec in self._records:  # п. 5
+            if rec.proxied:
+                generated |= self._nodes(rec.url)
+            elif not rec.service_ok or rec.url not in generated or rec.url in nodes:
+                raise AnalysisFailedError("service record")
+            else:
+                nodes.add(rec.url)
+        if any(rec.status == 504 for rec in proxied):
+            raise ProxyTimeoutError("proxy timeout")  # п. 7
+        steps = tuple(
+            StepObs(e.step, r.status or 0, r.rd) for r, e in zip(proxied, journal, strict=True)
+        )  # у записи прокси без нарушений код есть всегда (строка статуса разобрана)
+        return steps, {r.msg_id: e.step for r, e in zip(proxied, journal, strict=True)}
+
+    def _pages(self, path: str, key: str, total: int) -> Iterator[Any]:
+        done = 0
+        while done < total:
+            reply = self._api.get(
+                path, {"start": str(done + 1), "count": str(PAGE_SIZE)}, budget=self._budget
+            )
+            items = _field(reply, key)
+            if not isinstance(items, list) or not items or len(items) > PAGE_SIZE:
+                raise AnalysisFailedError("zap api invalid page")
+            yield from items
+            done += len(items)
+        if done != total:
+            raise AnalysisFailedError("zap api count mismatch")
+
+    def _alerts(self, total: int, by_id: dict[int, int]) -> tuple[FindingObs, ...]:
+        """п. 9. Только точные повторы схлопываются (T-015, T-016, D-020)."""
+        found: set[FindingObs] = set()
+        for alert in self._pages("core/view/alerts", "alerts", total):
+            ref = _field(alert, "alertRef")
+            if not isinstance(ref, str) or not ALERT_REF_RE.fullmatch(ref):
+                raise AnalysisFailedError("zap alert invalid")
+            plugin_id = _int(_field(alert, "pluginId"))
+            if ref.split("-")[0] != str(plugin_id):
+                raise AnalysisFailedError("zap alert invalid")
+            confidence = _field(alert, "confidence")
+            if confidence == "False Positive":
+                continue  # ложное срабатывание — не находка
+            risk_raw = _field(alert, "risk")
+            risk = RISKS.get(risk_raw) if isinstance(risk_raw, str) else None
+            conf = CONFIDENCES.get(confidence) if isinstance(confidence, str) else None
+            if risk is None or conf is None:
+                raise AnalysisFailedError("zap alert invalid")
+            cwe_raw = _field(alert, "cweid")
+            if not isinstance(cwe_raw, str) or not CWE_RE.fullmatch(cwe_raw):
+                raise AnalysisFailedError("zap alert invalid")
+            cwe = int(cwe_raw) if int(cwe_raw) > 0 else None
+            msg_id = _field(alert, "messageId")
+            valid = isinstance(msg_id, str) and ID_RE.fullmatch(msg_id) is not None
+            step = by_id.get(int(msg_id)) if valid else None
+            if step is None:
+                raise AnalysisFailedError("zap alert outside proxy messages")
+            found.add(FindingObs(ref, plugin_id, risk, conf, cwe, step))
+        if len(found) > MAX_FINDINGS:
+            raise LimitExceededError("too many findings")
+        return tuple(sorted(found, key=_finding_order))
