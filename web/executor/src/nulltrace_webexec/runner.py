@@ -21,6 +21,12 @@
 - Затем пассивный анализ, сбор и строгая проверка §5, DNS после прогона, очистка §8; итог
   возвращается только после подтверждённой очистки. Срок стадий — `T_end − R_clean`; `COMPLETED`
   только если после очистки `now < T_end` (§19.4).
+- Шаг 4 §15 (ред. 4 §5): сразу после строгой проверки §5 проверенные результаты один раз
+  преобразуются в неизменяемый снимок `nulltrace-obs/1` (`nulltrace_webcore.observations`):
+  `S` — индекс, `route_id`, метод и шаблон шага плана, код и класс `rd`; `F` — атрибуты правила.
+  Конкретных путей, значений параметров, заголовков, тел, `Location` и текста ZAP в снимке нет.
+  Нарушение схемы — `ANALYSIS_FAILED`, лимиты (`F` > 5 000, > 64 страниц) — `LIMIT_EXCEEDED`.
+  Снимок возвращается только с `COMPLETED` (после DNS, очистки и проверки `T_end`).
 - Q16: запись не найдена, очистка не доказана, ZAP недоступен или любое неожиданное исключение
   после обращения к ZAP — `retire()` (окончательный `zap_unproven`) **до** возврата и исход
   `engine.Unproven` (задание остаётся `STOPPING`). Бесконечного ожидания нет: каждое ожидание
@@ -65,6 +71,7 @@ from collections.abc import Callable
 from contextlib import closing
 from dataclasses import dataclass, field
 
+from nulltrace_webcore import observations as obs
 from nulltrace_webcore.protocol import Job, ResultError, State
 
 from nulltrace_webexec import zap
@@ -210,6 +217,7 @@ class _Run:
     work_end: float  # T_end − R_clean: срок всех стадий до очистки (§19.4)
     done: int = 0
     journal: list[zap.SentRequest] = field(default_factory=list)
+    snapshot: obs.Snapshot | None = None  # ред. 4 §5: строится один раз после §5
 
     @property
     def total(self) -> int:
@@ -229,6 +237,7 @@ class HttpRunner:
         zap_host: str,
         zap_api: Callable[[str], zap.ZapApi],
         retire: Callable[[], None],
+        engine_version: str,
         zap_port: int = zap.ZAP_PORT,
         sleep: Callable[[float], None] = time.sleep,
     ) -> None:
@@ -239,6 +248,7 @@ class HttpRunner:
         self._zap_host = zap_host
         self._zap_api = zap_api  # IPv4 web-zap из билета → клиент API (без перенаправлений)
         self._retire = retire  # `ZapClearance.retire` (Q16)
+        self._engine_version = engine_version  # заголовок снимка = `ping.engine_version` (§8.1)
         self._zap_port = zap_port
         self._sleep = sleep
 
@@ -308,7 +318,10 @@ class HttpRunner:
             return self._unproven(run, str(exc))
         except Exception as exc:  # Q16 п. 9: состояние ZAP и обменов не определено
             return self._unproven(run, type(exc).__name__)
-        return RunReport(state, error, total, run.done)
+        snapshot = run.snapshot if state is State.COMPLETED else None
+        if state is State.COMPLETED and snapshot is None:  # недостижимо: COMPLETED — после снимка
+            return RunReport(State.FAILED, ResultError.INTERNAL, total, run.done)
+        return RunReport(state, error, total, run.done, snapshot)
 
     # --- стадии -----------------------------------------------------------------------------------
 
@@ -411,6 +424,7 @@ class HttpRunner:
                 )
             templates = [r.template for r in run.plan.requests]
             observations = analyzer.collect(run.journal, templates)
+            run.snapshot = self._snapshot(run, observations)
         except zap.ZapUnprovenError:
             raise
         except zap.DeadlineExceededError:
@@ -418,8 +432,11 @@ class HttpRunner:
             return State.FAILED, ResultError.TIMEOUT
         except zap.ProxyTimeoutError:
             return State.FAILED, ResultError.STEP_FAILED
-        except zap.LimitExceededError:
+        except (zap.LimitExceededError, obs.ObservationsLimitError):
             return State.FAILED, ResultError.LIMIT_EXCEEDED
+        except obs.ObservationsError:  # элемент вне схемы ред. 4 §2
+            log.warning("job %s: observations outside the schema", run.job.audit_id)
+            return State.FAILED, ResultError.ANALYSIS_FAILED
         except zap.ZapError:  # нарушение §5, отказ API при анализе
             log.warning("job %s: zap analysis failed", run.job.audit_id)
             return State.FAILED, ResultError.ANALYSIS_FAILED
@@ -428,14 +445,45 @@ class HttpRunner:
             if after is ResultError.AREA_CHANGED:
                 log.warning("job %s: area addresses not confirmed after the run", run.job.audit_id)
             return State.FAILED, after
-        # Наблюдения передаются с шагом 4 §15 (снимок, протокол ред. 4); до него — только число.
         log.info(
-            "job %s: observations verified: steps %d, findings %d",
+            "job %s: observations verified: steps %d, findings %d, pages %d",
             run.job.audit_id,
-            len(observations.steps),
-            len(observations.findings),
+            run.snapshot.steps,
+            run.snapshot.findings,
+            len(run.snapshot.pages),
         )
         return State.COMPLETED, None
+
+    def _snapshot(self, run: _Run, observations: zap.Observations) -> obs.Snapshot:
+        """Ред. 4 §2, §5, §8: проверенные результаты → неизменяемый снимок (один раз). Описание
+        шага — из проверенного плана (индекс, `route_id`, метод, шаблон), без конкретного пути."""
+        # §8.2: `i` — позиция шага в `route_ids` задания (= порядок шагов ROUTE плана), а журнал и
+        # результаты §5 нумеруют шаги по `ordinal` плана (с 1).
+        index = {req.ordinal: i for i, req in enumerate(run.plan.requests)}
+        if [req.route_id for req in run.plan.requests] != list(run.job.route_ids):
+            raise obs.ObservationsError("plan order")
+        steps = []
+        for st in observations.steps:
+            i = index.get(st.step)
+            if i is None:
+                raise obs.ObservationsError("step outside the plan")
+            planned = run.plan.requests[i]
+            rd = st.rd.value if st.rd is not None else None
+            steps.append(
+                obs.step_item(i, planned.route_id, planned.method, planned.template, st.status, rd)
+            )
+        findings = []
+        for f in observations.findings:
+            i = index.get(f.step)
+            if i is None:
+                raise obs.ObservationsError("finding outside the plan")
+            findings.append(
+                obs.finding_item(i, f.rule_ref, f.plugin_id, f.risk, f.confidence, f.cwe)
+            )
+        header = obs.Header(
+            run.job.audit_id, run.job.plan_digest, self._engine_version, zap.EXPECTED_VERSION
+        )
+        return obs.build(header, steps, findings)
 
     # --- DNS --------------------------------------------------------------------------------------
 

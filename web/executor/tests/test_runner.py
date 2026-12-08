@@ -9,8 +9,10 @@ DNS — поддельный распознаватель или собстве�
 
 from __future__ import annotations
 
+import dataclasses
 import errno
 import itertools
+import json
 import socket
 import struct
 import threading
@@ -21,10 +23,12 @@ from contextlib import closing, suppress
 from typing import Any
 
 import pytest
+from nulltrace_webcore import observations as obs
 from nulltrace_webcore import protocol as p
 
 from nulltrace_webexec import runner as r
 from nulltrace_webexec import zap
+from nulltrace_webexec.dispatch import handle_raw
 from nulltrace_webexec.engine import EngineConfig, RunReport, Ticket, Unproven, WebEngine
 from nulltrace_webexec.stand import PlannedRequest, VerifiedPlan
 from tests.fakezap import FakeZap, alert, proxied
@@ -175,6 +179,17 @@ class Retire:
         self.calls += 1
 
 
+ENGINE = "web-executor-0.2.0"
+
+
+def completed(report: RunReport | Unproven, n: int) -> obs.Snapshot:
+    """COMPLETED со всеми шагами и снимком этого прогона (ред. 4 §5)."""
+    assert isinstance(report, RunReport) and report.snapshot is not None
+    assert dataclasses.replace(report, snapshot=None) == RunReport(p.State.COMPLETED, None, n, n)
+    assert report.snapshot.steps == n
+    return report.snapshot
+
+
 def build(
     limits: r.RunnerLimits = FAST,
     *,
@@ -192,6 +207,7 @@ def build(
         zap_host=ZAP_HOST,
         zap_api=lambda _address: api if api is not None else FakeZap(),
         retire=retire or Retire(),
+        engine_version=ENGINE,
         zap_port=port,
         sleep=fast_sleep,
     )
@@ -237,7 +253,7 @@ def test_completed_requests_only_planned_paths_via_proxy(stand: Stand) -> None:
     runner, sockets, asked, retire = make_runner(stand)
     ticket = snapshot(job, stand.port, (("GET", "/"), ("HEAD", "/p/4")))
     report, seen = run(runner, job, ticket)
-    assert report == RunReport(p.State.COMPLETED, None, 2, 2)
+    completed(report, 2)
     assert seen == [(1, 2), (2, 2)]
     origin = f"http://{LOCAL}:{stand.port}"
     lines = [h.split(b"\r\n")[0] for h in stand.requests]
@@ -255,7 +271,7 @@ def test_next_step_only_after_record_of_previous(stand: Stand) -> None:
     job = make_job(route_ids=("a", "b", "c"))
     runner, *_ = make_runner(stand)
     report, _ = run(runner, job, snapshot(job, stand.port))
-    assert report == RunReport(p.State.COMPLETED, None, 3, 3)
+    completed(report, 3)
     kinds = [e.split(" ")[0] for e in stand.events]
     assert kinds == ["request", "record"] * 3
 
@@ -710,7 +726,7 @@ def engine_for(s: Stand, limits: r.RunnerLimits = FAST) -> tuple[WebEngine, Sock
     config = EngineConfig(
         "catalog",
         ("web-policy/1",),
-        "test",
+        ENGINE,
         10,
         available=clearance.available,
         quiesced=lambda: True,
@@ -1108,7 +1124,7 @@ def test_interim_then_final_over_network() -> None:
     try:
         job = make_job(route_ids=("home",))
         report, _ = run(make_runner(s)[0], job, snapshot(job, s.port))
-        assert report == RunReport(p.State.COMPLETED, None, 1, 1)
+        completed(report, 1)
     finally:
         s.close_server()
 
@@ -1119,7 +1135,7 @@ def test_interim_then_final_over_network() -> None:
 def test_api_timeouts_within_cap(stand: Stand) -> None:
     job = make_job()
     report, _ = run(make_runner(stand)[0], job, snapshot(job, stand.port))
-    assert report == RunReport(p.State.COMPLETED, None, 2, 2)
+    completed(report, 2)
     assert all(t is not None and 0 < t <= zap.API_TIMEOUT_S for t in stand.zap.timeouts)
 
 
@@ -1220,3 +1236,142 @@ def test_drain_proof_not_cut_by_stage_deadline(stand: Stand) -> None:
     report, _ = run(runner, job, snapshot(job, stand.port))
     assert report == RunReport(p.State.FAILED, p.ResultError.TIMEOUT, 2, 1)
     assert retire.calls == 0 and len(stand.requests) == 1 and sessions(stand.zap) == 2
+
+
+# --- T-028 шаг 4: снимок наблюдений (ред. 4 §2, §5, §8) ------------------------------------------
+
+
+def templated(job: p.Job, port: int) -> Ticket:
+    """План с шаблоном, отличным от конкретного пути (как у манифеста с параметрами)."""
+    ticket = snapshot(job, port, (("GET", "/"), ("HEAD", "/items/7")))
+    assert ticket.plan is not None
+    first, second = ticket.plan.requests
+    plan = dataclasses.replace(
+        ticket.plan, requests=(first, dataclasses.replace(second, template="/items/{id:int}"))
+    )
+    return dataclasses.replace(ticket, plan=plan)
+
+
+def add_findings(fz: FakeZap, path: str, _params: dict[str, str]) -> None:
+    """После обеих записей прогона — находки на сообщениях шагов (в т. ч. ложное срабатывание)."""
+    if path == "pscan/view/recordsToScan" and len(fz.messages) == 2 and not fz.alerts:
+        first, second = (int(m["id"]) for m in fz.messages)
+        fz.alerts += [
+            alert(1, second, "10038", risk="Low", confidence="High", cwe="693"),
+            alert(2, first, "10020-1"),
+            alert(3, second, "10021", confidence="False Positive"),
+            alert(4, first, "10015", risk="Informational", confidence="Low", cwe="-1"),
+        ]
+
+
+def test_snapshot_from_verified_results_without_raw_data(stand: Stand) -> None:
+    """S — индекс, `route_id`, метод и шаблон шага плана; F — атрибуты правила на шаге; конкретного
+    пути, заголовков, тел и текста ZAP нет; digest проверяется клиентом с заголовком задания."""
+    stand.zap.hooks.append(add_findings)
+    job = make_job(route_ids=("home", "item"))
+    report, _ = run(make_runner(stand)[0], job, templated(job, stand.port))
+    snap = completed(report, 2)
+    items = obs.verify(
+        obs.Header(job.audit_id, job.plan_digest, ENGINE),
+        snap.steps,
+        snap.findings,
+        snap.digest,
+        [[json_item(c) for c in page] for page in snap.pages],
+    )
+    assert items == [
+        {"t": "S", "i": 0, "rid": "home", "m": "GET", "tp": "/", "s": 200, "rd": None},
+        {
+            "t": "S",
+            "i": 1,
+            "rid": "item",
+            "m": "HEAD",
+            "tp": "/items/{id:int}",
+            "s": 200,
+            "rd": None,
+        },
+        {"t": "F", "i": 0, "r": "10015", "pl": 10015, "rk": 0, "cf": 1, "cwe": None},
+        {"t": "F", "i": 0, "r": "10020-1", "pl": 10020, "rk": 2, "cf": 2, "cwe": 1021},
+        {"t": "F", "i": 1, "r": "10038", "pl": 10038, "rk": 1, "cf": 3, "cwe": 693},
+    ]
+    raw = b"".join(c for page in snap.pages for c in page)
+    for leaked in (b"/items/7", LOCAL.encode(), b"Synthetic", b"Host", b"HTTP/1.1"):
+        assert leaked not in raw
+
+
+def json_item(data: bytes) -> dict[str, Any]:
+    item: dict[str, Any] = json.loads(data)
+    return item
+
+
+@pytest.mark.parametrize("mode", ["schema", "limit"])
+def test_snapshot_failure_is_failed_after_cleanup(
+    stand: Stand, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    """Снимок не построен — `COMPLETED` не публикуется: `ANALYSIS_FAILED` (элемент вне схемы ред. 4)
+    или `LIMIT_EXCEEDED` (> 64 страниц); очистка выполнена, `retire` нет."""
+    if mode == "schema":
+        stand.zap.hooks.append(
+            lambda fz, path, _p: (
+                fz.alerts.append(alert(1, int(fz.messages[0]["id"]), cwe="100000"))
+                if path == "pscan/view/recordsToScan" and len(fz.messages) == 2 and not fz.alerts
+                else None
+            )
+        )
+        expected = p.ResultError.ANALYSIS_FAILED
+    else:
+        monkeypatch.setattr(obs, "MAX_PAGES", 0)
+        expected = p.ResultError.LIMIT_EXCEEDED
+    job = make_job()
+    runner, _, _, retire = make_runner(stand)
+    report, _ = run(runner, job, snapshot(job, stand.port))
+    assert report == RunReport(p.State.FAILED, expected, 2, 2)
+    assert retire.calls == 0 and sessions(stand.zap) == 2  # очистка подтверждена
+
+
+def test_no_snapshot_when_cleanup_misses_deadline(stand: Stand) -> None:
+    """Снимок построен, но срок истёк во время очистки — `FAILED/TIMEOUT` без снимка."""
+
+    def slow_cleanup(fz: FakeZap, path: str, _params: dict[str, str]) -> None:
+        if path == "core/action/newSession" and sessions(fz) == 2:
+            time.sleep(1.6)
+
+    stand.zap.hooks.append(slow_cleanup)
+    job = make_job()
+    limits = r.RunnerLimits(pause_s=0.05, poll_s=0.05, total_timeout_s=1.5, clean_reserve_s=0.5)
+    report, _ = run(make_runner(stand, limits)[0], job, snapshot(job, stand.port))
+    assert isinstance(report, RunReport) and report.snapshot is None
+    assert (report.state, report.error) == (p.State.FAILED, p.ResultError.TIMEOUT)
+
+
+def test_no_snapshot_when_cleanup_unproven(stand: Stand) -> None:
+    """Q16: очистка не доказана — `Unproven`, снимка и итога нет."""
+
+    def broken(fz: FakeZap, path: str, _params: dict[str, str]) -> None:
+        if path == "core/action/newSession" and sessions(fz) == 2:
+            raise zap.ZapError("down")
+
+    stand.zap.hooks.append(broken)
+    job = make_job()
+    runner, _, _, retire = make_runner(stand)
+    report, _ = run(runner, job, snapshot(job, stand.port))
+    assert isinstance(report, Unproven) and retire.calls == 1
+
+
+def test_engine_serves_runner_snapshot_pages(stand: Stand) -> None:
+    """Сквозь движок и кодек: `result.observations` и страницы — из снимка Runner, те же байты."""
+    stand.zap.hooks.append(add_findings)
+    engine, _, _ = engine_for(stand)
+    job = make_job()
+    submit(engine, job)
+    assert engine.wait_idle(10)
+    summary = op(engine, "result", job.audit_id).fields["observations"]
+    assert (summary["steps"], summary["findings"], summary["pages"]) == (2, 3, 1)
+    request = p.encode_request(p.ObservationsPage(job.audit_id, 0))
+    calls = len(stand.zap.calls)
+    first = handle_raw(engine, request)
+    assert first == handle_raw(engine, request)
+    assert len(stand.zap.calls) == calls  # выдача страниц к ZAP не обращается
+    reply = p.decode_reply("observations", first, job.audit_id)
+    header = obs.Header(job.audit_id, summary["plan_digest"], summary["engine_version"])
+    items = obs.verify(header, 2, 3, summary["digest"], [reply.fields["items"]])
+    assert [i["rid"] for i in items if i["t"] == "S"] == list(job.route_ids)

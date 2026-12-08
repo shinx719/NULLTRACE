@@ -21,6 +21,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from nulltrace_webcore import observations as obs
+
 VERSION = 2
 MAX_FRAME_BYTES = 16384  # включая завершающий `\n`
 IO_TIMEOUT_S = 5.0
@@ -72,6 +74,11 @@ class ErrorCode(enum.StrEnum):
     MODE_NOT_SUPPORTED = "MODE_NOT_SUPPORTED"
     PLAN_MISMATCH = "PLAN_MISMATCH"
     AREA_UNCONFIRMED = "AREA_UNCONFIRMED"
+    # T-028 ред. 4 §4: отказы операции `observations`
+    NOT_FOUND = "NOT_FOUND"
+    NO_OBSERVATIONS = "NO_OBSERVATIONS"
+    EXPIRED = "EXPIRED"
+    PAGE_OUT_OF_RANGE = "PAGE_OUT_OF_RANGE"
 
 
 # Причины отказа `admit` (поле `reason`).
@@ -118,6 +125,15 @@ OP_ERRORS: dict[str, frozenset[ErrorCode]] = {
     "status": _ADDRESSED_ERRORS,
     "stop": _ADDRESSED_ERRORS | {ErrorCode.CAPACITY_EXHAUSTED},
     "result": _ADDRESSED_ERRORS | {ErrorCode.NOT_FINISHED},
+    # ред. 4 §4: без `instance` в запросе — без INSTANCE_MISMATCH
+    "observations": _COMMON_ERRORS
+    | {
+        ErrorCode.NOT_FINISHED,
+        ErrorCode.NOT_FOUND,
+        ErrorCode.NO_OBSERVATIONS,
+        ErrorCode.EXPIRED,
+        ErrorCode.PAGE_OUT_OF_RANGE,
+    },
 }
 RESERVED_REPLY_FIELDS = frozenset({"v", "ok", "instance"})
 
@@ -302,7 +318,16 @@ class Addressed:
     audit_id: uuid.UUID
 
 
-Request = Ping | Quiesced | Admit | Submit | Addressed
+@dataclass(frozen=True, slots=True)
+class ObservationsPage:
+    """Ред. 4 §4: страница снимка наблюдений; `instance` в запросе нет (сверяет клиент)."""
+
+    audit_id: uuid.UUID
+    page: int
+    op = "observations"
+
+
+Request = Ping | Quiesced | Admit | Submit | Addressed | ObservationsPage
 ADDRESSED_OPS = frozenset({"status", "stop", "result"})
 
 
@@ -374,9 +399,11 @@ def decode_request(raw: bytes) -> Request:
         return Submit(_uuid(obj["instance"]), _job(obj["job"]))
     if op in ADDRESSED_OPS and _keys(obj, ("v", "op", "instance", "audit_id")):
         return Addressed(op, _uuid(obj["instance"]), _uuid(obj["audit_id"]))
-    raise ProtocolError(
-        ErrorCode.BAD_REQUEST
-    )  # в т. ч. `observations` (T-028) и неизвестные операции
+    if op == "observations" and _keys(obj, ("v", "op", "audit_id", "page")):
+        if not _is_int(obj["page"], 0, obs.MAX_PAGES - 1):
+            raise ProtocolError(ErrorCode.BAD_REQUEST)
+        return ObservationsPage(_uuid(obj["audit_id"]), obj["page"])
+    raise ProtocolError(ErrorCode.BAD_REQUEST)  # неизвестные операции и наборы полей
 
 
 def encode_request(request: Request) -> bytes:
@@ -394,21 +421,41 @@ def encode_request(request: Request) -> bytes:
         doc |= {"instance": str(request.instance), "job": request.job.to_json()}
     elif isinstance(request, Addressed):
         doc |= {"instance": str(request.instance), "audit_id": str(request.audit_id)}
+    elif isinstance(request, ObservationsPage):
+        doc |= {"audit_id": str(request.audit_id), "page": request.page}
     return _frame(doc)
 
 
 # --- ответы ---------------------------------------------------------------------------------------
 
 
+@dataclass(frozen=True, slots=True)
+class RawJson:
+    """Готовый JSON поля ответа (ред. 4 §5): байты снимка вставляются в кадр как есть, без повторной
+    сериализации — повторная выдача страницы даёт те же байты."""
+
+    data: bytes
+
+
 def encode_reply(instance: uuid.UUID, fields: dict[str, Any]) -> bytes:
     """Сервер: ответ `ok: true` → кадр; больше кадра — `FrameTooLargeError` (не отправляется).
 
     Служебные поля `v`, `ok`, `instance` задаёт только кодек: попытка их передать — `ValueError`.
+    Значения `RawJson` дописываются в конец объекта как готовые байты.
     """
     if RESERVED_REPLY_FIELDS & fields.keys():
         raise ValueError("reserved reply field")
-    doc = {"v": VERSION, "ok": True, "instance": str(instance), **fields}
-    return _frame(doc)
+    plain = {k: v for k, v in fields.items() if not isinstance(v, RawJson)}
+    doc = {"v": VERSION, "ok": True, "instance": str(instance), **plain}
+    raw = [(k, v.data) for k, v in fields.items() if isinstance(v, RawJson)]
+    if not raw:
+        return _frame(doc)
+    head = json.dumps(doc, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode()
+    tail = b"".join(b"," + json.dumps(k).encode() + b":" + data for k, data in raw)
+    frame = head[:-1] + tail + b"}\n"
+    if len(frame) > MAX_FRAME_BYTES:
+        raise FrameTooLargeError(len(frame))
+    return frame
 
 
 def encode_error(instance: uuid.UUID, code: ErrorCode) -> bytes:
@@ -439,8 +486,27 @@ REPLY_FIELDS: dict[str, tuple[str, ...]] = {
     "submit": ("audit_id", "state", "duplicate", "tombstone", "ticket_id"),
     "status": ("audit_id", "state"),
     "stop": ("audit_id", "state", "tombstone"),
-    "result": ("audit_id", "state", "outcome", "error_code", "steps_total", "steps_done"),
+    "result": (
+        "audit_id",
+        "state",
+        "outcome",
+        "error_code",
+        "steps_total",
+        "steps_done",
+        "observations",  # ред. 4 §3, §8.1
+    ),
+    "observations": ("audit_id", "page", "pages", "digest", "items"),  # ред. 4 §4
 }
+SUMMARY_FIELDS = (
+    "format",
+    "plan_digest",
+    "engine_version",
+    "zap_version",
+    "steps",
+    "findings",
+    "pages",
+    "digest",
+)
 
 
 def _bad(reason: str) -> ReplyError:
@@ -524,6 +590,40 @@ def _check_result(f: dict[str, Any]) -> None:
         raise _bad("result: error_code")
     if state is State.COMPLETED and not (total >= 1 and done == total):
         raise _bad("result: incomplete COMPLETED")  # выполнены все шаги плана
+    summary = f["observations"]
+    if state is not State.COMPLETED:
+        if summary is not None:
+            raise _bad("result: observations without COMPLETED")
+        return
+    if (
+        not isinstance(summary, dict)
+        or not _keys(summary, SUMMARY_FIELDS)
+        or summary["format"] != obs.FORMAT
+        or not _is_str(summary["plan_digest"], DIGEST_RE)
+        or not _is_str(summary["engine_version"], ENGINE_RE)
+        or summary["zap_version"] != obs.ZAP_VERSION
+        or summary["steps"] != total
+        or not _is_int(summary["steps"], 1, obs.MAX_STEPS)
+        or not _is_int(summary["findings"], 0, obs.MAX_FINDINGS)
+        or not _is_int(summary["pages"], 1, obs.MAX_PAGES)
+        or not _is_str(summary["digest"], DIGEST_RE)
+    ):
+        raise _bad("result: observations")
+
+
+def _check_observations(f: dict[str, Any]) -> None:
+    page, pages = f["page"], f["pages"]
+    if (
+        not _is_int(pages, 1, obs.MAX_PAGES)
+        or not _is_int(page, 0, obs.MAX_PAGES - 1)
+        or page >= pages
+        or not _is_str(f["digest"], DIGEST_RE)
+    ):
+        raise _bad("observations")
+    try:
+        obs.check_page(f["items"])
+    except obs.ObservationsError as exc:
+        raise _bad(f"observations: {exc}") from None
 
 
 _CHECKS = {
@@ -534,6 +634,7 @@ _CHECKS = {
     "status": lambda f: _state(f["state"]),
     "stop": _check_stop,
     "result": _check_result,
+    "observations": _check_observations,
 }
 
 

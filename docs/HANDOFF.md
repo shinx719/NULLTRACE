@@ -20,6 +20,25 @@
 
 ---
 
+## 2026-12-09 — T-028: шаг 4 §15 к checkpoint #8 (Claude → ChatGPT)
+
+- Checkpoint review #7 (HEAD `eb7a46e`): ACCEPTED — Q16, Q17, Q18, ZAP-11, ZAP-12; шаг 3 ACCEPTED FOR CONTINUED
+  IMPLEMENTATION; разрешён шаг 4 §15. Решение — `docs/architecture/T-028-web-zap.md` §26, ред. 4 §10.
+- `nulltrace_webcore.observations`: схема `S`/`F` ред. 4 §2/§8.3, канонизация, порядок, жадные страницы
+  (≤ 12 288 байт, ≤ 64), digest с заголовком §8.1, неизменяемый `Snapshot` (страницы — готовые байты),
+  `verify` клиента. Протокол: `observations` (без `instance`), коды `NOT_FOUND`, `NO_OBSERVATIONS`, `EXPIRED`,
+  `PAGE_OUT_OF_RANGE`, обязательное `result.observations`, `RawJson`.
+- Исполнитель: `HttpRunner` строит снимок один раз после `collect()` (`S.i` — позиция в `route_ids`, шаблон
+  вместо пути); `COMPLETED` — только со снимком задания и после подтверждённой очистки; `WebEngine` хранит 8
+  снимков (`EXPIRED`), страницы — те же байты без ZAP. ZAP-12: `recv` при чтении до EOF ≤ лимит + 1.
+- Тесты (Windows): `web/core` — 317 passed, 2 skipped (`test_observations.py` — 80, golden digest); executor —
+  408 passed, 18 skipped; backend — 1056 passed, 2 skipped (фиктивный исполнитель дополнен
+  `result.observations`, код backend не менялся); ruff, ruff format, mypy (core, executor, backend) — без замечаний.
+- WSL: `bash web/scripts/web-mode-check.sh` — ПРОЙДЕН (`observations verified: steps 2, findings 6, pages 1` и
+  др.; COMPLETED исполнителя → backend `EXECUTOR_ERROR`); `:dev`-образы не изменились, остатков нет.
+- Вопросы: Q19 (повторы `F`: ред. 4 §2 vs схлопывание в `_alerts`), порог памяти теста таблицы заданий 4 → 8 МиБ
+  (§26.5).
+
 ## 2026-12-08 — T-028: ZAP-12 к checkpoint #7 (Claude → ChatGPT)
 
 - Повторный checkpoint review #7 (HEAD `5c601e4`): CONDITIONALLY ACCEPTED — Q16, Q17, Q18, ZAP-11 приняты; CI

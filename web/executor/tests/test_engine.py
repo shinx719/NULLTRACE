@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import dataclasses
+import json
 import threading
 import time
 import tracemalloc
@@ -11,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from nulltrace_webcore import observations as obs
 from nulltrace_webcore import protocol as p
 
 from nulltrace_webexec.dispatch import handle_raw
@@ -27,6 +30,23 @@ from nulltrace_webexec.lifecycle import finish_shutdown
 
 DIGEST = "sha256:" + "a" * 64
 TIMEOUT = 5.0
+ENGINE = "web-executor-0.2.0"
+
+
+def snap_for(job: p.Job, findings: int = 0, engine: str = ENGINE) -> obs.Snapshot:
+    """Снимок наблюдений, привязанный к заданию (ред. 4 §8.1)."""
+    steps = [
+        obs.step_item(i, rid, "GET", f"/{rid}", 200, None) for i, rid in enumerate(job.route_ids)
+    ]
+    found = [obs.finding_item(0, "10020-1", 10020, "LOW", "HIGH", 1021)] * findings
+    return obs.build(obs.Header(job.audit_id, job.plan_digest, engine), steps, found)
+
+
+def with_snapshot(report: RunReport, job: p.Job) -> RunReport:
+    """COMPLETED фиктивного прогона — со снимком задания (иначе движок отклоняет итог)."""
+    if report.state is p.State.COMPLETED and report.snapshot is None and job.route_ids:
+        return dataclasses.replace(report, snapshot=snap_for(job))
+    return report
 
 
 def make_job(audit_id: uuid.UUID | None = None, **changes: Any) -> p.Job:
@@ -102,7 +122,10 @@ class LeanGate:
 class FakeRunner:
     """Прогон, который ждёт разрешения `release` или остановки; считает запуски по audit_id."""
 
-    def __init__(self, report: RunReport | None = None, hold: bool = True) -> None:
+    def __init__(
+        self, report: RunReport | None = None, hold: bool = True, snapshot: bool = True
+    ) -> None:
+        self.snapshot = snapshot  # приложить снимок задания к COMPLETED
         self.release = threading.Event()
         self.started: list[uuid.UUID] = []
         self.tickets: list[Ticket] = []
@@ -123,14 +146,14 @@ class FakeRunner:
         progress(0, self.report.steps_total)
         while self.hold and not self.release.is_set() and not stop.is_set():
             stop.wait(0.01)
-        return self.report
+        return with_snapshot(self.report, job) if self.snapshot else self.report
 
 
 def engine_with(
     gate: Gate | None = None, runner: FakeRunner | None = None, **config: Any
 ) -> tuple[WebEngine, FakeRunner]:
     run = runner or FakeRunner()
-    cfg = EngineConfig("catalog", ("web-policy/1",), "web-executor-0.2.0", 10, **config)
+    cfg = EngineConfig("catalog", ("web-policy/1",), ENGINE, 10, **config)
     return WebEngine(cfg, gate or FakeGate(), run), run
 
 
@@ -175,6 +198,7 @@ def test_submit_runs_once_and_completes() -> None:
         "error_code": None,
         "steps_total": 2,
         "steps_done": 2,
+        "observations": snap_for(job).summary(),
     }
     assert runner.started == [job.audit_id]
 
@@ -598,7 +622,8 @@ def test_full_table_refuses_new_but_serves_known() -> None:
 def test_memory_of_full_table_of_10000_records() -> None:
     """Фактическая память таблицы 10 000 записей — худший случай: все записи — завершённые задания
     (запись задания больше «надгробия»). Измерено 2026-12-06: ≈ 3,6 МБ (359 Б/запись); «надгробия» —
-    ≈ 2,3 МБ (228 Б/запись). Порог теста — 4 МиБ."""
+    ≈ 2,3 МБ (228 Б/запись). T-028 шаг 4 (2026-12-09): записи COMPLETED хранят сводку снимка
+    (`obs.Summary`, ред. 4 §8.1) и 8 снимков — ≈ 6,9 МБ (689 Б/запись). Порог теста — 8 МиБ."""
     engine, runner = engine_with(LeanGate(), FakeRunner(hold=False))
     tracemalloc.start()
     try:
@@ -614,7 +639,7 @@ def test_memory_of_full_table_of_10000_records() -> None:
     assert rt(engine, p.Ping()).fields["capacity_left"] == 0
     assert submit(engine, make_job()).error is p.ErrorCode.CAPACITY_EXHAUSTED
     assert op(engine, "stop", uuid.uuid4()).error is p.ErrorCode.CAPACITY_EXHAUSTED
-    assert used < 4 * 1024 * 1024
+    assert used < 8 * 1024 * 1024
     assert len(runner.started) == p.MAX_RECORDS
 
 
@@ -725,7 +750,7 @@ class SteppingRunner:
         if stop.is_set():
             error = p.ResultError.STEP_FAILED if self.report_state is p.State.FAILED else None
             return RunReport(self.report_state, error, total, done)
-        return RunReport(p.State.COMPLETED, None, total, done)
+        return RunReport(p.State.COMPLETED, None, total, done, snap_for(job))
 
 
 def test_stop_after_some_routes_reports_actual_counters() -> None:
@@ -747,6 +772,7 @@ def test_stop_after_some_routes_reports_actual_counters() -> None:
         "error_code": None,
         "steps_total": 4,
         "steps_done": 2,
+        "observations": None,
     }
 
 
@@ -765,3 +791,168 @@ def test_failure_during_stop_is_not_hidden() -> None:
         "STEP_FAILED",
         1,
     )
+
+
+# --- T-028 шаг 4: снимок наблюдений (ред. 4 §3–§5) -----------------------------------------------
+
+
+def page(engine: WebEngine, audit_id: uuid.UUID, number: int) -> p.Reply:
+    return rt(engine, p.ObservationsPage(audit_id, number), audit_id)
+
+
+def raw_page(engine: WebEngine, audit_id: uuid.UUID, number: int) -> bytes:
+    return handle_raw(engine, p.encode_request(p.ObservationsPage(audit_id, number)))
+
+
+def completed(engine: WebEngine, job: p.Job) -> None:
+    assert submit(engine, job).ok
+    assert engine.wait_idle(TIMEOUT)
+    assert op(engine, "result", job.audit_id).fields["state"] == "COMPLETED"
+
+
+def test_observations_pages_are_the_same_bytes_and_verify() -> None:
+    """Страницы — из сохранённых байтов: повторный запрос возвращает те же байты; клиент
+    проверяет схему, разбиение, порядок и digest с заголовком из `result.observations`."""
+    big = make_job(route_ids=tuple(f"r{i}" for i in range(30)))
+    snapshot = snap_for(big, findings=200)
+    runner = FakeRunner(RunReport(p.State.COMPLETED, None, 30, 30, snapshot), hold=False)
+    engine, _ = engine_with(runner=runner)
+    completed(engine, big)
+    summary = op(engine, "result", big.audit_id).fields["observations"]
+    assert summary == snapshot.summary() and summary["pages"] == len(snapshot.pages) == 2
+    first = [raw_page(engine, big.audit_id, k) for k in range(2)]
+    assert first == [raw_page(engine, big.audit_id, k) for k in range(2)]  # те же байты
+    assert all(snapshot.page_json(k) in first[k] for k in range(2))
+    replies = [page(engine, big.audit_id, k) for k in range(2)]
+    assert all(r.fields["digest"] == summary["digest"] for r in replies)
+    header = obs.Header(
+        big.audit_id, summary["plan_digest"], summary["engine_version"], summary["zap_version"]
+    )
+    items = obs.verify(
+        header,
+        summary["steps"],
+        summary["findings"],
+        summary["digest"],
+        [r.fields["items"] for r in replies],
+    )
+    assert len(items) == 230
+    assert page(engine, big.audit_id, 2).error is p.ErrorCode.PAGE_OUT_OF_RANGE
+
+
+def test_observations_error_codes_by_state() -> None:
+    engine, runner = engine_with()
+    running = make_job()
+    assert page(engine, running.audit_id, 0).error is p.ErrorCode.NOT_FOUND  # неизвестно
+    submit(engine, running)
+    assert page(engine, running.audit_id, 0).error is p.ErrorCode.NOT_FINISHED
+    finish(engine, runner)
+    assert page(engine, running.audit_id, 0).ok
+    tomb = uuid.uuid4()
+    op(engine, "stop", tomb)
+    assert page(engine, tomb, 0).error is p.ErrorCode.NOT_FOUND  # «надгробие» без задания
+
+
+@pytest.mark.parametrize(
+    "report",
+    [
+        RunReport(p.State.FAILED, p.ResultError.TIMEOUT, 2, 1),
+        RunReport(p.State.FAILED, p.ResultError.ANALYSIS_FAILED, 2, 2),
+    ],
+)
+def test_failed_job_has_no_observations(report: RunReport) -> None:
+    engine, _ = engine_with(runner=FakeRunner(report, hold=False))
+    job = make_job()
+    submit(engine, job)
+    assert engine.wait_idle(TIMEOUT)
+    assert op(engine, "result", job.audit_id).fields["observations"] is None
+    assert page(engine, job.audit_id, 0).error is p.ErrorCode.NO_OBSERVATIONS
+
+
+def test_stop_turns_completed_into_stopped_without_observations() -> None:
+    engine, _ = engine_with()
+    job = make_job()
+    submit(engine, job)
+    op(engine, "stop", job.audit_id)  # Runner вернёт COMPLETED со снимком — после stop
+    assert engine.wait_idle(TIMEOUT)
+    result = op(engine, "result", job.audit_id).fields
+    assert (result["state"], result["observations"]) == ("STOPPED", None)
+    assert page(engine, job.audit_id, 0).error is p.ErrorCode.NO_OBSERVATIONS
+
+
+@pytest.mark.parametrize(
+    "snapshot",
+    [
+        None,  # COMPLETED без снимка
+        "audit",  # снимок другого аудита
+        "plan",
+        "engine",
+        "steps",
+    ],
+)
+def test_completed_requires_snapshot_bound_to_job(snapshot: str | None) -> None:
+    """Ред. 4 §5, §8.1: COMPLETED без снимка этого задания — FAILED/INTERNAL, страниц нет."""
+    job = make_job()
+    bound = {
+        None: None,
+        "audit": snap_for(make_job(route_ids=job.route_ids)),
+        "plan": snap_for(make_job(job.audit_id, plan_digest="sha256:" + "c" * 64)),
+        "engine": snap_for(job, engine="web-executor-9.9.9"),
+        "steps": snap_for(make_job(job.audit_id, route_ids=("home",))),
+    }[snapshot]
+    report = RunReport(p.State.COMPLETED, None, 2, 2, bound)
+    engine, _ = engine_with(runner=FakeRunner(report, hold=False, snapshot=False))
+    submit(engine, job)
+    assert engine.wait_idle(TIMEOUT)
+    result = op(engine, "result", job.audit_id).fields
+    assert (result["outcome"], result["error_code"], result["observations"]) == (
+        "FAILED",
+        "INTERNAL",
+        None,
+    )
+    assert page(engine, job.audit_id, 0).error is p.ErrorCode.NO_OBSERVATIONS
+
+
+def test_snapshot_on_non_completed_report_is_invalid() -> None:
+    job = make_job()
+    report = RunReport(p.State.FAILED, p.ResultError.TIMEOUT, 2, 1, snap_for(job))
+    engine, _ = engine_with(runner=FakeRunner(report, hold=False))
+    submit(engine, job)
+    assert engine.wait_idle(TIMEOUT)
+    assert op(engine, "result", job.audit_id).fields["error_code"] == "INTERNAL"
+
+
+def test_only_last_8_snapshots_are_kept_and_summary_stays() -> None:
+    """Ред. 4 §5: девятый COMPLETED вытесняет страницы первого (`EXPIRED`); запись задания и
+    сводка `result.observations` остаются."""
+    engine, _ = engine_with(runner=FakeRunner(hold=False))
+    jobs = [make_job() for _ in range(9)]
+    for job in jobs:
+        completed(engine, job)
+    assert page(engine, jobs[0].audit_id, 0).error is p.ErrorCode.EXPIRED
+    assert all(page(engine, job.audit_id, 0).ok for job in jobs[1:])
+    first = op(engine, "result", jobs[0].audit_id).fields
+    assert first["state"] == "COMPLETED" and first["observations"] == snap_for(jobs[0]).summary()
+
+
+def test_observations_needs_no_instance_and_unproven_is_not_finished() -> None:
+    """Запрос без `instance` (ред. 4 §4); Q16: удержанное задание — NOT_FINISHED, страниц нет."""
+    engine = WebEngine(
+        EngineConfig("catalog", ("web-policy/1",), ENGINE, 10), FakeGate(), Unprovable([])
+    )
+    job = make_job()
+    submit(engine, job)
+    deadline = time.monotonic() + TIMEOUT
+    while op(engine, "status", job.audit_id).fields["state"] != "STOPPING":
+        assert time.monotonic() < deadline
+        time.sleep(0.01)
+    assert page(engine, job.audit_id, 0).error is p.ErrorCode.NOT_FINISHED
+
+
+def test_observations_frame_carries_no_raw_http_data() -> None:
+    """Кадр страницы — только поля схемы: конкретных путей, заголовков и текста ZAP нет."""
+    engine, _ = engine_with(runner=FakeRunner(hold=False))
+    job = make_job()
+    completed(engine, job)
+    frame = json.loads(raw_page(engine, job.audit_id, 0))
+    assert set(frame) == {"v", "ok", "instance", "audit_id", "page", "pages", "digest", "items"}
+    assert all(set(i) in (obs.STEP_KEYS, obs.FINDING_KEYS) for i in frame["items"])

@@ -8,6 +8,10 @@
 - Пп. 5–6 (проверка задания по манифесту, политика, подтверждение области, билет) выполняет `Gate`
   в два шага: `check` без побочных эффектов, затем `commit` (потребление билета) — только если
   задание действительно запускается, в той же критической секции.
+- T-028 шаг 4 §15 (ред. 4 §5): `COMPLETED` публикуется только со снимком наблюдений, привязанным к
+  заданию (аудит, план, версия движка); снимок неизменяем, хранится в памяти для последних
+  `SNAPSHOTS_KEPT` заданий `COMPLETED`, страницы отдаются из сохранённых байтов. Более ранние —
+  `EXPIRED`; запись задания и сводка `result.observations` остаются.
 - T-028 Q16: исход `Unproven` (прекращение сетевых операций или очистка ZAP не доказаны) и
   исключение Runner — не итог: запись остаётся `STOPPING` (`result` — `NOT_FINISHED`), слот не
   освобождается до конца процесса, `ping.available: false`; восстановление — пересоздание области
@@ -20,19 +24,23 @@ import logging
 import threading
 import time
 import uuid
+from collections import OrderedDict
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Protocol
 
+from nulltrace_webcore import observations as obs
 from nulltrace_webcore.protocol import (
     MAX_RECORDS,
     TERMINAL,
     Admit,
     ErrorCode,
     Job,
+    ObservationsPage,
     Ping,
     ProtocolError,
     Quiesced,
+    RawJson,
     Request,
     ResultError,
     State,
@@ -45,6 +53,8 @@ if TYPE_CHECKING:
 
 log = logging.getLogger("nulltrace_webexec.engine")
 
+SNAPSHOTS_KEPT = 8  # ред. 4 §5: ≤ 8 × 64 × 12 КиБ в памяти
+
 
 @dataclass(frozen=True, slots=True)
 class RunReport:
@@ -54,6 +64,7 @@ class RunReport:
     error: ResultError | None
     steps_total: int
     steps_done: int
+    snapshot: obs.Snapshot | None = None  # только при COMPLETED (ред. 4 §5)
 
 
 @dataclass(frozen=True, slots=True)
@@ -128,6 +139,7 @@ class Record:
     stop: threading.Event | None = None
     thread: threading.Thread | None = None
     unproven: bool = False  # Q16: остановка не доказана — `STOPPING` до конца процесса
+    summary: obs.Summary | None = None  # `result.observations` при COMPLETED (ред. 4 §8.1)
 
     @property
     def tombstone(self) -> bool:
@@ -168,6 +180,7 @@ class WebEngine:
         self._active: uuid.UUID | None = None
         self._closing = False
         self._held = False  # Q16: слот удерживается записью `unproven`
+        self._snapshots: OrderedDict[uuid.UUID, obs.Snapshot] = OrderedDict()
 
     # --- операции ------------------------------------------------------------------------------
 
@@ -179,6 +192,8 @@ class WebEngine:
             return self.quiesced()
         if isinstance(request, Admit):
             return self.admit(request)
+        if isinstance(request, ObservationsPage):  # ред. 4 §4: без `instance` в запросе
+            return self.observations(request.audit_id, request.page)
         if request.instance != self.instance:
             raise ProtocolError(ErrorCode.INSTANCE_MISMATCH)  # ничего не делает (C1, §11.1)
         if isinstance(request, Submit):
@@ -305,6 +320,7 @@ class WebEngine:
                     "error_code": None,
                     "steps_total": 0,
                     "steps_done": 0,
+                    "observations": None,
                 }
             if record.state not in TERMINAL:
                 raise ProtocolError(ErrorCode.NOT_FINISHED)
@@ -315,7 +331,35 @@ class WebEngine:
                 "error_code": record.error.value if record.error is not None else None,
                 "steps_total": record.steps_total,
                 "steps_done": record.steps_done,
+                "observations": (
+                    record.summary.to_json()
+                    if record.state is State.COMPLETED and record.summary is not None
+                    else None
+                ),
             }
+
+    def observations(self, audit_id: uuid.UUID, page: int) -> dict[str, Any]:
+        """Ред. 4 §4: страница неизменяемого снимка — те же байты при каждом запросе, без ZAP."""
+        with self._lock:
+            record = self._records.get(audit_id)
+            if record is None or record.tombstone:
+                raise ProtocolError(ErrorCode.NOT_FOUND)
+            if record.state not in TERMINAL:
+                raise ProtocolError(ErrorCode.NOT_FINISHED)
+            if record.state is not State.COMPLETED:
+                raise ProtocolError(ErrorCode.NO_OBSERVATIONS)
+            snapshot = self._snapshots.get(audit_id)
+            if snapshot is None:
+                raise ProtocolError(ErrorCode.EXPIRED)
+        if page >= len(snapshot.pages):
+            raise ProtocolError(ErrorCode.PAGE_OUT_OF_RANGE)
+        return {
+            "audit_id": str(audit_id),
+            "page": page,
+            "pages": len(snapshot.pages),
+            "digest": snapshot.digest,
+            "items": RawJson(snapshot.page_json(page)),
+        }
 
     # --- завершение работы ---------------------------------------------------------------------
 
@@ -388,7 +432,9 @@ class WebEngine:
             log.error("job %s: network shutdown not proven, job stays STOPPING", job.audit_id)
             return
         with self._lock:
-            self._finalize(record, outcome, stop.is_set())
+            snapshot = self._finalize(job, record, outcome, stop.is_set())
+            if snapshot is not None:
+                self._keep(job.audit_id, snapshot)
             if self._active == job.audit_id:
                 self._active = None
         log.info("job %s finished: %s", job.audit_id, record.state.value)
@@ -400,18 +446,50 @@ class WebEngine:
         record.stop, record.thread = None, None
         self._held = True
 
-    @staticmethod
-    def _finalize(record: Record, report: object, stopped: bool) -> None:
+    def _finalize(
+        self, job: Job, record: Record, report: object, stopped: bool
+    ) -> obs.Snapshot | None:
         """Конечное состояние (под `_lock`). Некорректный итог — FAILED/INTERNAL, без нормализации
-        счётчиков в успешный исход (V2-07); остановка не скрывает FAILED."""
-        if isinstance(report, RunReport) and _valid_report(report, record.steps_total, stopped):
+        счётчиков в успешный исход (V2-07); остановка не скрывает FAILED. `COMPLETED` — только со
+        снимком этого задания (ред. 4 §5, §8.1); возвращается снимок для хранения."""
+        snapshot = report.snapshot if isinstance(report, RunReport) else None
+        if (
+            isinstance(report, RunReport)
+            and _valid_report(report, record.steps_total, stopped)
+            and (report.state is not State.COMPLETED or self._bound(job, report.snapshot))
+        ):
             state, error, done = report.state, report.error, report.steps_done
         else:
-            state, error, done = State.FAILED, ResultError.INTERNAL, record.steps_done
+            state, error, done, snapshot = (
+                State.FAILED,
+                ResultError.INTERNAL,
+                record.steps_done,
+                None,
+            )
         if stopped and state is State.COMPLETED:
-            state = State.STOPPED
+            state, snapshot = State.STOPPED, None
         record.state, record.error, record.steps_done = state, error, done
+        record.summary = snapshot.brief() if snapshot is not None else None
         record.stop, record.thread = None, None  # освободить ресурсы завершённого прогона
+        return snapshot
+
+    def _bound(self, job: Job, snapshot: obs.Snapshot | None) -> bool:
+        """Снимок относится к этому заданию и экземпляру (ред. 4 §8.1)."""
+        return (
+            snapshot is not None
+            and snapshot.header.audit_id == job.audit_id
+            and snapshot.header.plan_digest == job.plan_digest
+            and snapshot.header.engine_version == self._config.engine_version
+            and snapshot.header.zap_version == obs.ZAP_VERSION
+            and snapshot.steps == len(job.route_ids)
+        )
+
+    def _keep(self, audit_id: uuid.UUID, snapshot: obs.Snapshot) -> None:
+        """Под `_lock`: последние `SNAPSHOTS_KEPT` снимков; ранние вытесняются (`EXPIRED`)."""
+        self._snapshots[audit_id] = snapshot
+        while len(self._snapshots) > SNAPSHOTS_KEPT:
+            expired, _ = self._snapshots.popitem(last=False)
+            log.info("job %s: observations snapshot expired", expired)
 
 
 def expected_steps(job: Job) -> int:
@@ -429,6 +507,8 @@ def _valid_report(report: RunReport, expected: int, stopped: bool) -> bool:
     запрошенной остановки, без кода, с фактическим числом шагов; счётчики — по плану (review #5)."""
     if report.steps_total != expected or not _count(report.steps_done, report.steps_total):
         return False
+    if report.state is not State.COMPLETED and report.snapshot is not None:
+        return False  # снимок — только у COMPLETED
     if report.state is State.COMPLETED:
         return report.error is None and report.steps_done == report.steps_total >= 1
     if report.state is State.STOPPED:

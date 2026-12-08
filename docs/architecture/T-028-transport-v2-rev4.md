@@ -206,3 +206,10 @@ T-028 §19.3).
   окончательно и есть маркер области. Пока маркер есть, флаг не снимается и `submit` не запускает прогон. Состояния
   не меняет, к ZAP не обращается.
 - Реализация: `nulltrace_webcore.protocol` (`Quiesced`, `REPLY_FIELDS`, `OP_ERRORS`), `WebEngine.quiesced`.
+
+## 10. Реализация (T-028 шаг 4 §15, к checkpoint review #8)
+
+Схемы §2–§5 и §8 реализованы в `nulltrace_webcore.observations` (элементы, канонизация, порядок, страницы, digest,
+снимок, проверка клиента) и `nulltrace_webcore.protocol` (`ObservationsPage`, коды отказа, `result.observations`,
+`RawJson`); исполнитель — `WebEngine` (8 снимков, `EXPIRED`) и `HttpRunner` (построение после §5). Подробности,
+доказательства и расхождение с §2 о совпадающих `F` (Q19) — `docs/architecture/T-028-web-zap.md` §26.

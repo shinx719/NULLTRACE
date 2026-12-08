@@ -247,9 +247,9 @@ class _Reader:
         self._buf = bytearray()
         self.eof = False
 
-    def _fill(self) -> None:
+    def _fill(self, size: int = READ_CHUNK) -> None:
         self._sock.settimeout(self._deadline.left())
-        chunk = self._sock.recv(READ_CHUNK)
+        chunk = self._sock.recv(size)
         if not chunk:
             self.eof = True
         self._buf += chunk
@@ -276,7 +276,7 @@ class _Reader:
     def until_eof(self, limit: int) -> bytes:
         """Тело без длины (`Connection: close`): до закрытия соединения, не больше `limit` + 1."""
         while not self.eof and len(self._buf) <= limit:
-            self._fill()
+            self._fill(min(READ_CHUNK, limit + 1 - len(self._buf)))  # не больше лимита + 1
         out = bytes(self._buf[: limit + 1])
         self._buf.clear()
         return out

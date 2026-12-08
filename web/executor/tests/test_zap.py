@@ -857,6 +857,26 @@ def test_http_api_reads_multi_part_reply(script: list[tuple[float, bytes]]) -> N
         server.close()
 
 
+def test_http_api_body_until_eof_reads_at_most_limit_plus_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Тело без длины больше 8 МиБ — `ZapUnprovenError`; прочитано не больше лимита + 1 байт."""
+    buffered: list[int] = []
+    real = zap._Reader._fill
+
+    def counting(self: Any, size: int = zap.READ_CHUNK) -> None:
+        real(self, size)
+        buffered.append(len(self._buf))
+
+    monkeypatch.setattr(zap._Reader, "_fill", counting)
+    body = b"x" * (zap.MAX_RESPONSE_BYTES + zap.READ_CHUNK)
+    for server in _served([(0.0, HEAD + b"\r\n" + body)]):
+        api = zap.HttpZapApi("127.0.0.1", KEY, port=server.port)
+        with pytest.raises(zap.ZapUnprovenError, match="too large"):
+            api.get("core/view/version", timeout_s=5.0)
+    assert max(buffered) == zap.MAX_RESPONSE_BYTES + 1  # не дальше лимита + 1 байт
+
+
 @pytest.mark.parametrize(
     "head",
     [

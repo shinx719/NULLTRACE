@@ -171,7 +171,22 @@ class FakeV2:
             error_code=code,
             steps_total=total,
             steps_done=done,
+            observations=summary(total) if outcome == "COMPLETED" else None,
         )
+
+
+def summary(steps: int) -> dict[str, object]:
+    """`result.observations` ред. 4 §8.1 (T-028 шаг 4): загрузка страниц — шаг 5 §15."""
+    return {
+        "format": "nulltrace-obs/1",
+        "plan_digest": "sha256:" + "b" * 64,
+        "engine_version": "web-executor-0.2.0",
+        "zap_version": "2.17.1",
+        "steps": steps,
+        "findings": 0,
+        "pages": 1,
+        "digest": "sha256:" + "d" * 64,
+    }
 
 
 def make_job(stand: str = "catalog") -> WebExecutionJob:

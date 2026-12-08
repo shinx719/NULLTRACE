@@ -129,6 +129,7 @@ def main() -> int:
         zap_host=zap_host,
         zap_api=lambda address: zap.HttpZapApi(address, zap_key),
         retire=clearance.retire,
+        engine_version=ENGINE_VERSION,  # заголовок снимка наблюдений = `ping.engine_version`
     )
     engine = WebEngine(config, AreaGate(verifier, stand), runner, instance=instance)
     server = WebSocketServer(socket_path, engine, lock)
