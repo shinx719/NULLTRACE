@@ -1,7 +1,10 @@
-"""HTTP Runner BLACK_BOX: снимок допуска, DNS, лимиты, остановка, закрытие ресурсов (review #11).
+"""HTTP Runner BLACK_BOX через web-zap: снимок допуска, DNS, лимиты, остановка, закрытие ресурсов
+(review #11), доказательство прекращения обмена по каждому запросу и Q16 (T-028 шаг 3 §15).
 
-Стенд — собственный TCP-сервер теста на 127.0.0.1 (внешних адресов нет); DNS — поддельный
-распознаватель или собственный UDP-сервер теста.
+Прокси web-zap — собственный TCP-сервер теста на 127.0.0.1 (внешних адресов нет), отвечающий за
+стенд; после завершения обмена он записывает сообщение в фиктивный ZAP API (`FakeZap`) так, как это
+делает ZAP 2.17.1 (запись после обмена со стендом, E3, E10; неполный запрос не записывается, E14).
+DNS — поддельный распознаватель или собственный UDP-сервер теста.
 """
 
 from __future__ import annotations
@@ -15,27 +18,42 @@ import time
 import uuid
 from collections.abc import Callable, Iterator
 from contextlib import closing, suppress
+from typing import Any
 
 import pytest
 from nulltrace_webcore import protocol as p
 
 from nulltrace_webexec import runner as r
-from nulltrace_webexec.engine import EngineConfig, RunReport, Ticket, WebEngine
+from nulltrace_webexec import zap
+from nulltrace_webexec.engine import EngineConfig, RunReport, Ticket, Unproven, WebEngine
 from nulltrace_webexec.stand import PlannedRequest, VerifiedPlan
-from tests.test_engine import make_job, op, submit
+from tests.fakezap import FakeZap, alert, proxied
+from tests.test_engine import make_job, op, rt, submit
 
 LOCAL = "127.0.0.1"
-FAST = r.RunnerLimits(request_timeout_s=1.0, pause_s=0.05, poll_s=0.05, dns_timeout_s=0.5)
+ZAP_HOST = "zap-proxy"
+FAST = r.RunnerLimits(
+    request_timeout_s=1.0, pause_s=0.05, poll_s=0.05, dns_timeout_s=0.5, drain_s=1.0
+)
 OK = b"HTTP/1.0 200 OK\r\nContent-Length: 2\r\n\r\nok"
 
 
 class Stand:
-    """TCP-стенд теста: записывает запросы; `reply(head) -> bytes | None` (None — не отвечать)."""
+    """Прокси web-zap со стендом за ним: записывает запросы; `reply(head) -> bytes | None` (None —
+    не отвечать, ждать закрытия клиентом). Завершённый обмен записывается в `zap` (если `record`);
+    `late` — код записи, которую ZAP сделал бы по своему тайм-ауту после закрытия клиентом (E7)."""
 
     def __init__(self, reply: Callable[[bytes], bytes | None] = lambda _h: OK) -> None:
         self.reply = reply
+        self.zap = FakeZap()
+        self.record = True
+        self.record_delay = 0.0
+        self.late: int | None = None
+        self.close = True  # ZAP сохраняет `Connection: close` запроса (E16)
         self.requests: list[bytes] = []
+        self.events: list[str] = []
         self.closed_by_client = threading.Event()
+        self._ids = itertools.count(1)
         self._srv = socket.create_server((LOCAL, 0))
         self._srv.settimeout(0.1)
         self.port = self._srv.getsockname()[1]
@@ -60,6 +78,7 @@ class Stand:
                         break
                     head += chunk
                 self.requests.append(head)
+                self.events.append("request " + head.split(b" ")[1].decode() if head else "empty")
                 answer = self.reply(head)
                 if answer is None:  # не отвечать: ждать закрытия клиентом
                     try:
@@ -67,21 +86,47 @@ class Stand:
                             self.closed_by_client.set()
                     except OSError:
                         self.closed_by_client.set()
+                    if self.late is not None:
+                        self._log(head, self.late)
                     continue
                 with suppress(OSError):
                     conn.sendall(answer)
+            self._log(head, _status(answer))
 
-    def close(self) -> None:
+    def _log(self, head: bytes, status: int) -> None:
+        if not self.record or b"\r\n\r\n" not in head:
+            return  # неполный запрос ZAP не передаёт и не записывает (E14)
+        if self.record_delay:
+            time.sleep(self.record_delay)
+        lines = head.decode("ascii").split("\r\n")
+        method, url, _ = lines[0].split(" ")
+        host = next(v.strip() for n, _, v in (x.partition(":") for x in lines[1:]) if n == "Host")
+        path = url.split("/", 3)[3] if url.startswith("http://") else url
+        self.zap.messages.append(
+            proxied(
+                next(self._ids), "/" + path, method, status, host=host, close=self.close, url=url
+            )
+        )
+        self.events.append("record " + url)
+
+    def close_server(self) -> None:
         self._done.set()
         self._thread.join(5)
         self._srv.close()
+
+
+def _status(answer: bytes) -> int:
+    try:
+        return r.final_status(answer)
+    except r._StepFailedError:
+        return 200  # исполнитель не разобрал ответ, ZAP записал обмен
 
 
 @pytest.fixture
 def stand() -> Iterator[Stand]:
     s = Stand()
     yield s
-    s.close()
+    s.close_server()
 
 
 def snapshot(job: p.Job, port: int, paths: tuple[tuple[str, str], ...] | None = None) -> Ticket:
@@ -96,11 +141,11 @@ def snapshot(job: p.Job, port: int, paths: tuple[tuple[str, str], ...] | None = 
         port=port,
         max_response_bytes=65536,
         requests=tuple(
-            PlannedRequest(i + 1, rid, m, path)
+            PlannedRequest(i + 1, rid, m, path, path)
             for i, (rid, (m, path)) in enumerate(zip(job.route_ids, paths, strict=True))
         ),
     )
-    return Ticket("a" * 32, "s", stand_address=LOCAL, plan=plan)
+    return Ticket("a" * 32, "s", stand_address=LOCAL, plan=plan, zap_address=LOCAL)
 
 
 class Sockets:
@@ -118,51 +163,113 @@ class Sockets:
         return all(s.fileno() == -1 for s in self.opened)
 
 
+def fast_sleep(seconds: float) -> None:
+    time.sleep(min(seconds, 0.01))  # интервалы ZAP (1 с, §8) в тесте укорочены
+
+
+class Retire:
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def __call__(self) -> None:
+        self.calls += 1
+
+
+def build(
+    limits: r.RunnerLimits = FAST,
+    *,
+    cls: type[r.HttpRunner] = r.HttpRunner,
+    port: int,
+    api: zap.ZapApi | None = None,
+    resolve: r.Resolver | None = None,
+    new_socket: r.SocketFactory | None = None,
+    retire: Callable[[], None] | None = None,
+) -> r.HttpRunner:
+    return cls(
+        limits,
+        resolve=resolve or (lambda _n, _t: LOCAL),
+        new_socket=new_socket or Sockets(),
+        zap_host=ZAP_HOST,
+        zap_api=lambda _address: api if api is not None else FakeZap(),
+        retire=retire or Retire(),
+        zap_port=port,
+        sleep=fast_sleep,
+    )
+
+
 def make_runner(
-    limits: r.RunnerLimits = FAST, resolve: r.Resolver | None = None
-) -> tuple[r.HttpRunner, Sockets, list[str]]:
-    sockets, asked = Sockets(), []
+    s: Stand, limits: r.RunnerLimits = FAST, resolve: r.Resolver | None = None
+) -> tuple[r.HttpRunner, Sockets, list[str], Retire]:
+    sockets, asked, retire = Sockets(), [], Retire()
 
     def fixed(name: str, _timeout: float) -> str | None:
         asked.append(name)
         return LOCAL
 
-    return r.HttpRunner(limits, resolve=resolve or fixed, new_socket=sockets), sockets, asked
+    runner = build(
+        limits,
+        port=s.port,
+        api=s.zap,
+        resolve=resolve or fixed,
+        new_socket=sockets,
+        retire=retire,
+    )
+    return runner, sockets, asked, retire
 
 
 def run(
     runner: r.HttpRunner, job: p.Job, ticket: Ticket, stop: threading.Event | None = None
-) -> tuple[RunReport, list[tuple[int, int]]]:
+) -> tuple[RunReport | Unproven, list[tuple[int, int]]]:
     seen: list[tuple[int, int]] = []
     report = runner(job, ticket, stop or threading.Event(), lambda d, t: seen.append((d, t)))
     return report, seen
 
 
-# --- исполнение по снимку ---------------------------------------------------------------------
+def sessions(fz: FakeZap) -> int:
+    return fz.paths().count("core/action/newSession")
 
 
-def test_completed_requests_only_planned_paths(stand: Stand) -> None:
+# --- исполнение по снимку через прокси ------------------------------------------------------------
+
+
+def test_completed_requests_only_planned_paths_via_proxy(stand: Stand) -> None:
     job = make_job()
-    runner, sockets, asked = make_runner()
-    report, seen = run(runner, job, snapshot(job, stand.port, (("GET", "/"), ("HEAD", "/p/4"))))
+    runner, sockets, asked, retire = make_runner(stand)
+    ticket = snapshot(job, stand.port, (("GET", "/"), ("HEAD", "/p/4")))
+    report, seen = run(runner, job, ticket)
     assert report == RunReport(p.State.COMPLETED, None, 2, 2)
     assert seen == [(1, 2), (2, 2)]
+    origin = f"http://{LOCAL}:{stand.port}"
     lines = [h.split(b"\r\n")[0] for h in stand.requests]
-    assert lines == [b"GET / HTTP/1.1", b"HEAD /p/4 HTTP/1.1"]
-    assert all(f"Host: stand-catalog:{stand.port}".encode() in h for h in stand.requests)
-    assert asked == ["stand-catalog", "stand-catalog"]  # DNS до и после прогона
-    assert sockets.all_closed()
+    assert lines == [f"GET {origin}/ HTTP/1.1".encode(), f"HEAD {origin}/p/4 HTTP/1.1".encode()]
+    assert all(f"Host: {LOCAL}:{stand.port}\r\n".encode() in h for h in stand.requests)
+    assert all(b"Connection: close\r\n" in h for h in stand.requests)
+    assert asked == ["stand-catalog", ZAP_HOST, "stand-catalog", ZAP_HOST]  # DNS до и после
+    assert sessions(stand.zap) == 2  # §4.1 и очистка §8
+    assert sockets.all_closed() and retire.calls == 0
+
+
+def test_next_step_only_after_record_of_previous(stand: Stand) -> None:
+    """§19.2: шаг k+1 — только после найденной записи шага k; пауза — от записи."""
+    stand.record_delay = 0.3  # ZAP записывает обмен позже ответа клиенту
+    job = make_job(route_ids=("a", "b", "c"))
+    runner, *_ = make_runner(stand)
+    report, _ = run(runner, job, snapshot(job, stand.port))
+    assert report == RunReport(p.State.COMPLETED, None, 3, 3)
+    kinds = [e.split(" ")[0] for e in stand.events]
+    assert kinds == ["request", "record"] * 3
 
 
 def test_no_redirect_follow() -> None:
     s = Stand(lambda _h: b"HTTP/1.0 302 Found\r\nLocation: http://other:8080/x\r\n\r\n")
     try:
         job = make_job(route_ids=("home",))
-        report, _ = run(make_runner()[0], job, snapshot(job, s.port))
+        report, _ = run(make_runner(s)[0], job, snapshot(job, s.port))
+        assert isinstance(report, RunReport)
         assert report.state is p.State.COMPLETED  # 3xx — обычный ответ шага
         assert len(s.requests) == 1  # перехода по Location нет
     finally:
-        s.close()
+        s.close_server()
 
 
 def _with(t: Ticket, **changes: object) -> Ticket:
@@ -170,23 +277,27 @@ def _with(t: Ticket, **changes: object) -> Ticket:
     fields = {k: getattr(t.plan, k) for k in VerifiedPlan.__slots__}
     fields.update(changes)
     plan = VerifiedPlan(**fields)
-    return Ticket(t.ticket_id, t.snapshot, t.stand_address, plan)
+    return Ticket(t.ticket_id, t.snapshot, t.stand_address, plan, t.zap_address)
 
 
 def _steps(*steps: tuple[str, str]) -> tuple[PlannedRequest, ...]:
-    return tuple(PlannedRequest(i + 1, f"r{i}", m, path) for i, (m, path) in enumerate(steps))
+    return tuple(PlannedRequest(i + 1, f"r{i}", m, path, path) for i, (m, path) in enumerate(steps))
 
 
 @pytest.mark.parametrize(
     "broken",
     [
-        lambda t: Ticket(t.ticket_id, t.snapshot, t.stand_address, None),
-        lambda t: Ticket(t.ticket_id, t.snapshot, None, t.plan),
+        lambda t: Ticket(t.ticket_id, t.snapshot, t.stand_address, None, t.zap_address),
+        lambda t: Ticket(t.ticket_id, t.snapshot, None, t.plan, t.zap_address),
+        lambda t: Ticket(t.ticket_id, t.snapshot, t.stand_address, t.plan, None),
+        lambda t: Ticket(t.ticket_id, t.snapshot, t.stand_address, t.plan, "zap-proxy"),
+        lambda t: Ticket(t.ticket_id, t.snapshot, "127.000.0.1", t.plan, t.zap_address),
         lambda t: _with(t, audit_id=str(uuid.uuid4())),
         lambda t: _with(t, plan_digest="sha256:" + "c" * 64),
         lambda t: _with(t, stand_id="helpdesk"),
         lambda t: _with(t, manifest_digest="sha256:" + "d" * 64),
         lambda t: _with(t, scheme="https"),
+        lambda t: _with(t, port=0),
         lambda t: _with(t, requests=_steps(("GET", "/"))),
         lambda t: _with(t, host="bad host"),
         lambda t: _with(t, requests=_steps(("POST", "/"), ("GET", "/"))),
@@ -198,26 +309,33 @@ def test_snapshot_mismatch_is_internal_without_network(
     stand: Stand, broken: Callable[[Ticket], Ticket]
 ) -> None:
     job = make_job()
-    runner, sockets, asked = make_runner()
+    runner, sockets, asked, _ = make_runner(stand)
     report, _ = run(runner, job, broken(snapshot(job, stand.port)))
     assert report == RunReport(p.State.FAILED, p.ResultError.INTERNAL, 2, 0)
     assert stand.requests == [] and sockets.opened == [] and asked == []
+    assert stand.zap.calls == []
 
 
 # --- DNS-привязка -------------------------------------------------------------------------------
 
 
-def test_dns_mismatch_before_run_no_requests(stand: Stand) -> None:
+@pytest.mark.parametrize("wrong", ["stand-catalog", ZAP_HOST])
+def test_dns_mismatch_before_run_no_zap_no_requests(stand: Stand, wrong: str) -> None:
     job = make_job()
-    runner, sockets, _ = make_runner(resolve=lambda _n, _t: "172.20.0.9")
+    runner, sockets, _, _ = make_runner(
+        stand, resolve=lambda n, _t: "172.20.0.9" if n == wrong else LOCAL
+    )
     report, _ = run(runner, job, snapshot(job, stand.port))
     assert report == RunReport(p.State.FAILED, p.ResultError.AREA_CHANGED, 2, 0)
-    assert stand.requests == [] and sockets.opened == []
+    assert stand.requests == [] and sockets.opened == [] and stand.zap.calls == []
 
 
 def test_dns_unresolved_before_run_no_requests(stand: Stand) -> None:
     job = make_job()
-    report, _ = run(make_runner(resolve=lambda _n, _t: None)[0], job, snapshot(job, stand.port))
+    report, _ = run(
+        make_runner(stand, resolve=lambda _n, _t: None)[0], job, snapshot(job, stand.port)
+    )
+    assert isinstance(report, RunReport)
     assert (report.state, report.error, report.steps_done) == (
         p.State.FAILED,
         p.ResultError.AREA_CHANGED,
@@ -227,50 +345,76 @@ def test_dns_unresolved_before_run_no_requests(stand: Stand) -> None:
 
 
 def test_dns_changed_during_run(stand: Stand) -> None:
-    answers = iter([LOCAL, "172.20.0.9"])
+    answers = iter([LOCAL, LOCAL, "172.20.0.9"])
     job = make_job()
-    runner = make_runner(resolve=lambda _n, _t: next(answers))[0]
+    runner = make_runner(stand, resolve=lambda _n, _t: next(answers))[0]
     report, _ = run(runner, job, snapshot(job, stand.port))
     assert report == RunReport(p.State.FAILED, p.ResultError.AREA_CHANGED, 2, 2)
+    assert sessions(stand.zap) == 2  # очистка и при отказе
 
 
 # --- лимиты и ошибки транспорта ---------------------------------------------------------------
 
 
-def test_connection_refused_is_step_failed() -> None:
+def test_proxy_connection_refused_is_step_failed_without_journal() -> None:
+    """Соединение с прокси не установлено — байты не передавались, записи не требуется (§19.2)."""
     with closing(socket.create_server((LOCAL, 0))) as tmp:
         port = tmp.getsockname()[1]  # порт закрыт после выхода
+    fz, retire, sockets = FakeZap(), Retire(), Sockets()
     job = make_job()
-    runner, sockets, _ = make_runner()
+    runner = build(port=port, api=fz, retire=retire, new_socket=sockets)
     report, _ = run(runner, job, snapshot(job, port))
     assert report == RunReport(p.State.FAILED, p.ResultError.STEP_FAILED, 2, 0)
-    assert sockets.all_closed()
+    assert sockets.all_closed() and retire.calls == 0 and sessions(fz) == 2
 
 
-def test_request_timeout_is_step_failed_and_socket_closed() -> None:
+def test_step_timeout_with_late_zap_record_is_step_failed() -> None:
+    """Срок шага истёк; ZAP записал обмен по своему тайм-ауту (504, E7) — прекращение доказано."""
+    s = Stand(lambda _h: None)
+    s.late = 504
+    try:
+        job = make_job()
+        limits = r.RunnerLimits(request_timeout_s=0.3, poll_s=0.05, drain_s=3)
+        runner, sockets, _, retire = make_runner(s, limits)
+        report, _ = run(runner, job, snapshot(job, s.port))
+        assert report == RunReport(p.State.FAILED, p.ResultError.STEP_FAILED, 2, 0)
+        assert sockets.all_closed() and s.closed_by_client.wait(2)
+        assert len(s.requests) == 1 and retire.calls == 0  # прогон прекращён на первом отказе
+        assert sessions(s.zap) == 2
+    finally:
+        s.close_server()
+
+
+def test_unfinished_exchange_is_unproven_and_retired() -> None:
+    """Незавершённый обмен: записи нет за D_drain — `retire()` до возврата, итога нет, следующий
+    шаг не отправлен, `newSession` после запроса не выполняется (§6, Q16)."""
     s = Stand(lambda _h: None)
     try:
         job = make_job()
-        runner, sockets, _ = make_runner(r.RunnerLimits(request_timeout_s=0.3, poll_s=0.05))
+        limits = r.RunnerLimits(request_timeout_s=0.3, poll_s=0.05, drain_s=0.5)
+        runner, sockets, _, retire = make_runner(s, limits)
         started = time.monotonic()
         report, _ = run(runner, job, snapshot(job, s.port))
-        assert report == RunReport(p.State.FAILED, p.ResultError.STEP_FAILED, 2, 0)
-        assert time.monotonic() - started < 2
-        assert sockets.all_closed() and s.closed_by_client.wait(2)
-        assert len(s.requests) == 1  # прогон прекращён на первом отказе
+        assert report == Unproven(2, 0)
+        assert retire.calls == 1 and time.monotonic() - started < 3  # без бесконечного ожидания
+        assert len(s.requests) == 1 and sockets.all_closed()
+        assert sessions(s.zap) == 1  # только §4.1, до запроса
     finally:
-        s.close()
+        s.close_server()
 
 
 def test_total_timeout(stand: Stand) -> None:
     s = Stand(lambda _h: None)
+    s.late = 504
     try:
         job = make_job()
-        limits = r.RunnerLimits(request_timeout_s=5, poll_s=0.05, total_timeout_s=0.3)
-        report, _ = run(make_runner(limits)[0], job, snapshot(job, s.port))
+        limits = r.RunnerLimits(
+            request_timeout_s=5, poll_s=0.05, total_timeout_s=0.5, clean_reserve_s=0, drain_s=3
+        )
+        report, _ = run(make_runner(s, limits)[0], job, snapshot(job, s.port))
         assert report == RunReport(p.State.FAILED, p.ResultError.TIMEOUT, 2, 0)
     finally:
-        s.close()
+        s.close_server()
 
 
 def test_read_limit_stops_reading_keeps_status() -> None:
@@ -284,18 +428,24 @@ def test_read_limit_stops_reading_keeps_status() -> None:
 
         class Spy(r.HttpRunner):
             def _exchange(
-                self, address: tuple[str, int], request: bytes, stop: threading.Event, end: float
+                self,
+                address: tuple[str, int],
+                request: bytes,
+                stop: threading.Event,
+                end: float,
+                sent: list[float],
             ) -> int:
-                code = super()._exchange(address, request, stop, end)
+                code = super()._exchange(address, request, stop, end, sent)
                 received.append(code)
                 return code
 
-        runner = Spy(limits, resolve=lambda _n, _t: LOCAL, new_socket=sockets)
+        runner = build(limits, cls=Spy, port=s.port, api=s.zap, new_socket=sockets)
         report, _ = run(runner, job, snapshot(job, s.port))
+        assert isinstance(report, RunReport)
         assert report.state is p.State.COMPLETED and received == [200]
         assert sockets.all_closed()
     finally:
-        s.close()
+        s.close_server()
 
 
 @pytest.mark.parametrize(
@@ -305,13 +455,23 @@ def test_bad_status_line_is_step_failed(answer: bytes) -> None:
     s = Stand(lambda _h: answer)
     try:
         job = make_job(route_ids=("home",))
-        report, _ = run(make_runner()[0], job, snapshot(job, s.port))
+        report, _ = run(make_runner(s)[0], job, snapshot(job, s.port))
         assert report == RunReport(p.State.FAILED, p.ResultError.STEP_FAILED, 1, 0)
+        assert sessions(s.zap) == 2
     finally:
-        s.close()
+        s.close_server()
 
 
-def test_pause_between_requests(stand: Stand) -> None:
+def test_proxy_504_is_step_failed_and_run_ends(stand: Stand) -> None:
+    """§5 п. 7: 504 прокси неотличим от ответа стенда — `STEP_FAILED`, следующего шага нет."""
+    stand.reply = lambda _h: b"HTTP/1.1 504 Gateway Timeout\r\n\r\n"
+    job = make_job()
+    report, seen = run(make_runner(stand)[0], job, snapshot(job, stand.port))
+    assert report == RunReport(p.State.FAILED, p.ResultError.STEP_FAILED, 2, 1)
+    assert len(stand.requests) == 1 and seen == [(1, 2)] and sessions(stand.zap) == 2
+
+
+def test_pause_between_requests_counts_from_record(stand: Stand) -> None:
     stamps: list[float] = []
 
     def stamped(_head: bytes) -> bytes:
@@ -319,11 +479,132 @@ def test_pause_between_requests(stand: Stand) -> None:
         return OK
 
     stand.reply = stamped
+    stand.record_delay = 0.2
     job = make_job(route_ids=("a", "b", "c"))
     limits = r.RunnerLimits(pause_s=0.25, poll_s=0.05)
-    report, _ = run(make_runner(limits)[0], job, snapshot(job, stand.port))
+    report, _ = run(make_runner(stand, limits)[0], job, snapshot(job, stand.port))
+    assert isinstance(report, RunReport)
     assert report.state is p.State.COMPLETED
-    assert all(b - a >= 0.25 for a, b in itertools.pairwise(stamps))
+    assert all(b - a >= 0.45 for a, b in itertools.pairwise(stamps))  # запись + пауза
+
+
+# --- ZAP: инициализация, доказательство, анализ, очистка ------------------------------------------
+
+
+def test_zap_init_failure_is_analysis_failed_without_requests(stand: Stand) -> None:
+    stand.zap.version = "2.16.0"
+    job = make_job()
+    runner, sockets, _, retire = make_runner(stand)
+    report, _ = run(runner, job, snapshot(job, stand.port))
+    assert report == RunReport(p.State.FAILED, p.ResultError.ANALYSIS_FAILED, 2, 0)
+    assert stand.requests == [] and sockets.opened == [] and retire.calls == 0
+    assert sessions(stand.zap) == 1  # §4.1 прервана до `newSession`; очистка §8 выполнена
+
+
+def test_zap_init_session_not_clean_is_unproven(stand: Stand) -> None:
+    def busy(fz: FakeZap, path: str, _params: dict[str, str]) -> None:
+        if path == "core/view/numberOfMessages":
+            fz.messages.append(proxied(len(fz.messages) + 1, "/x"))  # сессия не стабильна
+
+    stand.zap.hooks.append(busy)
+    job = make_job()
+    runner, sockets, _, retire = make_runner(stand)
+    report, _ = run(runner, job, snapshot(job, stand.port))
+    assert report == Unproven(2, 0) and retire.calls == 1
+    assert stand.requests == [] and sockets.opened == []
+    assert sessions(stand.zap) == 0  # `newSession` без доказанного простоя не выполняется
+
+
+def test_record_without_connection_close_is_unproven(stand: Stand) -> None:
+    """§19.2, Q14: запись без `Connection: close` не доказывает закрытия соединения со стендом."""
+    stand.close = False
+    job = make_job()
+    runner, _, _, retire = make_runner(stand)
+    report, _ = run(runner, job, snapshot(job, stand.port))
+    assert report == Unproven(2, 0) and retire.calls == 1
+    assert len(stand.requests) == 1 and sessions(stand.zap) == 1
+
+
+def test_zap_unavailable_after_request_is_unproven(stand: Stand) -> None:
+    def down(_fz: FakeZap, path: str, _params: dict[str, str]) -> None:
+        if path == "core/view/numberOfMessages" and stand.requests:
+            raise zap.ZapError("zap api unavailable")
+
+    stand.zap.hooks.append(down)
+    job = make_job()
+    runner, _, _, retire = make_runner(stand)
+    report, _ = run(runner, job, snapshot(job, stand.port))
+    assert report == Unproven(2, 0) and retire.calls == 1 and len(stand.requests) == 1
+
+
+def test_unexpected_exception_after_send_is_unproven(stand: Stand) -> None:
+    """Q16 п. 9: неопределённое исключение после начала отправки не обходит `retire`."""
+
+    def boom(_fz: FakeZap, path: str, _params: dict[str, str]) -> None:
+        if path == "core/view/messages":
+            raise RuntimeError("boom")
+
+    stand.zap.hooks.append(boom)
+    job = make_job()
+    runner, sockets, _, retire = make_runner(stand)
+    report, _ = run(runner, job, snapshot(job, stand.port))
+    assert report == Unproven(2, 0) and retire.calls == 1 and sockets.all_closed()
+
+
+def test_cleanup_not_proven_is_unproven(stand: Stand) -> None:
+    def busy_after_run(fz: FakeZap, path: str, _params: dict[str, str]) -> None:
+        if path == "pscan/action/clearQueue" and fz.paths().count(path) == 2:
+            fz.tasks = [["task"]] * 1000  # пассивный анализ не простаивает при очистке
+
+    stand.zap.hooks.append(busy_after_run)
+    job = make_job()
+    runner, _, _, retire = make_runner(stand)
+    report, seen = run(runner, job, snapshot(job, stand.port))
+    assert report == Unproven(2, 2) and retire.calls == 1 and seen == [(1, 2), (2, 2)]
+    assert sessions(stand.zap) == 1
+
+
+def test_extra_proxy_message_is_analysis_failed(stand: Stand) -> None:
+    """§5 п. 11: лишнее сообщение прокси — `ANALYSIS_FAILED`; прекращение доказано, очистка."""
+
+    def extra(fz: FakeZap, path: str, _params: dict[str, str]) -> None:
+        if path == "pscan/view/recordsToScan" and len(fz.messages) == 2:
+            fz.messages.append(proxied(99, "/other"))
+
+    stand.zap.hooks.append(extra)
+    job = make_job()
+    runner, _, _, retire = make_runner(stand)
+    report, _ = run(runner, job, snapshot(job, stand.port))
+    assert report == RunReport(p.State.FAILED, p.ResultError.ANALYSIS_FAILED, 2, 2)
+    assert retire.calls == 0 and sessions(stand.zap) == 2
+
+
+def test_findings_limit_is_limit_exceeded(stand: Stand, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(zap, "MAX_FINDINGS", 0)
+
+    def finding(fz: FakeZap, path: str, _params: dict[str, str]) -> None:
+        if path == "pscan/view/recordsToScan" and len(fz.messages) == 2 and not fz.alerts:
+            fz.alerts.append(alert(1, 1))
+
+    stand.zap.hooks.append(finding)
+    job = make_job()
+    report, _ = run(make_runner(stand)[0], job, snapshot(job, stand.port))
+    assert report == RunReport(p.State.FAILED, p.ResultError.LIMIT_EXCEEDED, 2, 2)
+    assert sessions(stand.zap) == 2
+
+
+def test_no_completed_after_deadline_at_publication(stand: Stand) -> None:
+    """§19.4: срок истёк во время очистки — `COMPLETED` не публикуется (`FAILED/TIMEOUT`)."""
+
+    def slow_cleanup(fz: FakeZap, path: str, _params: dict[str, str]) -> None:
+        if path == "core/action/newSession" and sessions(fz) == 2:
+            time.sleep(1.6)  # дольше T_end: стадии до очистки уложились в срок
+
+    stand.zap.hooks.append(slow_cleanup)
+    job = make_job()
+    limits = r.RunnerLimits(pause_s=0.05, poll_s=0.05, total_timeout_s=1.5, clean_reserve_s=0.5)
+    report, _ = run(make_runner(stand, limits)[0], job, snapshot(job, stand.port))
+    assert report == RunReport(p.State.FAILED, p.ResultError.TIMEOUT, 2, 2)
 
 
 # --- остановка и V2-07 --------------------------------------------------------------------------
@@ -333,36 +614,57 @@ def test_stop_before_run_no_network(stand: Stand) -> None:
     job = make_job()
     stop = threading.Event()
     stop.set()
-    runner, sockets, asked = make_runner()
+    runner, sockets, asked, _ = make_runner(stand)
     report, _ = run(runner, job, snapshot(job, stand.port), stop)
     assert report == RunReport(p.State.STOPPED, None, 2, 0)
     assert stand.requests == [] and sockets.opened == [] and asked == []
+    assert stand.zap.calls == []
 
 
-def test_stop_during_request_closes_socket() -> None:
+def test_stop_during_request_stopped_only_after_record() -> None:
+    """§4.3: `stop` во время шага — `STOPPED` только после записи ZAP отправленного запроса."""
+    s = Stand(lambda _h: None)
+    s.late = 504
+    s.record_delay = 0.3
+    try:
+        job = make_job()
+        stop = threading.Event()
+        runner, sockets, _, retire = make_runner(
+            s, r.RunnerLimits(request_timeout_s=5, poll_s=0.05)
+        )
+        threading.Timer(0.2, stop.set).start()
+        report, _ = run(runner, job, snapshot(job, s.port), stop)
+        assert report == RunReport(p.State.STOPPED, None, 2, 0)
+        assert sockets.all_closed() and s.closed_by_client.is_set()
+        assert [e.split(" ")[0] for e in s.events] == ["request", "record"]
+        assert retire.calls == 0 and sessions(s.zap) == 2
+    finally:
+        s.close_server()
+
+
+def test_stop_during_request_without_record_is_unproven() -> None:
     s = Stand(lambda _h: None)
     try:
         job = make_job()
         stop = threading.Event()
-        runner, sockets, _ = make_runner(r.RunnerLimits(request_timeout_s=5, poll_s=0.05))
+        limits = r.RunnerLimits(request_timeout_s=5, poll_s=0.05, drain_s=0.5)
+        runner, sockets, _, retire = make_runner(s, limits)
         threading.Timer(0.2, stop.set).start()
-        started = time.monotonic()
         report, _ = run(runner, job, snapshot(job, s.port), stop)
-        assert report == RunReport(p.State.STOPPED, None, 2, 0)
-        assert time.monotonic() - started < 1.5
-        assert sockets.all_closed() and s.closed_by_client.wait(2)
+        assert report == Unproven(2, 0) and retire.calls == 1
+        assert sockets.all_closed() and sessions(s.zap) == 1
     finally:
-        s.close()
+        s.close_server()
 
 
 def test_stop_during_pause(stand: Stand) -> None:
     job = make_job()
     stop = threading.Event()
-    runner, _, _ = make_runner(r.RunnerLimits(pause_s=5, poll_s=0.05))
+    runner, *_ = make_runner(stand, r.RunnerLimits(pause_s=5, poll_s=0.05))
     threading.Timer(0.3, stop.set).start()
     report, seen = run(runner, job, snapshot(job, stand.port), stop)
     assert report == RunReport(p.State.STOPPED, None, 2, 1)
-    assert seen == [(1, 2)] and len(stand.requests) == 1
+    assert seen == [(1, 2)] and len(stand.requests) == 1 and sessions(stand.zap) == 2
 
 
 class SnapshotGate:
@@ -381,15 +683,44 @@ class SnapshotGate:
         return p.ErrorCode.AREA_UNCONFIRMED, None
 
 
-def engine_for(port: int, limits: r.RunnerLimits = FAST) -> tuple[WebEngine, Sockets]:
-    sockets = Sockets()
-    runner = r.HttpRunner(limits, resolve=lambda _n, _t: LOCAL, new_socket=sockets)
-    config = EngineConfig("catalog", ("web-policy/1",), "test", 10)
-    return WebEngine(config, SnapshotGate(port), runner), sockets
+class Clearance:
+    """`ZapClearance` теста: `available` и `retire` (Q16)."""
+
+    def __init__(self) -> None:
+        self.retired = False
+        self.events: list[str] = []
+
+    def available(self) -> bool:
+        return not self.retired
+
+    def retire(self) -> None:
+        self.retired = True
+        self.events.append("retire")
+
+
+def engine_for(s: Stand, limits: r.RunnerLimits = FAST) -> tuple[WebEngine, Sockets, Clearance]:
+    sockets, clearance = Sockets(), Clearance()
+    runner = build(limits, port=s.port, api=s.zap, new_socket=sockets, retire=clearance.retire)
+
+    def traced(job: p.Job, ticket: Ticket, stop: threading.Event, progress: Any) -> Any:
+        outcome = runner(job, ticket, stop, progress)
+        clearance.events.append("return")
+        return outcome
+
+    config = EngineConfig(
+        "catalog",
+        ("web-policy/1",),
+        "test",
+        10,
+        available=clearance.available,
+        quiesced=lambda: True,
+        retire=clearance.retire,
+    )
+    return WebEngine(config, SnapshotGate(s.port), traced), sockets, clearance
 
 
 def test_engine_completed_result(stand: Stand) -> None:
-    engine, sockets = engine_for(stand.port)
+    engine, sockets, _ = engine_for(stand)
     job = make_job()
     assert submit(engine, job).fields["state"] == "RUNNING"
     assert engine.wait_idle(10)
@@ -403,27 +734,62 @@ def test_engine_completed_result(stand: Stand) -> None:
     assert sockets.all_closed() and len(stand.requests) == 2
 
 
-def test_engine_stop_terminal_after_sockets_closed() -> None:
+def test_engine_stop_terminal_after_record_and_sockets_closed() -> None:
     s = Stand(lambda _h: None)
+    s.late = 504
     try:
-        engine, sockets = engine_for(s.port, r.RunnerLimits(request_timeout_s=5, poll_s=0.05))
+        engine, sockets, _ = engine_for(s, r.RunnerLimits(request_timeout_s=5, poll_s=0.05))
         job = make_job()
         assert submit(engine, job).fields["state"] == "RUNNING"
         deadline = time.monotonic() + 2
         while not s.requests and time.monotonic() < deadline:
             time.sleep(0.01)
         op(engine, "stop", job.audit_id)
-        assert engine.wait_idle(3)
+        assert engine.wait_idle(5)
         res = op(engine, "result", job.audit_id).fields
         assert (res["outcome"], res["steps_done"]) == ("STOPPED", 0)
-        # конечное состояние — после закрытия сокета; фоновых операций нет
-        assert sockets.all_closed() and s.closed_by_client.wait(2)
+        # конечное состояние — после закрытия сокета, записи ZAP и очистки; фоновых операций нет
+        assert sockets.all_closed() and s.closed_by_client.is_set() and sessions(s.zap) == 2
         assert f"web-job-{job.audit_id}" not in {t.name for t in threading.enumerate()}
         count = len(s.requests)
         time.sleep(0.3)
         assert len(s.requests) == count
     finally:
-        s.close()
+        s.close_server()
+
+
+def test_engine_unproven_keeps_stopping_and_slot() -> None:
+    """Q16 пп. 1–8, 11: незавершённый обмен — `retire()` до возврата Runner; задание `STOPPING`,
+    `result` — `NOT_FINISHED`, повторный `stop` не завершает, слот занят, `ping.available` и
+    `quiesced` — false, `wait_idle` — False без ожидания."""
+    s = Stand(lambda _h: None)
+    try:
+        limits = r.RunnerLimits(request_timeout_s=0.3, poll_s=0.05, drain_s=0.5)
+        engine, _, clearance = engine_for(s, limits)
+        job = make_job()
+        assert submit(engine, job).fields["state"] == "RUNNING"
+        deadline = time.monotonic() + 5
+        while "return" not in clearance.events and time.monotonic() < deadline:
+            time.sleep(0.02)
+        time.sleep(0.1)  # движок обработал исход
+        assert clearance.events == ["retire", "return", "retire"][: len(clearance.events)]
+        assert clearance.events[:2] == ["retire", "return"]  # retire — до возврата Runner
+        assert op(engine, "status", job.audit_id).fields["state"] == "STOPPING"
+        assert op(engine, "result", job.audit_id).error is p.ErrorCode.NOT_FINISHED
+        for _ in range(2):
+            assert op(engine, "stop", job.audit_id).fields["state"] == "STOPPING"
+        assert op(engine, "result", job.audit_id).error is p.ErrorCode.NOT_FINISHED
+        assert rt(engine, p.Ping()).fields["available"] is False
+        assert engine.quiesced() == {"quiesced": False}
+        assert submit(engine, make_job()).error is p.ErrorCode.BUSY  # новые не запускаются
+        started = time.monotonic()
+        assert not engine.wait_idle(5)  # завершившийся поток — не доказательство
+        assert time.monotonic() - started < 0.5
+        engine.begin_shutdown()
+        assert not engine.wait_idle(5)
+        assert op(engine, "result", job.audit_id).error is p.ErrorCode.NOT_FINISHED
+    finally:
+        s.close_server()
 
 
 # --- DNS: разбор ответа ------------------------------------------------------------------------
@@ -557,18 +923,21 @@ def test_stop_during_connect() -> None:
 
     job = make_job()
     stop = threading.Event()
-    sockets = PendingSockets(real=False)
-    runner = Hanging(
+    sockets, fz, retire = PendingSockets(real=False), FakeZap(), Retire()
+    runner = build(
         r.RunnerLimits(request_timeout_s=5, poll_s=0.05),
-        resolve=lambda _n, _t: LOCAL,
+        cls=Hanging,
+        port=9,
+        api=fz,
         new_socket=sockets,
+        retire=retire,
     )
     threading.Timer(0.2, stop.set).start()
     started = time.monotonic()
     report, _ = run(runner, job, snapshot(job, 9), stop)
-    assert report == RunReport(p.State.STOPPED, None, 2, 0)
-    assert time.monotonic() - started < 1
-    assert len(sockets.opened) == 1 and sockets.all_closed()
+    assert report == RunReport(p.State.STOPPED, None, 2, 0)  # запрос не отправлен — записи нет
+    assert time.monotonic() - started < 1.5
+    assert len(sockets.opened) == 1 and sockets.all_closed() and retire.calls == 0
 
 
 def test_stop_after_connect_before_send(stand: Stand) -> None:
@@ -582,7 +951,7 @@ def test_stop_after_connect_before_send(stand: Stand) -> None:
 
     job = make_job()
     sockets = PendingSockets(real=True)
-    runner = StopOnConnect(FAST, resolve=lambda _n, _t: LOCAL, new_socket=sockets)
+    runner = build(cls=StopOnConnect, port=stand.port, api=stand.zap, new_socket=sockets)
     report, _ = run(runner, job, snapshot(job, stand.port), stop)
     assert report == RunReport(p.State.STOPPED, None, 2, 0)
     assert sockets.all_closed()
@@ -590,6 +959,7 @@ def test_stop_after_connect_before_send(stand: Stand) -> None:
     while not stand.requests and time.monotonic() < deadline:
         time.sleep(0.01)
     assert stand.requests == [b""]  # соединение было, запрос не отправлен
+    assert stand.zap.messages == []
 
 
 # --- V2-11: единый абсолютный срок -------------------------------------------------------------
@@ -608,11 +978,17 @@ def slow_dns(delays: list[float], seen: list[float]) -> r.Resolver:
     return resolve
 
 
+def dns_limits(**changes: float) -> r.RunnerLimits:
+    fields: dict[str, float] = {"poll_s": 0.05, "pause_s": 0.05, "clean_reserve_s": 0}
+    fields.update(changes)
+    return r.RunnerLimits(**fields)  # type: ignore[arg-type]
+
+
 def test_deadline_covers_dns_before(stand: Stand) -> None:
     seen: list[float] = []
     job = make_job()
-    limits = r.RunnerLimits(total_timeout_s=0.3, dns_timeout_s=2, poll_s=0.05)
-    runner = r.HttpRunner(limits, resolve=slow_dns([5, 0], seen), new_socket=Sockets())
+    limits = dns_limits(total_timeout_s=0.3, dns_timeout_s=2)
+    runner = build(limits, port=stand.port, api=stand.zap, resolve=slow_dns([5, 0], seen))
     report, _ = run(runner, job, snapshot(job, stand.port))
     assert report == RunReport(p.State.FAILED, p.ResultError.TIMEOUT, 2, 0)
     assert seen[0] <= 0.3 + 1e-6 and stand.requests == []
@@ -621,11 +997,11 @@ def test_deadline_covers_dns_before(stand: Stand) -> None:
 def test_no_completed_after_deadline_in_dns_after(stand: Stand) -> None:
     seen: list[float] = []
     job = make_job()
-    limits = r.RunnerLimits(total_timeout_s=1.0, dns_timeout_s=5, pause_s=0.05, poll_s=0.05)
-    runner = r.HttpRunner(limits, resolve=slow_dns([0, 5], seen), new_socket=Sockets())
+    limits = dns_limits(total_timeout_s=1.0, dns_timeout_s=5)
+    runner = build(limits, port=stand.port, api=stand.zap, resolve=slow_dns([0, 0, 5, 0], seen))
     report, _ = run(runner, job, snapshot(job, stand.port))
     assert report == RunReport(p.State.FAILED, p.ResultError.TIMEOUT, 2, 2)
-    assert seen[1] <= 1.0 + 1e-6
+    assert seen[2] <= 1.0 + 1e-6
 
 
 def refused_dns(seen: list[float]) -> r.Resolver:
@@ -642,8 +1018,8 @@ def test_refused_dns_under_capped_budget_is_area_changed(stand: Stand) -> None:
     """V2-11: отказной ответ при урезанном сроке DNS — `AREA_CHANGED`, не `TIMEOUT`."""
     seen: list[float] = []
     job = make_job()
-    limits = r.RunnerLimits(total_timeout_s=0.5, dns_timeout_s=2, poll_s=0.05)
-    runner = r.HttpRunner(limits, resolve=refused_dns(seen), new_socket=Sockets())
+    limits = dns_limits(total_timeout_s=0.5, dns_timeout_s=2)
+    runner = build(limits, port=stand.port, api=stand.zap, resolve=refused_dns(seen))
     report, _ = run(runner, job, snapshot(job, stand.port))
     assert report == RunReport(p.State.FAILED, p.ResultError.AREA_CHANGED, 2, 0)
     assert seen[0] <= 0.5 + 1e-6 and stand.requests == []
@@ -653,8 +1029,8 @@ def test_dns_timeout_with_full_budget_is_area_changed(stand: Stand) -> None:
     """V2-11: нет ответа за полный (не урезанный) срок DNS — `AREA_CHANGED`."""
     seen: list[float] = []
     job = make_job()
-    limits = r.RunnerLimits(total_timeout_s=10, dns_timeout_s=0.1, poll_s=0.05)
-    runner = r.HttpRunner(limits, resolve=slow_dns([5], seen), new_socket=Sockets())
+    limits = dns_limits(total_timeout_s=10, dns_timeout_s=0.1)
+    runner = build(limits, port=stand.port, api=stand.zap, resolve=slow_dns([5], seen))
     report, _ = run(runner, job, snapshot(job, stand.port))
     assert report == RunReport(p.State.FAILED, p.ResultError.AREA_CHANGED, 2, 0)
     assert seen == [0.1] and stand.requests == []
@@ -663,24 +1039,38 @@ def test_dns_timeout_with_full_budget_is_area_changed(stand: Stand) -> None:
 def test_valid_dns_after_deadline_is_timeout(stand: Stand) -> None:
     """V2-11: верный ответ, полученный после истечения общего срока, — `TIMEOUT`."""
     job = make_job()
-    limits = r.RunnerLimits(total_timeout_s=0.2, dns_timeout_s=2, poll_s=0.05)
+    limits = dns_limits(total_timeout_s=0.2, dns_timeout_s=2)
 
     def late(_name: str, _timeout: float) -> str | None:
         time.sleep(0.3)  # разрешатель, не соблюдающий срок
         return LOCAL
 
-    report, _ = run(r.HttpRunner(limits, resolve=late), job, snapshot(job, stand.port))
+    report, _ = run(build(limits, port=stand.port, resolve=late), job, snapshot(job, stand.port))
     assert report == RunReport(p.State.FAILED, p.ResultError.TIMEOUT, 2, 0)
     assert stand.requests == []
 
 
 def test_deadline_caps_pause(stand: Stand) -> None:
     job = make_job()
-    limits = r.RunnerLimits(total_timeout_s=0.4, pause_s=5, poll_s=0.05)
+    limits = dns_limits(total_timeout_s=0.6, pause_s=5)
     started = time.monotonic()
-    report, _ = run(make_runner(limits)[0], job, snapshot(job, stand.port))
+    report, _ = run(build(limits, port=stand.port, api=stand.zap), job, snapshot(job, stand.port))
     assert report == RunReport(p.State.FAILED, p.ResultError.TIMEOUT, 2, 1)
-    assert time.monotonic() - started < 1.5
+    assert time.monotonic() - started < 2
+
+
+def test_stage_deadline_keeps_clean_reserve(stand: Stand) -> None:
+    """§19.4: стадии до очистки — до `T_end − R_clean`; срок шага урезан им."""
+    stand.reply = lambda _h: None
+    stand.late = 504
+    job = make_job()
+    limits = r.RunnerLimits(
+        request_timeout_s=5, poll_s=0.05, total_timeout_s=1.2, clean_reserve_s=0.8, drain_s=3
+    )
+    started = time.monotonic()
+    report, _ = run(make_runner(stand, limits)[0], job, snapshot(job, stand.port))
+    assert report == RunReport(p.State.FAILED, p.ResultError.TIMEOUT, 2, 0)
+    assert stand.closed_by_client.is_set() and time.monotonic() - started < 2
 
 
 # --- промежуточные ответы 1xx -------------------------------------------------------------------
@@ -717,7 +1107,7 @@ def test_interim_then_final_over_network() -> None:
     s = Stand(lambda _h: b"HTTP/1.1 100 Continue\r\n\r\n" + OK)
     try:
         job = make_job(route_ids=("home",))
-        report, _ = run(make_runner()[0], job, snapshot(job, s.port))
+        report, _ = run(make_runner(s)[0], job, snapshot(job, s.port))
         assert report == RunReport(p.State.COMPLETED, None, 1, 1)
     finally:
-        s.close()
+        s.close_server()

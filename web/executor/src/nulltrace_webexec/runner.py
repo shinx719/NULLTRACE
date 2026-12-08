@@ -1,21 +1,37 @@
-"""HTTP Runner BLACK_BOX (контракт v2 §7 п. 4, §9; архитектура §6.5, §6.6; review #8, #11).
+"""HTTP Runner BLACK_BOX через web-zap (контракт v2 §7 п. 4, §9; T-027 §6.5, §6.6; T-028 §4, §6,
+§9, §19.2, §19.4, Q16).
 
 Исполняет **только** проверенный снимок допуска (`engine.Ticket`): план `VerifiedPlan` из
-доверенного манифеста и адрес стенда из потреблённого билета. Манифест и билет повторно не
-читаются; задание (`Job`) используется только для сверки со снимком.
+доверенного манифеста, адреса стенда и web-zap из потреблённого билета. Манифест и билет повторно
+не читаются; задание (`Job`) используется только для сверки со снимком.
 
-- DNS: до первого шага имя стенда из манифеста разрешается встроенным DNS Docker (127.0.0.11) с
-  проверкой ответа (идентификатор, флаги, вопрос, ровно одна запись A IN); адрес должен совпасть с
-  адресом стенда из билета, иначе `FAILED/AREA_CHANGED` без запросов. После последнего шага проверка
-  повторяется (расхождение — `FAILED/AREA_CHANGED`).
-- HTTP: соединение с **проверенным IP** (без повторного разрешения), `Host` — из манифеста,
-  `Connection: close`; редиректы не выполняются (3xx — обычный ответ шага); тело не передаётся.
+- DNS: до первого шага имена стенда (манифест) и web-zap разрешаются встроенным DNS Docker
+  (127.0.0.11) с проверкой ответа (идентификатор, флаги, вопрос, ровно одна запись A IN); адреса
+  должны совпасть с билетом, иначе `FAILED/AREA_CHANGED` без обращений к ZAP и стенду. После шагов
+  проверка повторяется (расхождение — `FAILED/AREA_CHANGED`).
+- ZAP (T-028 §4.1): после DNS — `ZapAnalyzer.init` (версия, дополнения, T_z, чистая сессия,
+  контекст); отказ — `FAILED/ANALYSIS_FAILED` без запросов к стенду.
+- HTTP: соединение только с **IP web-zap из билета** (порт прокси), запрос в абсолютной форме
+  `http://<IP стенда>:<порт><путь>` — ZAP получает IP-литерал (DNS и перенаправлений нет), `Host` —
+  `<IP стенда>:<порт>`, `Connection: close`; 3xx — обычный ответ шага; тело не передаётся.
+- §19.2: запрос — один `sendall`; начатый `sendall` заносит запрос в журнал (без установленного
+  соединения — нет). Для каждого запроса журнала — запись ZAP (`ZapAnalyzer.await_record`, ≤ D_drain
+  от отправки) до следующего шага и до любого решения; пауза отсчитывается от найденной записи.
+  Ответ 504 (тайм-аут прокси) — `FAILED/STEP_FAILED`.
+- Затем пассивный анализ, сбор и строгая проверка §5, DNS после прогона, очистка §8; итог
+  возвращается только после подтверждённой очистки. Срок стадий — `T_end − R_clean`; `COMPLETED`
+  только если после очистки `now < T_end` (§19.4).
+- Q16: запись не найдена, очистка не доказана, ZAP недоступен или любое неожиданное исключение
+  после обращения к ZAP — `retire()` (окончательный `zap_unproven`) **до** возврата и исход
+  `engine.Unproven` (задание остаётся `STOPPING`). Бесконечного ожидания нет: каждое ожидание
+  ограничено D_drain или сроком.
 - Лимиты `web-policy/1`: тайм-аут запроса 5 с (абсолютный срок шага), пауза между запросами ≥ 0,25 с
   (не больше одного запроса одновременно), чтение ответа ≤ 64 КиБ (чтение прекращается, код
   сохраняется), общий срок прогона — `TIMEOUT`.
 - Остановка: событие `stop` проверяется до каждого шага, в паузе, при установке соединения
   (неблокирующий connect), после неё непосредственно перед отправкой запроса и при каждом ожидании
-  сокета (не реже `poll_s`; review #12, V2-10); прогон возвращает `STOPPED` после закрытия сокета.
+  сокета (не реже `poll_s`; review #12, V2-10); прогон возвращает `STOPPED` после закрытия сокета,
+  доказательства записи ZAP для отправленного запроса и очистки (T-028 §4.3).
 - Единый абсолютный срок прогона (V2-11): ограничивает DNS до и после прогона, паузы и шаги;
   `COMPLETED` после его истечения не возвращается (`TIMEOUT`).
 - Промежуточные ответы 1xx (кроме 101) пропускаются, учитывается конечный ответ 2xx–5xx; 101 и
@@ -26,7 +42,8 @@
 - V2-07: все сетевые операции выполняются в потоке прогона, сокеты закрываются до возврата итога;
   фоновых потоков и операций после конечного состояния нет.
 - Ответы стенда (заголовки, тела) не журналируются и не сохраняются: проверяется только строка
-  статуса. Наблюдения передаются в T-028.
+  статуса. Проверенные наблюдения ZAP до шага 4 §15 (снимок, протокол ред. 4) не передаются — в
+  журнал только их число.
 
 Ошибка транспорта, тайм-аут шага, некорректная строка статуса — `FAILED/STEP_FAILED`; прогон
 прекращается на первом отказе (без частичных результатов).
@@ -35,6 +52,7 @@
 from __future__ import annotations
 
 import errno
+import ipaddress
 import logging
 import re
 import secrets
@@ -45,11 +63,13 @@ import threading
 import time
 from collections.abc import Callable
 from contextlib import closing
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from nulltrace_webcore.protocol import Job, ResultError, State
 
-from nulltrace_webexec.engine import RunReport, Ticket
+from nulltrace_webexec import zap
+from nulltrace_webexec.engine import RunReport, Ticket, Unproven
+from nulltrace_webexec.stand import VerifiedPlan
 
 log = logging.getLogger("nulltrace_webexec.runner")
 
@@ -68,7 +88,9 @@ class RunnerLimits:
     max_read_bytes: int = 65536  # чтение ответа исполнителем
     total_timeout_s: float = 900.0  # общий срок прогона
     dns_timeout_s: float = 2.0
-    poll_s: float = 0.25  # период проверки остановки при ожидании сокета
+    poll_s: float = 0.25  # период проверки остановки при ожидании сокета и опроса ZAP
+    drain_s: float = zap.D_DRAIN_S  # предел ожидания записи ZAP от отправки запроса (§6)
+    clean_reserve_s: float = 30.0  # R_clean: резерв очистки до T_end (§19.4)
 
 
 # Разрешение имени: (имя, срок, с) → IPv4 или None (неверное имя или ответ, ошибка сокета, не одна
@@ -159,8 +181,41 @@ class _StepFailedError(Exception):
     """Шаг не выполнен: транспорт, срок шага, некорректная строка статуса."""
 
 
+def _ipv4(value: str | None) -> bool:
+    """IPv4 в канонической десятичной записи (ZAP получает IP-литерал, §19.2)."""
+    if value is None:
+        return False
+    try:
+        return str(ipaddress.IPv4Address(value)) == value
+    except ValueError:
+        return False
+
+
+Outcome = tuple[State, ResultError | None]
+
+
+@dataclass
+class _Run:
+    """Состояние одного прогона (поток прогона)."""
+
+    job: Job
+    plan: VerifiedPlan
+    stand: str  # IPv4 стенда из билета
+    zap_address: str  # IPv4 web-zap из билета
+    stop: threading.Event
+    progress: Callable[[int, int], None]
+    t_end: float  # абсолютный срок прогона (§9)
+    work_end: float  # T_end − R_clean: срок всех стадий до очистки (§19.4)
+    done: int = 0
+    journal: list[zap.SentRequest] = field(default_factory=list)
+
+    @property
+    def total(self) -> int:
+        return len(self.plan.requests)
+
+
 class HttpRunner:
-    """`engine.Runner` для BLACK_BOX. Вызывается движком в отдельном потоке прогона."""
+    """`engine.Runner` для BLACK_BOX через web-zap. Вызывается движком в отдельном потоке."""
 
     def __init__(
         self,
@@ -168,11 +223,22 @@ class HttpRunner:
         resolve: Resolver = resolve_a,
         new_socket: SocketFactory = _tcp_socket,
         clock: Callable[[], float] = time.monotonic,
+        *,
+        zap_host: str,
+        zap_api: Callable[[str], zap.ZapApi],
+        retire: Callable[[], None],
+        zap_port: int = zap.ZAP_PORT,
+        sleep: Callable[[float], None] = time.sleep,
     ) -> None:
         self._limits = limits or RunnerLimits()
         self._resolve = resolve
         self._new_socket = new_socket
         self._clock = clock
+        self._zap_host = zap_host
+        self._zap_api = zap_api  # IPv4 web-zap из билета → клиент API (без перенаправлений)
+        self._retire = retire  # `ZapClearance.retire` (Q16)
+        self._zap_port = zap_port
+        self._sleep = sleep
 
     def __call__(
         self,
@@ -180,17 +246,21 @@ class HttpRunner:
         ticket: Ticket,
         stop: threading.Event,
         progress: Callable[[int, int], None],
-    ) -> RunReport:
+    ) -> RunReport | Unproven:
         total = len(job.route_ids)
-        plan, address = ticket.plan, ticket.stand_address
+        plan, address, zap_address = ticket.plan, ticket.stand_address, ticket.zap_address
         if (
             plan is None
             or address is None
+            or zap_address is None
+            or not _ipv4(address)
+            or not _ipv4(zap_address)
             or plan.audit_id != str(job.audit_id)
             or plan.plan_digest != job.plan_digest
             or plan.stand_id != job.stand_id
             or plan.manifest_digest != job.manifest_digest
             or plan.scheme != "http"
+            or not 1 <= plan.port <= 65535
             or len(plan.requests) != total
             or any(
                 r.method not in METHODS or not SAFE_PATH_RE.fullmatch(r.path) for r in plan.requests
@@ -199,70 +269,186 @@ class HttpRunner:
         ):
             log.error("job %s: admission snapshot does not match the job", job.audit_id)
             return RunReport(State.FAILED, ResultError.INTERNAL, total, 0)
-        limits = self._limits
-        deadline = self._clock() + limits.total_timeout_s
-
-        def report(state: State, error: ResultError | None, done: int) -> RunReport:
-            return RunReport(state, error, total, done)
-
-        def left() -> float:
-            return deadline - self._clock()
-
-        def dns_check() -> ResultError | None:
-            """None — адрес подтверждён в срок; `TIMEOUT` — общий срок исчерпан до ответа DNS или
-            после верного ответа; `AREA_CHANGED` — ответ получен, но не подтверждает адрес, либо
-            ответа нет за полный (не урезанный) срок DNS (V2-11, review #13)."""
-            budget = left()
-            if budget <= 0:
-                return ResultError.TIMEOUT
-            capped = budget < limits.dns_timeout_s  # срок запроса DNS урезан сроком прогона
-            try:
-                answer = self._resolve(plan.host, min(limits.dns_timeout_s, budget))
-            except TimeoutError:
-                return ResultError.TIMEOUT if capped or left() <= 0 else ResultError.AREA_CHANGED
-            if answer != address:
-                return ResultError.AREA_CHANGED
-            return ResultError.TIMEOUT if left() <= 0 else None
-
+        start = self._clock()
+        t_end = start + self._limits.total_timeout_s
+        run = _Run(
+            job,
+            plan,
+            address,
+            zap_address,
+            stop,
+            progress,
+            t_end,
+            t_end - self._limits.clean_reserve_s,
+        )
         if stop.is_set():
-            return report(State.STOPPED, None, 0)
-        before = dns_check()
+            return RunReport(State.STOPPED, None, total, 0)
+        before = self._dns(run)
         if before is not None:
             if before is ResultError.AREA_CHANGED:
-                log.warning("job %s: stand address not confirmed before the run", job.audit_id)
-            return report(State.FAILED, before, 0)
-        host_header = plan.host if plan.port == 80 else f"{plan.host}:{plan.port}"
-        done = 0
+                log.warning("job %s: area addresses not confirmed before the run", job.audit_id)
+            return RunReport(State.FAILED, before, total, 0)
+        if stop.is_set():
+            return RunReport(State.STOPPED, None, total, 0)  # к ZAP и стенду не обращались
+        try:
+            analyzer = zap.ZapAnalyzer(
+                self._zap_api(zap_address),
+                stand=address,
+                port=plan.port,
+                host=plan.host,
+                sleep=self._sleep,
+                clock=self._clock,
+                poll_s=self._limits.poll_s,
+            )
+            state, error = self._audit(run, analyzer)
+        except zap.ZapUnprovenError as exc:
+            return self._unproven(run, str(exc))
+        except Exception as exc:  # Q16 п. 9: состояние ZAP и обменов не определено
+            return self._unproven(run, type(exc).__name__)
+        return RunReport(state, error, total, run.done)
+
+    # --- стадии -----------------------------------------------------------------------------------
+
+    def _unproven(self, run: _Run, reason: str) -> Unproven:
+        """Q16: окончательный `zap_unproven` до возврата; ZAP больше не трогается (без
+        `newSession`: поздняя запись не должна попасть в «чистую» сессию, §6)."""
+        self._retire()
+        log.error("job %s: zap unproven (%s), recreate the area", run.job.audit_id, reason)
+        return Unproven(run.total, run.done)
+
+    def _audit(self, run: _Run, analyzer: zap.ZapAnalyzer) -> Outcome:
+        """§4.1–§4.3, §8: инициализация, шаги, анализ, очистка. `ZapUnprovenError` — наружу."""
+        try:
+            analyzer.init()
+        except zap.AnalysisFailedError:
+            log.warning("job %s: zap initialization failed", run.job.audit_id)
+            outcome: Outcome = (State.FAILED, ResultError.ANALYSIS_FAILED)  # запросов не было
+        else:
+            outcome = self._steps(run, analyzer) or self._analyze(run, analyzer)
+        analyzer.cleanup()  # прекращение доказано для всего журнала (§6, §8)
+        if outcome[0] is State.COMPLETED and self._clock() >= run.t_end:
+            return State.FAILED, ResultError.TIMEOUT  # §19.4: точка публикации после очистки
+        return outcome
+
+    def _steps(self, run: _Run, analyzer: zap.ZapAnalyzer) -> Outcome | None:
+        """Шаги через прокси; None — все шаги выполнены. Каждый отправленный запрос доказан
+        записью ZAP до следующего шага и до возврата (§19.2)."""
+        limits, plan = self._limits, run.plan
+        authority = f"{run.stand}:{plan.port}"
         for step in plan.requests:
-            if done:
-                pause = min(limits.pause_s, max(left(), 0.0))
-                if stop.wait(pause):
-                    return report(State.STOPPED, None, done)
-            if stop.is_set():
-                return report(State.STOPPED, None, done)
-            if left() <= 0:
-                return report(State.FAILED, ResultError.TIMEOUT, done)
+            if run.journal:  # пауза — от найденной записи предыдущего шага
+                left = max(run.work_end - self._clock(), 0.0)
+                if run.stop.wait(min(limits.pause_s, left)):
+                    return State.STOPPED, None
+                if left <= limits.pause_s:  # полная пауза не укладывается в срок: шага нет
+                    return State.FAILED, ResultError.TIMEOUT
+            if run.stop.is_set():
+                return State.STOPPED, None
+            if run.work_end - self._clock() <= 0:
+                return State.FAILED, ResultError.TIMEOUT
             request = (
-                f"{step.method} {step.path} HTTP/1.1\r\nHost: {host_header}\r\n"
+                f"{step.method} http://{authority}{step.path} HTTP/1.1\r\nHost: {authority}\r\n"
                 f"User-Agent: {USER_AGENT}\r\nAccept: */*\r\nConnection: close\r\n\r\n"
             ).encode("ascii")
+            sent_at: list[float] = []
+            code: int | None = None
+            failure: Outcome | None = None
             try:
-                self._exchange((address, plan.port), request, stop, deadline)
+                code = self._exchange(
+                    (run.zap_address, self._zap_port),
+                    request,
+                    run.stop,
+                    run.work_end,
+                    sent_at,
+                )
             except _StopRequestedError:
-                return report(State.STOPPED, None, done)
+                failure = State.STOPPED, None
             except _StepFailedError:
-                if left() <= 0:
-                    return report(State.FAILED, ResultError.TIMEOUT, done)
-                log.warning("job %s: step %d failed", job.audit_id, step.ordinal)
-                return report(State.FAILED, ResultError.STEP_FAILED, done)
-            done += 1
-            progress(done, total)
-        after = dns_check()
+                timed_out = run.work_end - self._clock() <= 0
+                error = ResultError.TIMEOUT if timed_out else ResultError.STEP_FAILED
+                failure = State.FAILED, error
+            if sent_at:  # `sendall` начат: запрос в журнале, запись ZAP обязательна
+                entry = zap.SentRequest(step.ordinal, step.method, step.path, step.template, code)
+                run.journal.append(entry)
+                analyzer.await_record(entry, sent_at[0] + limits.drain_s)
+            if failure is not None:
+                if failure[1] is ResultError.STEP_FAILED:
+                    log.warning("job %s: step %d failed", run.job.audit_id, step.ordinal)
+                return failure
+            run.done += 1
+            run.progress(run.done, run.total)
+            if code == 504:  # §5 п. 7: тайм-аут прокси неотличим от ответа стенда
+                log.warning("job %s: step %d proxy timeout", run.job.audit_id, step.ordinal)
+                return State.FAILED, ResultError.STEP_FAILED
+        return None
+
+    def _analyze(self, run: _Run, analyzer: zap.ZapAnalyzer) -> Outcome:
+        """§4.2 пп. 3–5: пассивный анализ, строгая проверка, DNS после прогона."""
+        try:
+            if not analyzer.wait_passive(run.stop, run.work_end):
+                return (
+                    (State.STOPPED, None)
+                    if run.stop.is_set()
+                    else (
+                        State.FAILED,
+                        ResultError.TIMEOUT,
+                    )
+                )
+            templates = [r.template for r in run.plan.requests]
+            observations = analyzer.collect(run.journal, templates)
+        except zap.ZapUnprovenError:
+            raise
+        except zap.ProxyTimeoutError:
+            return State.FAILED, ResultError.STEP_FAILED
+        except zap.LimitExceededError:
+            return State.FAILED, ResultError.LIMIT_EXCEEDED
+        except zap.ZapError:  # нарушение §5, отказ API при анализе
+            log.warning("job %s: zap analysis failed", run.job.audit_id)
+            return State.FAILED, ResultError.ANALYSIS_FAILED
+        after = self._dns(run)
         if after is not None:
             if after is ResultError.AREA_CHANGED:
-                log.warning("job %s: stand address not confirmed after the run", job.audit_id)
-            return report(State.FAILED, after, done)
-        return report(State.COMPLETED, None, done)
+                log.warning("job %s: area addresses not confirmed after the run", run.job.audit_id)
+            return State.FAILED, after
+        # Наблюдения передаются с шагом 4 §15 (снимок, протокол ред. 4); до него — только число.
+        log.info(
+            "job %s: observations verified: steps %d, findings %d",
+            run.job.audit_id,
+            len(observations.steps),
+            len(observations.findings),
+        )
+        return State.COMPLETED, None
+
+    # --- DNS --------------------------------------------------------------------------------------
+
+    def _dns(self, run: _Run) -> ResultError | None:
+        """Имена стенда и web-zap → адреса билета (§3, §4.1 п. 1)."""
+        for name, expected in ((run.plan.host, run.stand), (self._zap_host, run.zap_address)):
+            error = self._dns_check(name, expected, run.work_end)
+            if error is not None:
+                return error
+        return None
+
+    def _dns_check(self, name: str, expected: str, end: float) -> ResultError | None:
+        """None — адрес подтверждён в срок; `TIMEOUT` — срок исчерпан до ответа DNS или после
+        верного ответа; `AREA_CHANGED` — ответ получен, но не подтверждает адрес, либо ответа нет
+        за полный (не урезанный) срок DNS (V2-11, review #13)."""
+        limits = self._limits
+        budget = end - self._clock()
+        if budget <= 0:
+            return ResultError.TIMEOUT
+        capped = budget < limits.dns_timeout_s  # срок запроса DNS урезан сроком прогона
+        try:
+            answer = self._resolve(name, min(limits.dns_timeout_s, budget))
+        except TimeoutError:
+            if capped or end - self._clock() <= 0:
+                return ResultError.TIMEOUT
+            return ResultError.AREA_CHANGED
+        if answer != expected:
+            return ResultError.AREA_CHANGED
+        return ResultError.TIMEOUT if end - self._clock() <= 0 else None
+
+    # --- HTTP -------------------------------------------------------------------------------------
 
     def _exchange(
         self,
@@ -270,8 +456,10 @@ class HttpRunner:
         request: bytes,
         stop: threading.Event,
         run_deadline: float,
+        sent: list[float],
     ) -> int:
-        """Один запрос и ответ; код статуса. Сокет закрывается до возврата в любом исходе."""
+        """Один запрос и ответ; код статуса. В `sent` — время начала `sendall` (только после
+        установленного соединения). Сокет закрывается до возврата в любом исходе."""
         limits = self._limits
         end = min(self._clock() + limits.request_timeout_s, run_deadline)
 
@@ -288,6 +476,7 @@ class HttpRunner:
                 if stop.is_set():  # соединение установлено — до отправки (V2-10)
                     raise _StopRequestedError
                 sock.settimeout(remaining())
+                sent.append(self._clock())  # §19.2: отправлен с начала sendall
                 sock.sendall(request)
                 buf = b""
                 while len(buf) < limits.max_read_bytes:

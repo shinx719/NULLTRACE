@@ -8,6 +8,10 @@
 - Пп. 5–6 (проверка задания по манифесту, политика, подтверждение области, билет) выполняет `Gate`
   в два шага: `check` без побочных эффектов, затем `commit` (потребление билета) — только если
   задание действительно запускается, в той же критической секции.
+- T-028 Q16: исход `Unproven` (прекращение сетевых операций или очистка ZAP не доказаны) и
+  исключение Runner — не итог: запись остаётся `STOPPING` (`result` — `NOT_FINISHED`), слот не
+  освобождается до конца процесса, `ping.available: false`; восстановление — пересоздание области
+  (новый экземпляр, `area-zap-clear/1`, D-017).
 """
 
 from __future__ import annotations
@@ -64,12 +68,24 @@ class Ticket:
     zap_address: str | None = None  # IPv4 web-zap из проверенного билета (T-028 §3)
 
 
+@dataclass(frozen=True, slots=True)
+class Unproven:
+    """T-028 Q16 (§4.4, §6, §8): прекращение сетевых операций прогона (обмен ZAP со стендом) или
+    очистка ZAP не доказаны. Не итог: Runner возвращает его только после `retire()`; задание
+    остаётся `STOPPING`, слот не освобождается. Полей состояния и кода нет — противоречивых
+    сочетаний с `RunReport` не бывает."""
+
+    steps_total: int
+    steps_done: int
+
+
 # Прогон задания: (задание, потреблённый снимок допуска, событие остановки, отчёт о ходе (done,
-# total)) → итог. Выполняется в отдельном потоке без блокировки движка; обязан завершиться вскоре
-# после выставления остановки. Итог (в т. ч. исключение) — только после завершения или
-# подтверждённой отмены **всех** своих сетевых операций и закрытия ресурсов: после конечного
-# состояния фоновых задач не остаётся (V2-07).
-Runner = Callable[[Job, Ticket, threading.Event, Callable[[int, int], None]], RunReport]
+# total)) → `RunReport` или `Unproven`. Выполняется в отдельном потоке без блокировки движка;
+# обязан завершиться вскоре после выставления остановки (без бесконечного ожидания). `RunReport` —
+# только после завершения или подтверждённой отмены **всех** своих сетевых операций и закрытия
+# ресурсов: после конечного состояния фоновых задач не остаётся (V2-07). Не доказано — `Unproven`;
+# исключение Runner движок считает тем же (Q16 п. 9).
+Runner = Callable[[Job, Ticket, threading.Event, Callable[[int, int], None]], RunReport | Unproven]
 
 
 class Gate(Protocol):
@@ -111,6 +127,7 @@ class Record:
     error: ResultError | None = None
     stop: threading.Event | None = None
     thread: threading.Thread | None = None
+    unproven: bool = False  # Q16: остановка не доказана — `STOPPING` до конца процесса
 
     @property
     def tombstone(self) -> bool:
@@ -130,6 +147,8 @@ class EngineConfig:
     # T-028 ZAP-09: `ZapClearance.quiesced` — под блокировкой движка, без обращения к ZAP; без него
     # подтверждения нет (fail-closed).
     quiesced: Callable[[], bool] = field(default=lambda: False)
+    # T-028 Q16: `ZapClearance.retire` — окончательный `zap_unproven` (идемпотентно, без ZAP).
+    retire: Callable[[], None] = field(default=lambda: None)
 
 
 class WebEngine:
@@ -148,6 +167,7 @@ class WebEngine:
         self._records: dict[uuid.UUID, Record] = {}
         self._active: uuid.UUID | None = None
         self._closing = False
+        self._held = False  # Q16: слот удерживается записью `unproven`
 
     # --- операции ------------------------------------------------------------------------------
 
@@ -171,7 +191,8 @@ class WebEngine:
 
     def ping(self) -> dict[str, Any]:
         with self._lock:
-            available = not self._closing and self._config.available()  # как v1: занятость — BUSY
+            # как v1: занятость — BUSY; Q16: удержанный слот — недоступен
+            available = not self._closing and not self._held and self._config.available()
             left = self._config.max_records - len(self._records)
         return {
             "available": available,
@@ -187,7 +208,8 @@ class WebEngine:
         есть маркер области (`ZapClearance.quiesced`). `ping.available: false` этого не доказывает
         (флаг поднят `retire` при активном прогоне, завершение работы). Только чтение."""
         with self._lock:
-            return {"quiesced": self._active is None and self._config.quiesced()}
+            quiet = self._active is None and not self._held and self._config.quiesced()
+            return {"quiesced": quiet}
 
     def admit(self, request: Admit) -> dict[str, Any]:
         with self._lock:
@@ -314,10 +336,14 @@ class WebEngine:
             return self._active is None and action()
 
     def wait_idle(self, timeout_s: float) -> bool:
-        """True — активного прогона нет (поток завершён); иначе False: слот не освобождается."""
+        """True — активного прогона нет (поток завершён); иначе False: слот не освобождается.
+        Q16: удержанный слот — сразу False, без ожидания: завершившийся поток Runner не
+        доказательство остановки ZAP."""
         deadline = time.monotonic() + timeout_s
         while True:
             with self._lock:
+                if self._held:
+                    return False
                 record = self._records.get(self._active) if self._active is not None else None
                 thread = record.thread if record is not None else None
             if thread is None:
@@ -351,21 +377,34 @@ class WebEngine:
                     record.steps_done = done
 
         try:
-            report: RunReport | None = self._runner(job, ticket, stop, progress)
-        except Exception as exc:  # прогон не должен ронять исполнитель
-            log.warning("job %s failed: %s", job.audit_id, type(exc).__name__)
-            report = None
+            outcome = self._runner(job, ticket, stop, progress)
+        except Exception as exc:  # Q16 п. 9: сетевые операции могли начаться — не доказано
+            log.error("job %s: runner error %s", job.audit_id, type(exc).__name__)
+            outcome = Unproven(record.steps_total, record.steps_done)
+        if isinstance(outcome, Unproven):
+            self._config.retire()  # Runner уже вызвал; повтор безвреден
+            with self._lock:
+                self._hold(record)
+            log.error("job %s: network shutdown not proven, job stays STOPPING", job.audit_id)
+            return
         with self._lock:
-            self._finalize(record, report, stop.is_set())
+            self._finalize(record, outcome, stop.is_set())
             if self._active == job.audit_id:
                 self._active = None
         log.info("job %s finished: %s", job.audit_id, record.state.value)
 
+    def _hold(self, record: Record) -> None:
+        """Q16 (под `_lock`): запись не конечная, слот (`_active`) не освобождается; `stop`
+        состояния не меняет, `result` — `NOT_FINISHED`, `wait_idle` — False."""
+        record.state, record.unproven = State.STOPPING, True
+        record.stop, record.thread = None, None
+        self._held = True
+
     @staticmethod
-    def _finalize(record: Record, report: RunReport | None, stopped: bool) -> None:
+    def _finalize(record: Record, report: object, stopped: bool) -> None:
         """Конечное состояние (под `_lock`). Некорректный итог — FAILED/INTERNAL, без нормализации
         счётчиков в успешный исход (V2-07); остановка не скрывает FAILED."""
-        if report is not None and _valid_report(report, record.steps_total, stopped):
+        if isinstance(report, RunReport) and _valid_report(report, record.steps_total, stopped):
             state, error, done = report.state, report.error, report.steps_done
         else:
             state, error, done = State.FAILED, ResultError.INTERNAL, record.steps_done

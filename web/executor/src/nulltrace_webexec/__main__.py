@@ -16,7 +16,9 @@
 - `WEB_EXECUTOR_ZAP_KEY_FILE` — ключ API ZAP области (по умолчанию `/run/secrets/zap_api_key`).
 
 T-028 §19.1: экземпляр стартует в состоянии «ZAP не доказан» (`ping.available: false`); снятие —
-только по `area-zap-clear/1` этого экземпляра (`zapstate.ZapClearance`, фоновый опрос).
+только по `area-zap-clear/1` этого экземпляра (`zapstate.ZapClearance`, фоновый опрос). Шаг 3 §15:
+шаги исполняются через web-zap по адресу из билета; недоказанное прекращение обмена или очистки —
+`retire` и задание `STOPPING` до пересоздания области (Q16).
 """
 
 from __future__ import annotations
@@ -109,6 +111,7 @@ def main() -> int:
         STOP_GRACE_S,
         available=clearance.available,
         quiesced=clearance.quiesced,  # ZAP-09
+        retire=clearance.retire,  # Q16
     )
     verifier = TicketVerifier(
         attest_dir,
@@ -119,7 +122,13 @@ def main() -> int:
         own_address=own_ipv4,  # актуальный адрес при каждой проверке (V2-08)
         netns_ok=netns_isolated,
     )
-    engine = WebEngine(config, AreaGate(verifier, stand), HttpRunner(), instance=instance)
+    # T-028 шаг 3: шаги — через web-zap по адресу из билета; не доказано — `retire` (Q16)
+    runner = HttpRunner(
+        zap_host=zap_host,
+        zap_api=lambda address: zap.HttpZapApi(address, zap_key),
+        retire=clearance.retire,
+    )
+    engine = WebEngine(config, AreaGate(verifier, stand), runner, instance=instance)
     server = WebSocketServer(socket_path, engine, lock)
     # ZAP-06, ZAP-09: возврат и снятие флага — под блокировкой движка (атомарно с submit и quiesced)
     clearance.when_idle = engine.when_idle

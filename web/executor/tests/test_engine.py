@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import threading
+import time
 import tracemalloc
 import uuid
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -18,8 +20,10 @@ from nulltrace_webexec.engine import (
     Gate,
     RunReport,
     Ticket,
+    Unproven,
     WebEngine,
 )
+from nulltrace_webexec.lifecycle import finish_shutdown
 
 DIGEST = "sha256:" + "a" * 64
 TIMEOUT = 5.0
@@ -431,19 +435,92 @@ def test_invalid_report_after_stop_is_not_hidden_as_stopped() -> None:
     assert runner.started == [job.audit_id]
 
 
-def test_runner_exception_is_failed_internal_and_slot_is_released() -> None:
-    def boom(
-        job: p.Job, ticket: Ticket, stop: threading.Event, progress: Callable[[int, int], None]
-    ) -> RunReport:
-        raise RuntimeError("boom")
+class Unprovable:
+    """Runner Q16: исход `Unproven` (после `retire`) или исключение после начала отправки."""
 
+    def __init__(self, events: list[str], *, raise_error: bool = False) -> None:
+        self.events = events
+        self.raise_error = raise_error
+
+    def __call__(
+        self,
+        job: p.Job,
+        ticket: Ticket,
+        stop: threading.Event,
+        progress: Callable[[int, int], None],
+    ) -> RunReport | Unproven:
+        progress(1, 2)
+        if self.raise_error:
+            self.events.append("raise")
+            raise RuntimeError("boom")  # неопределённое исключение после отправки
+        self.events.append("return")  # Runner вызвал `retire` (проверено в test_runner)
+        return Unproven(2, 1)
+
+
+@pytest.mark.parametrize("raise_error", [False, True])
+def test_unproven_or_runner_exception_is_not_terminal(raise_error: bool) -> None:
+    """Q16: `Unproven` и исключение Runner — не итог: `STOPPING`, `NOT_FINISHED`, слот занят,
+    повторный `stop` не завершает, `available`/`quiesced` — false, `retire` вызван движком."""
+    events: list[str] = []
+    cfg = EngineConfig(
+        "catalog",
+        ("web-policy/1",),
+        "web-executor-0.2.0",
+        10,
+        quiesced=lambda: True,
+        retire=lambda: events.append("retire"),
+    )
+    engine = WebEngine(cfg, FakeGate(), Unprovable(events, raise_error=raise_error))
+    job = make_job()
+    assert submit(engine, job).fields["state"] == "RUNNING"
+    deadline = time.monotonic() + TIMEOUT
+    while "retire" not in events and time.monotonic() < deadline:
+        time.sleep(0.01)
+    time.sleep(0.05)
+    assert events == ["raise" if raise_error else "return", "retire"]  # повтор — движком
+    assert op(engine, "status", job.audit_id).fields["state"] == "STOPPING"
+    assert op(engine, "result", job.audit_id).error is p.ErrorCode.NOT_FINISHED
+    for _ in range(3):
+        assert op(engine, "stop", job.audit_id).fields["state"] == "STOPPING"
+    assert op(engine, "result", job.audit_id).error is p.ErrorCode.NOT_FINISHED
+    assert rt(engine, p.Ping()).fields["available"] is False
+    assert rt(engine, p.Quiesced()).fields["quiesced"] is False
+    assert submit(engine, make_job()).error is p.ErrorCode.BUSY  # новые задания не запускаются
+    assert not engine.when_idle(lambda: True)  # снятие флага zap_unproven невозможно
+    started = time.monotonic()
+    assert not engine.wait_idle(TIMEOUT)  # поток завершён, но остановка ZAP не доказана
+    assert time.monotonic() - started < 0.5  # без ожидания срока
+    engine.begin_shutdown()
+    assert not engine.wait_idle(TIMEOUT)
+    assert op(engine, "status", job.audit_id).fields["state"] == "STOPPING"
+
+
+def test_shutdown_with_unproven_job_keeps_lock(tmp_path: Path) -> None:
+    """Q16 п. 11: завершение работы при удержанном слоте — без бесконечного ожидания и без
+    ложного подтверждения остановки: блокировка экземпляра не снимается."""
+    events: list[str] = []
     cfg = EngineConfig("catalog", ("web-policy/1",), "web-executor-0.2.0", 10)
-    engine = WebEngine(cfg, FakeGate(), boom)
+    engine = WebEngine(cfg, FakeGate(), Unprovable(events))
     job = make_job()
     submit(engine, job)
-    assert engine.wait_idle(TIMEOUT)
-    assert op(engine, "result", job.audit_id).fields["error_code"] == "INTERNAL"
-    assert submit(engine, make_job()).ok  # слот освобождён
+    deadline = time.monotonic() + TIMEOUT
+    while "return" not in events and time.monotonic() < deadline:
+        time.sleep(0.01)
+    time.sleep(0.05)
+    released: list[str] = []
+
+    class Server:
+        def server_close(self) -> None:
+            released.append("server")
+
+    class Lock:
+        def release(self) -> None:
+            released.append("lock")
+
+    started = time.monotonic()
+    assert not finish_shutdown(engine, Server(), tmp_path / "x.sock", Lock(), 10)
+    assert time.monotonic() - started < 1
+    assert released == ["server"]  # блокировка удерживается до выхода процесса
 
 
 def test_shutdown_stops_active_job() -> None:

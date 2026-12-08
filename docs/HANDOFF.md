@@ -20,6 +20,33 @@
 
 ---
 
+## 2026-12-08 — T-028: шаг 3 §15 и Q16 к checkpoint #7 (Claude → ChatGPT)
+
+- Checkpoint review #6 (HEAD `1862ad0`): ACCEPTED FOR CONTINUED IMPLEMENTATION — ZAP-09, ZAP-10, Q15 приняты; шаг 2
+  принят. Архитектурное уточнение Q16 (недоказанное завершение Runner) — решение в
+  `docs/architecture/T-028-web-zap.md` §23.1.
+- Q16: исход `engine.Unproven` (отдельный тип). Runner вызывает `retire()` до возврата; движок `Unproven` и любое
+  исключение Runner не финализирует: `STOPPING`, `result` — `NOT_FINISHED`, слот не освобождается, повторный `stop`
+  не завершает, `available`/`quiesced` — false, `wait_idle` — False без ожидания, блокировка экземпляра при
+  завершении работы удерживается. Протокол v2 не менялся; восстановление — пересоздание области (D-017).
+- Шаг 3: `HttpRunner` — DNS стенда и web-zap → билет; `ZapAnalyzer.init`; запросы только на IP web-zap в абсолютной
+  форме `http://<IP стенда>:<порт><путь>`, `Connection: close`; журнал по началу `sendall`; запись ZAP каждого
+  запроса до следующего шага (≤ D_drain); 504 — `STEP_FAILED`; анализ, сбор, DNS после, очистка; `COMPLETED` только
+  при `now < T_end` после очистки; срок стадий `T_end − R_clean`. `ResultError` + `ANALYSIS_FAILED`,
+  `LIMIT_EXCEEDED` (ред. 4 §1; backend до шага 5 — `EXECUTOR_ERROR`). `PlannedRequest.template` — шаблон манифеста.
+- Тесты (Windows): executor `uv run pytest -q` — 352 passed, 18 skipped; `test_runner.py` + `test_engine.py` — 6
+  повторов, 141 passed каждый; `web/core` — 233 passed, 2 skipped; backend `test_t027_web_executor.py` — 37 passed;
+  ruff, mypy (core, executor, backend) — без замечаний.
+- WSL: `bash web/scripts/web-mode-check.sh` — ПРОЙДЕН (области catalog/helpdesk, web-zap): исполнитель через прокси
+  — `observations verified: steps 2, findings 6` и др.; 4c (остановка во время задержанного ответа) — `STOPPED` после
+  завершения обмена web-zap со стендом и очистки, после конечного состояния событий нет. REQ-117: `:dev`-образы до и
+  после не изменились (`nulltrace-zap:dev` `0bdfd9a697bb` и др.); маркеров и остатков нет.
+- Не проверено на реальных областях: сценарий `Unproven`/`retire` (только unit; негативные стенды медленного тела и
+  больших ответов — шаг 6), аудит на стенде helpdesk (в `web-mode-check` — только переключение). Не запускались
+  локально: `selftest`, `selftest-arm`, `selftest-interrupt`, `test-area-check-interrupt.sh`,
+  `finding-host-access.sh` (CI).
+- Вопросы к checkpoint #7: Q16, Q17 (`stop_grace_s` 10 с при D_drain до 60 с), Q18 (тайм-аут API 5 с) — §23.5.
+
 ## 2026-12-08 — T-028: ZAP-09, ZAP-10 к checkpoint #6 (Claude → ChatGPT)
 
 - Checkpoint review #5 (HEAD `b39f6da`): CHANGES REQUIRED — ZAP-09 (P1), ZAP-10 (P2); шаг 2 принят условно; Q12 —

@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from nulltrace_webcore.protocol import TERMINAL, Reply, Request, decode_reply
+from nulltrace_webcore.protocol import TERMINAL, Addressed, Reply, Request, decode_reply
 from nulltrace_webcore.transport import TransportError
 
 from nulltrace.audits.executor import ExecutionOutcome, UnavailableExecutor
@@ -54,6 +54,8 @@ class FakeV2:
         self.stops: list[tuple[uuid.UUID, uuid.UUID]] = []
         self.admits: list[dict[str, Any]] = []
         self.inject: dict[str, list[str]] = {}  # op → ["transport" | "<КОД>" | "restart"]
+        # T-028 Q16: прекращение не доказано — задание остаётся STOPPING, `available: false`
+        self.unproven_at: int | None = None
         self.calls = 0
 
     def restart(self) -> None:
@@ -142,7 +144,12 @@ class FakeV2:
             )
         state = self.jobs.get(audit_id, "UNKNOWN")
         if op == "status":
-            if state == "STOPPING":
+            if state in ("RUNNING", "STOPPING") and self.unproven_at is not None:
+                self.polls[audit_id] = self.polls.get(audit_id, 0) + 1
+                if self.polls[audit_id] >= self.unproven_at:
+                    self.jobs[audit_id] = state = "STOPPING"  # Q16: retire, не конечное
+                    self.available = False
+            elif state == "STOPPING":
                 self.jobs[audit_id] = state = "STOPPED"
             elif state == "RUNNING":
                 self.polls[audit_id] = self.polls.get(audit_id, 0) + 1
@@ -344,6 +351,8 @@ def test_refused_stop_is_retried(refusal: str) -> None:
         ("STEP_FAILED", ErrorCode.EXECUTOR_ERROR),
         ("AREA_CHANGED", ErrorCode.EXECUTOR_ERROR),
         ("INTERNAL", ErrorCode.EXECUTOR_ERROR),
+        ("ANALYSIS_FAILED", ErrorCode.EXECUTOR_ERROR),  # T-028 ред. 4 §1; сопоставление — шаг 5
+        ("LIMIT_EXCEEDED", ErrorCode.EXECUTOR_ERROR),
     ],
 )
 def test_failed_result_codes(code: str, expected: ErrorCode) -> None:
@@ -351,6 +360,74 @@ def test_failed_result_codes(code: str, expected: ErrorCode) -> None:
     fake.final = ("FAILED", code, 2, 1)
     result = adapter(fake).execute(make_job(), threading.Event())
     assert (result.outcome, result.error_code) == (ExecutionOutcome.FAILED, expected)
+
+
+# --- T-028 Q16: недоказанное прекращение -------------------------------------------------------
+
+
+class HaltError(Exception):
+    """Тест прерывает бесконечное (по D-017) ожидание адаптера."""
+
+
+@pytest.mark.parametrize("stopped", [False, True])
+def test_unproven_job_keeps_audit_running(stopped: bool) -> None:
+    """Q16, D-017: задание исполнителя остаётся `STOPPING` (`result` — `NOT_FINISHED`) — адаптер
+    не завершает аудит ни сам, ни после `stop`; повторной отправки задания нет."""
+    fake = FakeV2(polls_to_finish=100)
+    fake.unproven_at = 2
+    stop = threading.Event()
+    sleeps = {"n": 0}
+
+    def tick() -> None:
+        sleeps["n"] += 1
+        if stopped and sleeps["n"] == 3:
+            stop.set()
+        if sleeps["n"] >= 40:
+            raise HaltError
+
+    job = make_job()
+    with pytest.raises(HaltError):
+        adapter(fake, tick).execute(job, stop)  # итога нет: аудит остаётся RUNNING
+    assert fake.jobs[job.audit_id] == "STOPPING"
+    assert len(fake.submits) == 1
+    assert fake.stops == ([(fake.instance, job.audit_id)] if stopped else [])  # stop не повторяется
+
+
+def test_unproven_executor_does_not_confirm_recovery() -> None:
+    """Q16: recovery на том же экземпляре (`available: false`, задание `STOPPING`) — не
+    подтверждение; `stop` не отправляется, аудит остаётся RUNNING."""
+    fake = FakeV2(polls_to_finish=100)
+    fake.unproven_at = 1
+    job = make_job()
+    ex = adapter(fake)
+    fake.jobs[job.audit_id] = "RUNNING"
+    fake.submits.append((fake.instance, job.audit_id))
+    status = fake(Addressed("status", fake.instance, job.audit_id), job.audit_id)
+    assert status.fields["state"] == "STOPPING" and fake.available is False
+    assert not ex.confirm_not_running(job.audit_id, "catalog")
+    assert fake.stops == []
+
+
+def test_recovery_after_area_recreation() -> None:
+    """Q16, D-017: восстановление — новый экземпляр после пересоздания области; подтверждение
+    только после `available: true` (`area-zap-clear/1`), задание прежнего экземпляра ему
+    неизвестно — «надгробие»."""
+    fake = FakeV2()
+    job = make_job()
+    fake.jobs[job.audit_id] = "STOPPING"
+    fake.available = False
+    old = fake.instance
+    fake.restart()  # пересоздание области: новый экземпляр с поднятым zap_unproven
+    sleeps = {"n": 0}
+
+    def cleared_after_three() -> None:
+        sleeps["n"] += 1
+        fake.available = sleeps["n"] >= 3
+
+    assert adapter(fake, cleared_after_three).confirm_not_running(job.audit_id, "catalog")
+    assert sleeps["n"] >= 3
+    assert fake.stops == [(fake.instance, job.audit_id)] and fake.instance != old
+    assert fake.jobs[job.audit_id] == "STOPPED" and fake.submits == []
 
 
 # --- допуск, grace, recovery ----------------------------------------------------------------------

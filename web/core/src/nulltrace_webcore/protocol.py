@@ -96,6 +96,8 @@ class ResultError(enum.StrEnum):
     STEP_FAILED = "STEP_FAILED"
     TIMEOUT = "TIMEOUT"
     INTERNAL = "INTERNAL"
+    ANALYSIS_FAILED = "ANALYSIS_FAILED"  # T-028 ред. 4 §1: отказ §4.1 или нарушение §5
+    LIMIT_EXCEEDED = "LIMIT_EXCEEDED"  # T-028 ред. 4 §1: лимиты T-015 при доказанном прекращении
 
 
 # Коды отказа (`ok: false`), допустимые для операции (контракт §4–§6); иной — нарушение протокола.
