@@ -7,7 +7,10 @@ T-024; архитектура v0.2.0 §6.2–6.3. Читает состояни�
 - участники: ровно три контейнера проекта с ролями stand, executor, zap; все запущены; каждый
   подключён только к сети области; посторонних контейнеров в сети нет; портов на хосте нет; не
   privileged, корневая ФС только для чтения, cap_drop ALL, no-new-privileges, без Docker socket и
-  сети хоста.
+  сети хоста;
+- web-zap (T-028 §2, §19.1): образ nulltrace-zap:v02dev; участники не перезапускались
+  (RestartCount = 0); web-zap запущен строго после executor (State.StartedAt) — иначе трафик
+  прокси прежнего экземпляра исполнителя не исключён и подтверждение не выдаётся.
 
 Отпечаток развёртывания (для area_attestation) — идентификатор, время создания и параметры сети;
 адреса моста на хосте; для каждого участника — роль, идентификатор контейнера, идентификатор образа,
@@ -34,12 +37,15 @@ import datetime
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 from typing import Any
 
 ROLES = ("stand", "executor", "zap")
 CHECK_VERSION = "area-check/1"
+ZAP_IMAGE = "nulltrace-zap:v02dev"
+STARTED_RE = re.compile(r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,9}))?Z")
 
 
 class UnavailableError(Exception):
@@ -133,6 +139,38 @@ def host_config_of(c: dict[str, Any]) -> dict[str, Any]:
         for m in c.get("Mounts") or []
     )
     return item
+
+
+def started_ns(value: Any) -> int | None:
+    """`State.StartedAt` (RFC 3339 UTC, дробная часть до 9 цифр без хвостовых нулей) → нс эпохи.
+
+    Строки сравнивать нельзя: `…:05.1Z` > `…:05.12Z` лексикографически. Иной формат — None.
+    """
+    m = STARTED_RE.fullmatch(value) if isinstance(value, str) else None
+    if m is None:
+        return None
+    base = datetime.datetime.fromisoformat(m[1]).replace(tzinfo=datetime.UTC)
+    return int(base.timestamp()) * 10**9 + int((m[2] or "").ljust(9, "0"))
+
+
+def zap_problems(by_role: dict[str, list[dict[str, Any]]]) -> list[str]:
+    """T-028 §19.1: образ web-zap, отсутствие перезапусков, web-zap запущен после executor."""
+    out: list[str] = []
+    for role in ROLES:
+        for c in by_role.get(role, []):
+            if (n := c.get("RestartCount")) != 0:
+                out.append(f"участник {role}: перезапускался (RestartCount {n})")
+    for c in by_role.get("zap", []):
+        if (c.get("Config") or {}).get("Image") != ZAP_IMAGE:
+            out.append(f"участник zap: образ не {ZAP_IMAGE}")
+    if len(by_role.get("zap", [])) == 1 and len(by_role.get("executor", [])) == 1:
+        zap = started_ns((by_role["zap"][0].get("State") or {}).get("StartedAt"))
+        ex = started_ns((by_role["executor"][0].get("State") or {}).get("StartedAt"))
+        if zap is None or ex is None:
+            out.append("участники zap/executor: время запуска не определено")
+        elif zap <= ex:
+            out.append("участник zap: запущен не после executor (T-028 §19.1) — нужны down/up")
+    return out
 
 
 def inspect(project: str, area: str, manifest_digest: str) -> dict[str, Any]:
@@ -231,6 +269,7 @@ def inspect(project: str, area: str, manifest_digest: str) -> dict[str, Any]:
                 }
             )
 
+    problems.extend(zap_problems(by_role))
     participants.sort(key=lambda p: p["role"])
     fingerprint = {
         "check_version": CHECK_VERSION,

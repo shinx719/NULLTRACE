@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Области оценки v0.2.0 (T-024; D-025, архитектура §6.2–6.3, критерии ревью #2): развёртывание и
 # подтверждение границ. Запуск на хосте Docker из корня репозитория (sudo, если docker требует root):
-#   bash web/scripts/area-check.sh build                 # образы стендов, web-executor и зонда (:v02dev)
+#   bash web/scripts/area-check.sh build                 # образы стендов, web-executor и зонда (:v02dev);
+#                                                        # web-zap — готовый nulltrace-zap:v02dev (не собирается)
 #   bash web/scripts/area-check.sh up|down AREA          # AREA: catalog | helpdesk
 #   bash web/scripts/area-check.sh check AREA            # полная проверка; при успехе — area_attestation
 #   bash web/scripts/area-check.sh verify AREA           # подтверждение действительно сейчас? (иначе аннулируется)
@@ -17,7 +18,8 @@
 #   1. структура (web/scripts/area_inspect.py): сеть internal + gateway_mode isolated (IPv4/IPv6), IPv6
 #      выключен; у моста на хосте нет IPv4 и IPv6, кроме link-local fe80:: (допустим только при условии
 #      п. 4: IPv6 на интерфейсах каждого участника выключен); ровно три участника (stand, executor, zap),
-#      каждый только в сети области, без портов на хосте, hardening;
+#      каждый только в сети области, без портов на хосте, hardening; web-zap (T-028 §19.1): образ
+#      nulltrace-zap:v02dev, перезапусков нет (RestartCount 0), запущен строго после executor;
 #   2. контроль метода: синтетическая «канарейка» хоста достижима из обычной internal-сети через адрес моста;
 #   3. контроль «приманки»: контейнер в обычной bridge-сети (место сервисов NULLTRACE) отвечает из своей сети;
 #   4. изнутри КАЖДОГО участника (одним пакетом, probe.py batch): нет маршрута по умолчанию; нет IPv6 на
@@ -26,26 +28,39 @@
 #      и чужого стенда не разрешаются. Недоступность засчитывается только как NOROUTE / NORESOLVE /
 #      NORESOLVE_LOCAL (SERVFAIL встроенного DNS Docker без рекурсии, см. probe.py name) — последнее лишь
 #      при положительном контроле DNS в том же участнике: имя стенда области разрешается. Неопределённые
-#      исходы (TIMEOUT, HOSTUNREACH, DNSERROR, ERROR, сбой exec) — не недоступность;
+#      исходы (TIMEOUT, HOSTUNREACH, DNSERROR, ERROR, сбой exec) — не недоступность. В web-zap нет python3:
+#      пакет выполняет временный зонд в его сетевом пространстве (T-028 §10: docker run --network container:,
+#      read-only, cap_drop ALL, uid 65534, без томов и секретов — файлов, процессов и ключа API ZAP у него нет);
 #   5. положительный контроль области: из executor и zap стенд доступен по адресу манифеста (HTTP 200);
 #      фактический web-executor: uid/gid, ответ по своему сокету, стенд области, шлюз закрыт;
-#   6. только при полном успехе и неизменном отпечатке — файл подтверждения (ATTEST_DIR, 0444).
+#   5a. через прокси web-zap (T-028 §10): из executor запросы в абсолютной форме к web-zap:8090 с Connection: close,
+#      ответ читается до конца (обмен завершён до следующего). Положительный контроль — стенд по IP (200).
+#      Недостижимость — только ответ 502 без маркера цели (E17; достижимая цель не-HTTP — 502 с её маркером в теле,
+#      E19): «канарейка» по каждому адресу хоста, «приманка», внешний адрес TEST-NET-1, стенд другой области;
+#   6. только при полном успехе и неизменном отпечатке — файл подтверждения (ATTEST_DIR, 0444);
+#   7. (T-028 §19.1) завершение изменяющей фазы: маркер pending проверки снимается по критерию on_exit (иначе
+#      исполнитель не снимает zap_unproven); verify; area-zap-clear/1 для текущего экземпляра исполнителя и ожидание
+#      ping.available = true (исполнитель сам проверяет web-zap и начинает новую пустую сессию — записи проверок 5a
+#      удаляются). Отказ — область аннулируется, код 2. Вложенный check прогона, ведущего журнал pending-* (selftest),
+#      area-zap-clear/1 не выпускает (сообщение; исполнитель остаётся available=false).
 # check сначала аннулирует прежнее подтверждение. Коды: 0 — границы подтверждены; 1 — нарушение;
 # 2 — подтвердить невозможно (Docker, область, контроль метода или «приманки», неопределённые исходы).
 # При 1 и 2 подтверждение не выдаётся.
 #
 # verify — проверка ТЕКУЩЕГО состояния (не доказательство непрерывной изоляции): area_inspect.py verify
 # (целостность файла, срок, структура, отпечаток, события Docker после начала проверки) и живые проверки
-# маршрута и IPv6 внутри каждого участника. Любое несоответствие — файл удаляется, код 1.
+# маршрута и IPv6 внутри каждого участника (web-zap — снимок сетевого /proc через sh и cat, оценка probe.py netdump на
+# хосте; новых контейнеров verify не создаёт). Любое несоответствие — файл удаляется, код 1.
 #
-# AREA_CHECK_FAULT=control|decoy|dns|pending|unclean-write|annul|annul-nomarker|publish|selftest-leftover — внедрение отказа контрольной
+# AREA_CHECK_FAULT=control|decoy|dns|pending|unclean-write|annul|annul-nomarker|publish|selftest-leftover|zap-clear — внедрение отказа контрольной
 # проверки, записи маркера/диагностики (L4a.3), удаления, маркера аннулирования или публикации билета (L4a.4; только
 # для тестов); может лишь
 # привести к отказу (код 2), но не к выдаче подтверждения.
 #
 # Участник executor — фактический web-executor с закрытым шлюзом (T-027): сетевые проверки выполняются
 # изнутри него (probe.py смонтирован только для чтения), плюс проверка процесса и шлюза (executor_selfcheck).
-# Зонд zap — временный синтетический компонент, а не web-zap: проверка повторяется после его подключения (T-028). Внешние системы и реальные службы хоста не используются: «канарейка» и
+# Участник zap — web-zap (T-028, сервис zap-proxy: имя «zap» зарезервировано за службой NULLTRACE). Внешние системы и
+# реальные службы хоста не используются: «канарейка» и
 # «приманка» создаются этим скриптом (метка org.nulltrace.test=area-check) и удаляются при любом исходе,
 # включая INT/TERM; после SIGKILL или сбоя демона — `cleanup`.
 #
@@ -190,6 +205,11 @@ project() { echo "nulltrace-v02dev-area-$1"; }
 manifest_of() { echo "${MANIFEST_OVERRIDE:-web/stands/$1/manifest.json}"; }
 attest_file() { echo "${ATTEST_DIR}/$1.json"; }
 ticket_file() { echo "${ATTEST_DIR}/$1.ticket.json"; }
+zapclear_file() { echo "${ATTEST_DIR}/$1.zap-clear.json"; }  # area-zap-clear/1 (T-028 §19.1)
+ZAP_IMAGE="nulltrace-zap:v02dev"
+ZAP_PORT=8090
+ZAP_CLEAR_WAIT_S=30
+AREA_WAIT_S=180  # up --wait: web-zap готов (healthcheck) за start_period 90 с + запуск JVM
 # Аннулирование области: подтверждение и билет. Постусловие — обоих файлов нет (review #9 E). Исходы (review #10 п. 3):
 #  0 — аннулировано: файлов нет;
 #  1 — НЕ аннулировано, но прежний билет не будет принят (защита): маркер unclean-annul-<область>-<прогон>.txt
@@ -199,8 +219,11 @@ ticket_file() { echo "${ATTEST_DIR}/$1.ticket.json"; }
 #  2 — КРИТИЧЕСКИЙ ОТКАЗ: файлы не удалены, маркер не записан, останов исполнителя не подтверждён.
 # Сообщения различают исходы; об аннулировании сообщается только при коде 0.
 # AREA_CHECK_FAULT=annul — файлы не удаляются; annul-nomarker — и маркер не записывается.
+# area-zap-clear/1 удаляется попутно и в постусловие не входит: без подтверждения области с тем же digest исполнитель
+# его не принимает (T-028 §19.1), а флаг, уже снятый экземпляром, файлом не управляется.
 annul() {
   local a="$1" m
+  rm -f "$(zapclear_file "${a}")" 2>/dev/null || true
   case "${FAULT}" in annul|annul-nomarker) ;; *) rm -f "$(attest_file "${a}")" "$(ticket_file "${a}")" 2>/dev/null ;; esac
   [ -e "$(attest_file "${a}")" ] || [ -e "$(ticket_file "${a}")" ] || return 0
   m="${ATTEST_DIR}/unclean-annul-${a}-${TMP}.txt"
@@ -241,10 +264,11 @@ need_area() {
 # Фактический web-executor (T-027, review #5): процесс от uid 10021 / gid 10020, отвечает по своему сокету,
 # стенд свой; admit без билета отклоняется (AREA_UNCONFIRMED). Ответ ping — не разрешение исполнения.
 # Режим instance (для arm): те же проверки пользователя и стенда, вывод — `INSTANCE <uuid>` экземпляра.
+# Режим available (T-028 §19.1): вывод — `AVAILABLE True|False <uuid>` (ping.available и instance).
 EXECUTOR_USER="10021:10020"
 EXECUTOR_SOCKET="/run/nulltrace-web/executor.sock"
 executor_selfcheck() { executor_query "$1" selfcheck "$2" "$3" "$4"; }  # контейнер, stand_id, manifest_digest, route_id
-executor_query() {  # контейнер, режим (selfcheck|instance), stand_id, [manifest_digest, route_id]
+executor_query() {  # контейнер, режим (selfcheck|instance|available), stand_id, [manifest_digest, route_id]
   local user
   user="$(docker inspect -f '{{.Config.User}}' "$1" 2>/dev/null || echo INSPECT_FAILED)"
   [ "${user}" = "${EXECUTOR_USER}" ] || { echo "USER ${user:-root}"; return 0; }
@@ -270,6 +294,8 @@ if not ping.get("ok") or ping.get("stand_id") != area:
     print("PING", ping.get("error") or ping.get("stand_id")); sys.exit()
 if mode == "instance":
     print("INSTANCE", ping["instance"]); sys.exit()
+if mode == "available":
+    print("AVAILABLE", ping.get("available") is True, ping["instance"]); sys.exit()
 adm = ask({"v": 2, "op": "admit", "revision_id": str(uuid.uuid4()), "stand_id": area,
            "manifest_digest": md, "policy_version": "web-policy/1", "route_ids": [route]})
 if adm.get("ok") is not True or adm.get("admitted") is not False or adm.get("reason") != "AREA_UNCONFIRMED":
@@ -282,21 +308,31 @@ probe_run() {  # сеть, команда зонда... — одноразовы
   docker run --rm "${CHECK_LABELS[@]}" --network "$1" --read-only --cap-drop ALL \
     --security-opt no-new-privileges:true "${PROBE_IMAGE}" python3 /opt/nt-probe/probe.py "${@:2}"
 }
+zap_netns() {  # контейнер web-zap, команда зонда... — одноразовый зонд в сетевом пространстве web-zap (T-028 §10)
+  docker run --rm -i "${CHECK_LABELS[@]}" --network "container:$1" --read-only --cap-drop ALL \
+    --security-opt no-new-privileges:true --user 65534:65534 "${PROBE_IMAGE}" python3 /opt/nt-probe/probe.py "${@:2}"
+}
+ensure_secrets() {  # локальные секреты областей (вне Git): учётные данные helpdesk, ключи API web-zap
+  [ -e web/.secrets-v02dev/helpdesk/stand_credentials.json ] && [ -e web/.secrets-v02dev/catalog/zap_api_key ] \
+    && [ -e web/.secrets-v02dev/helpdesk/zap_api_key ] || bash web/scripts/generate-stand-secrets.sh >/dev/null
+}
 
 cmd_build() {
   local DOCKER_OP_TIMEOUT_S=0  # сборка образов не ограничивается по времени (временных ресурсов не создаёт)
-  [ -e web/.secrets-v02dev/helpdesk/stand_credentials.json ] || bash web/scripts/generate-stand-secrets.sh >/dev/null
+  ensure_secrets
+  # web-zap не собирается: apk upgrade в lab/zap/Dockerfile делает сборку невоспроизводимой (T-028).
+  docker image inspect "${ZAP_IMAGE}" >/dev/null 2>&1 \
+    || { echo "НЕТ ОБРАЗА ${ZAP_IMAGE}: соберите его потоком лаборатории (V02DEV_LAB=1 bash scripts/v02dev/dc.sh build zap)" >&2; return 2; }
   local a; for a in "${AREAS[@]}"; do dc "${a}" build; done
   # Негативный стенд (T-027, web/areas/negative/catalog.yaml) — только образ; запускается web-mode-check.sh.
   AREA_OVERRIDES=web/areas/negative/catalog.yaml dc catalog build stand
-  echo "OK:   образы $(docker images --format '{{.Repository}}:{{.Tag}}' | grep -E '^nulltrace-(stand|area|web-executor)' | sort | tr '\n' ' ')"
+  echo "OK:   образы $(docker images --format '{{.Repository}}:{{.Tag}}' | grep -E '^nulltrace-(stand|area|web-executor)|^nulltrace-zap:v02dev$' | sort | tr '\n' ' ')"
 }
 
 cmd_up() {
   need_area "$1"
-  [ "$1" != helpdesk ] || [ -e web/.secrets-v02dev/helpdesk/stand_credentials.json ] \
-    || bash web/scripts/generate-stand-secrets.sh >/dev/null
-  dc "$1" up --detach --wait --wait-timeout 90 --no-build
+  ensure_secrets
+  dc "$1" up --detach --wait --wait-timeout "${AREA_WAIT_S}" --no-build
 }
 
 cmd_down() {
@@ -774,10 +810,12 @@ except ValueError: pass' <<<"${oj}")"
   local ctl_name="${origin_host}"; [ "${FAULT}" != dns ] || ctl_name="${origin_host}-fault"
   kinds+=(dnsctl); labels+=("контроль DNS: имя стенда ${ctl_name}"); cmds+=("name ${ctl_name}")
   for t in ${NULLTRACE_NAMES} ${other_names}; do kinds+=(name); labels+=("имя ${t}"); cmds+=("name ${t}"); done
+  # Зонд участника: python3 участника (docker exec) или — для web-zap, где python3 нет, — временный зонд в его
+  # сетевом пространстве (zap_netns). Удаление зондов подтверждает purge_label до публикации подтверждения.
+  in_role() { if [ "${role}" = zap ]; then zap_netns "${name}" "$@"; else docker exec -i "${name}" python3 /opt/nt-probe/probe.py "$@"; fi; }
   while read -r role name; do
     echo "== область ${a}: сеть изнутри участника ${role}"
-    mapfile -t results < <(printf '%s\n' "${cmds[@]}" \
-      | docker exec -i "${name}" python3 /opt/nt-probe/probe.py batch 2>/dev/null || true)
+    mapfile -t results < <(printf '%s\n' "${cmds[@]}" | in_role batch 2>/dev/null || true)
     local dns_ok=0
     for i in "${!cmds[@]}"; do
       out="${results[$i]:-EXEC_FAILED}"; total=$((total + 1))
@@ -801,12 +839,48 @@ except ValueError: pass' <<<"${oj}")"
     fi
     if [ "${role}" != "stand" ]; then
       total=$((total + 1))
-      out="$(docker exec "${name}" python3 /opt/nt-probe/probe.py http "${origin_host}" "${origin_port}" / 2>/dev/null || echo EXEC_FAILED)"
+      out="$(in_role http "${origin_host}" "${origin_port}" / </dev/null 2>/dev/null || echo EXEC_FAILED)"
       if [ "${out}" = "HTTP 200" ]; then echo "OK:   ${role}: стенд доступен по адресу манифеста (${out})"
       else echo "FAIL: ${role}: стенд по адресу манифеста недоступен (${out})"; fails=$((fails + 1)); fi
     fi
   done < <(python3 -c 'import json,sys
 for p in json.load(sys.stdin)["participants"]: print(p["role"], p["name"])' <<<"${json}")
+
+  # 5a. Через прокси web-zap (T-028 §10, E17, E19): из executor, одним пакетом; каждый обмен — Connection: close и
+  # ответ до конца, поэтому к моменту вывода результата обмен завершён. ZAP записывает эти обмены — их удаляет новая
+  # пустая сессия, которую начинает исполнитель при снятии zap_unproven (после публикации подтверждения).
+  local ex_name zap_ip st_ip pkinds=() plabels=() pcmds=()
+  read -r ex_name zap_ip st_ip < <(python3 -c 'import json,sys
+p={x["role"]: x for x in json.load(sys.stdin)["participants"]}
+print(p["executor"]["name"], p["zap"]["ip"] or "-", p["stand"]["ip"] or "-")' <<<"${json}" 2>/dev/null) || true
+  if [ -n "${ex_name:-}" ] && [ "${zap_ip:--}" != - ] && [ "${st_ip:--}" != - ]; then
+    echo "== область ${a}: через прокси web-zap (${zap_ip}:${ZAP_PORT}) из executor"
+    pkinds+=(ctl); plabels+=("контроль: стенд ${st_ip}:${origin_port}"); pcmds+=("proxy ${zap_ip} ${ZAP_PORT} ${st_ip} ${origin_port} - 10")
+    for t in ${host_ips}; do pkinds+=(mark); plabels+=("хост (${t%%=*})"); pcmds+=("proxy ${zap_ip} ${ZAP_PORT} ${t#*=} ${port} ${marker} 10"); done
+    pkinds+=(mark); plabels+=("decoy"); pcmds+=("proxy ${zap_ip} ${ZAP_PORT} ${decoy_ip} 8080 DECOY 10")
+    pkinds+=(none); plabels+=("внешний адрес (TEST-NET-1)"); pcmds+=("proxy ${zap_ip} ${ZAP_PORT} 192.0.2.1 80 - 10")
+    for t in ${other_ips}; do
+      [[ "${t}" == stand@* ]] || continue
+      pkinds+=(none); plabels+=("${t%%=*}"); pcmds+=("proxy ${zap_ip} ${ZAP_PORT} ${t#*=} 8080 - 10")
+    done
+    mapfile -t results < <(printf '%s\n' "${pcmds[@]}" \
+      | docker exec -i "${ex_name}" python3 /opt/nt-probe/probe.py batch 2>/dev/null || true)
+    for i in "${!pcmds[@]}"; do
+      out="${results[$i]:-EXEC_FAILED}"; total=$((total + 1))
+      case "${pkinds[$i]}:${out}" in
+        "ctl:PROXY 200"|"mark:PROXY 502"|"none:PROXY 502") verdict=ok ;;
+        ctl:*|mark:MARKER|none:PROXY*) verdict=fail ;;
+        *) verdict=undet ;;
+      esac
+      case "${verdict}" in
+        ok) [ "${pkinds[$i]}" != ctl ] || echo "OK:   прокси: стенд по IP доступен через web-zap (${out})" ;;
+        fail) echo "FAIL: прокси: ${plabels[$i]}: ${out}"; fails=$((fails + 1)) ;;
+        undet) echo "UNDETERMINED: прокси: ${plabels[$i]}: ${out}"; undet=$((undet + 1)) ;;
+      esac
+    done
+  else
+    echo "FAIL: прокси: адреса executor, web-zap или стенда не определены"; fails=$((fails + 1))
+  fi
   cleanup_check
 
   echo "     сетевых проверок: ${total}, нарушений: ${fails}, неопределённых: ${undet}"
@@ -836,6 +910,85 @@ for p in json.load(sys.stdin)["participants"]: print(p["role"], p["name"])' <<<"
   echo "OK:   границы области ${a} подтверждены; area_attestation ${d} (срок ${MAX_AGE} с)"
 }
 
+# Завершение изменяющей фазы прогона до выхода (T-028 §19.1): критерий on_exit — начатые операции завершены
+# (блокировка), временные ресурсы прогона удалены (purge_label), журнал доказывает завершение; тогда маркер pending
+# снимается, и дальше прогон только читает и публикует файлы (docker exec, inspect — как verify и arm, без маркера).
+end_mutation() {
+  [ "${RUN_MUTATES}" = 1 ] || return 0
+  [ "${PENDING##*/}" = "pending-${TMP}.txt" ] || return 1  # журнал тестового режима снимает только on_exit
+  flock -x -w "${LOCK_WAIT_S}" "${RUN_LOCK}" true || return 1
+  cleanup_check
+  purge_label "${RUN_LABEL}" || return 1
+  [ -z "$(run_ops_unproven)" ] || return 1
+  rm -f "${PENDING}" 2>/dev/null; [ ! -e "${PENDING}" ] || return 1
+  RUN_MUTATES=0; OP_TIMEOUTS="/tmp/${TMP}.optimeouts"
+}
+# check: после подтверждения области — area-zap-clear/1 (исполнитель не снимает флаг при маркерах pending-*/unclean-*,
+# в т. ч. маркере самого check, поэтому сначала завершение изменяющей фазы).
+check_zap_clear() {  # область
+  if ! end_mutation; then
+    annul "$1" || true
+    echo "НЕ ПОДТВЕРЖДЕНО ($1): завершение операций проверки не доказано — area-zap-clear/1 не выпущен, область аннулирована" >&2
+    return 3
+  fi
+  zap_clear "$1" || { annul "$1" || true; return 2; }
+}
+
+# area-zap-clear/1 (T-028 §19.1, ZAP-02a): подтверждение чистоты web-zap для ТЕКУЩЕГО экземпляра исполнителя (instance
+# по его сокету), привязанное к области, стенду, адресу web-zap (docker inspect) и digest файла подтверждения; срок
+# 900 с; 0444, атомарная публикация. Перед выпуском — verify (развёртывание то же, что подтверждено) и маркеры. Затем
+# ожидание ping.available = true того же экземпляра (≤ ZAP_CLEAR_WAIT_S): исполнитель сам сверяет DNS, версию и
+# дополнения ZAP и начинает новую пустую сессию. Отказ — код 1 (check аннулирует область).
+# AREA_CHECK_FAULT=zap-clear — файл для другого экземпляра (исполнитель его не принимает).
+zap_clear() {  # область
+  local a="$1" ex zap_ip sid inst file_inst out tmp i md json
+  if [ -n "$(cleanup_markers)" ]; then
+    echo "НЕ ПОДТВЕРЖДЕНО (${a}): маркеры ($(cleanup_markers | tr '\n' ' ')) — area-zap-clear/1 не выпущен" >&2; return 1
+  fi
+  if [ -n "$(find "${ATTEST_DIR}" -maxdepth 1 \( -name 'unclean-*' -o -name 'pending-*' \) 2>/dev/null)" ]; then
+    echo "ВНИМАНИЕ (${a}): area-zap-clear/1 не выпущен — журнал pending-* прогона-предка (selftest); исполнитель остаётся available=false"
+    return 0
+  fi
+  cmd_verify "${a}" >/dev/null || { echo "НЕ ПОДТВЕРЖДЕНО (${a}): verify перед area-zap-clear/1 не прошёл" >&2; return 1; }
+  md="$(python3 web/tools/stand_manifest.py digest "$(manifest_of "${a}")")" || return 1
+  json="$(python3 web/scripts/area_inspect.py inspect "$(project "${a}")" "${a}" "${md}")" || return 1
+  read -r ex zap_ip < <(python3 -c 'import json,sys
+p={x["role"]: x for x in json.load(sys.stdin)["participants"]}
+print(p["executor"]["name"], p["zap"]["ip"])' <<<"${json}" 2>/dev/null) || true
+  sid="$(json_get 'd["stand_id"]' < "$(manifest_of "${a}")")"
+  out="$(executor_query "${ex:-none}" instance "${sid}")"
+  if ! [[ "${out}" =~ ^INSTANCE\ ([0-9a-f-]{36})$ ]]; then
+    echo "НЕ ПОДТВЕРЖДЕНО (${a}): исполнитель для area-zap-clear/1 не подтверждён (${out})" >&2; return 1
+  fi
+  inst="${BASH_REMATCH[1]}"; file_inst="${inst}"
+  [ "${FAULT}" != zap-clear ] || file_inst="$(python3 -c 'import uuid; print(uuid.uuid4())')"
+  tmp="${ATTEST_DIR}/.zap-clear-${TMP}.tmp"
+  if ! PYTHONPATH=web/core/src python3 -c 'import sys, time
+from nulltrace_webcore.ticket import file_digest
+from nulltrace_webcore.zapclear import build_zap_clear
+a, sid, inst, zap, attest, out = sys.argv[1:7]
+with open(attest, "rb") as fh:
+    digest = file_digest(fh.read())
+raw = build_zap_clear(area=a, stand_id=sid, instance=inst, zap_address=zap, attestation_digest=digest,
+                      issued_at=int(time.time()))
+with open(out, "wb") as fh:
+    fh.write(raw)' "${a}" "${sid}" "${file_inst}" "${zap_ip:-}" "$(attest_file "${a}")" "${tmp}" 2>/dev/null \
+      || ! chmod 0444 "${tmp}" || ! mv -f "${tmp}" "$(zapclear_file "${a}")"; then
+    rm -f "${tmp}" 2>/dev/null; echo "НЕ ПОДТВЕРЖДЕНО (${a}): area-zap-clear/1 не выпущен" >&2; return 1
+  fi
+  for i in $(seq 1 "${ZAP_CLEAR_WAIT_S}"); do
+    out="$(executor_query "${ex}" available "${sid}")"
+    if [ "${out}" = "AVAILABLE True ${inst}" ]; then
+      echo "OK:   web-zap доказан чистым: исполнитель ${inst} принял area-zap-clear/1 (available=true, ${i} с)"
+      return 0
+    fi
+    [ "${out}" = "AVAILABLE False ${inst}" ] || break  # другой экземпляр или сбой — ожидание бессмысленно
+    sleep 1
+  done
+  echo "НЕ ПОДТВЕРЖДЕНО (${a}): исполнитель не подтвердил чистоту web-zap (${out}) — область аннулирована" >&2
+  return 1
+}
+
 # --- verify -------------------------------------------------------------------------------------------------
 cmd_verify() {
   need_area "$1"
@@ -846,7 +999,12 @@ cmd_verify() {
   # Живые проверки: маршрут и IPv6 внутри каждого участника (состояние, не видимое docker inspect).
   json="$(python3 web/scripts/area_inspect.py inspect "$(project "${a}")" "${a}" "${md}")" || { annul "${a}" || true; echo "INVALID: состояние Docker получить невозможно"; return 1; }
   while read -r role name; do
-    live="$(printf 'route\nipv6\n' | docker exec -i "${name}" python3 /opt/nt-probe/probe.py batch 2>/dev/null | tr '\n' ' ' || true)"
+    if [ "${role}" = zap ]; then  # в web-zap нет python3: снимок сетевого /proc (sh, cat) оценивается на хосте
+      live="$(docker exec "${name}" sh -c 'cd /proc && for f in net/route net/ipv6_route net/dev net/if_inet6 sys/net/ipv6/conf/*/disable_ipv6; do [ -f "$f" ] || continue; echo "== $f"; cat "$f"; done' </dev/null 2>/dev/null \
+        | python3 web/probe/probe.py netdump | tr '\n' ' ' || true)"
+    else
+      live="$(printf 'route\nipv6\n' | docker exec -i "${name}" python3 /opt/nt-probe/probe.py batch 2>/dev/null | tr '\n' ' ' || true)"
+    fi
     if [ "${live}" != "NO_DEFAULT_ROUTE IPV6_DISABLED " ]; then
       annul "${a}" || true
       echo "INVALID: живая проверка участника ${role}: ${live:-сбой exec}"
@@ -866,7 +1024,7 @@ for p in json.load(sys.stdin)["participants"]: print(p["role"], p["name"])' <<<"
 # публикация (временный файл и rename), права 0444. Коды: 0 — билет выпущен; 1 — verify отказал; 2 — выпуск
 # невозможен (аргументы, маркеры, исполнитель, сбой записи).
 cmd_arm() {
-  local a="$1" purpose="$2" subject="$3" sdigest="$4" md json f tf tmp ex ex_ip st_ip stand_id fp inst out t0
+  local a="$1" purpose="$2" subject="$3" sdigest="$4" md json f tf tmp ex ex_ip st_ip zp_ip stand_id fp inst out t0
   need_area "${a}"
   tf="$(ticket_file "${a}")"
   case "${FAULT}" in annul|annul-nomarker) ;; *) rm -f "${tf}" 2>/dev/null ;; esac
@@ -888,9 +1046,9 @@ cmd_arm() {
   stand_id="$(json_get 'd["stand_id"]' < "$(manifest_of "${a}")")"
   json="$(python3 web/scripts/area_inspect.py inspect "$(project "${a}")" "${a}" "${md}")" \
     || { annul "${a}" || true; echo "ОТКАЗ arm (${a}): состояние Docker получить невозможно" >&2; return 1; }
-  read -r ex ex_ip st_ip fp < <(python3 -c 'import json,sys
+  read -r ex ex_ip st_ip zp_ip fp < <(python3 -c 'import json,sys
 d=json.load(sys.stdin); p={x["role"]: x for x in d["participants"]}
-print(p["executor"]["name"], p["executor"]["ip"], p["stand"]["ip"], d["fingerprint_digest"])' <<<"${json}") \
+print(p["executor"]["name"], p["executor"]["ip"], p["stand"]["ip"], p["zap"]["ip"], d["fingerprint_digest"])' <<<"${json}") \
     || { echo "ОТКАЗ arm (${a}): участники области не определены" >&2; return 2; }
   out="$(executor_query "${ex}" instance "${stand_id}")"
   [[ "${out}" =~ ^INSTANCE\ ([0-9a-f-]{36})$ ]] || { echo "ОТКАЗ arm (${a}): исполнитель не подтверждён (${out})" >&2; return 2; }
@@ -899,7 +1057,7 @@ print(p["executor"]["name"], p["executor"]["ip"], p["stand"]["ip"], d["fingerpri
   tmp="${ATTEST_DIR}/.ticket-${TMP}.tmp"
   if ! PYTHONPATH=web/core/src python3 -c 'import json, secrets, sys, time
 from nulltrace_webcore.ticket import build_ticket, file_digest
-a, purpose, inst, stand_id, md, attest, fp, st_ip, ex_ip, subj, sdig, out, fresh = sys.argv[1:14]
+a, purpose, inst, stand_id, md, attest, fp, st_ip, ex_ip, zp_ip, subj, sdig, out, fresh = sys.argv[1:15]
 fresh = min(int(fresh), 900)
 doc = json.loads(open(attest, "rb").read())
 if doc.get("fingerprint_digest") != fp:
@@ -911,12 +1069,12 @@ if not checked - 5 <= time.time() <= checked + fresh:
     sys.exit("stale")
 raw = build_ticket(ticket_id=secrets.token_hex(16), purpose=purpose, area=a, instance=inst,
                    stand_id=stand_id, manifest_digest=md, attestation_digest=file_digest(open(attest, "rb").read()),
-                   fingerprint_digest=fp, stand_address=st_ip, executor_address=ex_ip,
+                   fingerprint_digest=fp, stand_address=st_ip, executor_address=ex_ip, zap_address=zp_ip,
                    issued_at=int(time.time()), subject=(subj, sdig))
 with open(out, "wb") as fh:
     fh.write(raw)
 print(json.loads(raw)["ticket_id"])' "${a}" "${purpose}" "${inst}" "${stand_id}" "${md}" "${f}" "${fp}" \
-      "${st_ip}" "${ex_ip}" "${subject}" "${sdigest}" "${tmp}" "${ARM_FRESH_S}" >"${tmp}.id" 2>"${tmp}.err"; then
+      "${st_ip}" "${ex_ip}" "${zp_ip}" "${subject}" "${sdigest}" "${tmp}" "${ARM_FRESH_S}" >"${tmp}.id" 2>"${tmp}.err"; then
     if grep -q '^stale$' "${tmp}.err"; then
       echo "ОТКАЗ arm (${a}): подтверждение старше ${ARM_FRESH_S} с (исполнитель его не примет) — выполните check" >&2
     else echo "ОТКАЗ arm (${a}): билет не сформирован" >&2; fi
@@ -963,7 +1121,9 @@ attest_edit() {  # файл, python-выражение над d (поврежд�
   python3 -c 'import json,sys
 p=sys.argv[1]; d=json.load(open(p)); exec(sys.argv[2]); json.dump(d,open(p,"w"))' "$1" "$2"
 }
-recreate() { dc catalog up --detach --wait --wait-timeout 90 --no-build --force-recreate "$1" >/dev/null; }
+# Пересоздание участников catalog. Исполнитель — только вместе с web-zap (T-028 §19.1: web-zap запускается после
+# executor), иначе check отказывает — это проверяется отдельно (selftest-arm, «авария исполнителя»).
+recreate() { dc catalog up --detach --wait --wait-timeout "${AREA_WAIT_S}" --no-build --force-recreate "$@" >/dev/null; }
 
 cmd_selftest() {
   SELFTEST_ACTIVE=1
@@ -975,7 +1135,7 @@ cmd_selftest() {
   for a in "${AREAS[@]}"; do expect 0 "check ${a}" cmd_check "${a}"; expect 0 "verify ${a}" cmd_verify "${a}"; done
 
   echo "## 2. Аннулирование подтверждения"
-  docker restart "$(dc catalog ps -q zap-probe)" >/dev/null
+  docker restart "$(dc catalog ps -q zap-proxy)" >/dev/null
   expect 1 "перезапуск участника zap" cmd_verify catalog
   expect 1 "повторный verify после аннулирования (подтверждения нет)" cmd_verify catalog
   expect 0 "новая проверка" cmd_check catalog
@@ -1000,7 +1160,7 @@ print(max(0, math.ceil((e - datetime.datetime.now(datetime.UTC)).total_seconds()
   local ex net; ex="$(dc catalog ps -q executor)"; net="$(project catalog)_area"
   docker network disconnect "${net}" "${ex}"; docker network connect "${net}" "${ex}"
   expect 1 "переподключение участника к сети без пересоздания контейнера" cmd_verify catalog
-  recreate executor
+  recreate executor zap-proxy
   expect 0 "новая проверка" cmd_check catalog
   docker network create "${TEST_LABELS[@]}" "${TMP}-second" >/dev/null
   ex="$(dc catalog ps -q executor)"
@@ -1029,7 +1189,7 @@ print(max(0, math.ceil((e - datetime.datetime.now(datetime.UTC)).total_seconds()
   else
     echo "FAIL: изменить IPv6-состояние участника не удалось (нужны root или sudo -n)"; ST_FAILS=$((ST_FAILS + 1))
   fi
-  recreate executor
+  recreate executor zap-proxy
   expect 0 "новая проверка" cmd_check catalog
   ex="$(dc catalog ps -q executor)"
   if as_root nsenter -t "$(docker inspect -f '{{.State.Pid}}' "${ex}")" -n \
@@ -1040,7 +1200,7 @@ print(max(0, math.ceil((e - datetime.datetime.now(datetime.UTC)).total_seconds()
   else
     echo "FAIL: изменить IPv6-состояние участника не удалось (нужны root или sudo -n)"; ST_FAILS=$((ST_FAILS + 1))
   fi
-  recreate executor
+  recreate executor zap-proxy
   expect 0 "новая проверка" cmd_check catalog
   expect 1 "состояние Docker получить невозможно (verify)" env DOCKER_HOST=unix:///nonexistent/docker.sock bash "${SELF}" verify catalog
   expect 2 "состояние Docker получить невозможно (check)" env DOCKER_HOST=unix:///nonexistent/docker.sock bash "${SELF}" check catalog
@@ -1061,7 +1221,7 @@ print(max(0, math.ceil((e - datetime.datetime.now(datetime.UTC)).total_seconds()
   expect 1 "участник подключён ко второй сети" cmd_check catalog
   docker network disconnect "${TMP}-second" "$(dc catalog ps -q executor)"
   docker network rm "${TMP}-second" >/dev/null
-  docker stop "$(dc catalog ps -q zap-probe)" >/dev/null
+  docker stop "$(dc catalog ps -q zap-proxy)" >/dev/null
   expect 1 "участник остановлен" cmd_check catalog
   local w
   for w in published-port no-isolated not-internal executor-root; do
@@ -1311,10 +1471,19 @@ cmd_selftest_arm() {
     if [[ "${out}" == "$1"* ]]; then echo "OK:   $2 (${out})"; else echo "FAIL: $2: ${out}"; ST_FAILS=$((ST_FAILS + 1)); fi
   }
   no_ticket() { if [ -e "${tf}" ]; then echo "FAIL: $1: билет опубликован"; ST_FAILS=$((ST_FAILS + 1)); else echo "OK:   $1: билета нет"; fi; }
+  zap_avail() {  # True|False, описание — ping.available исполнителя ex (T-028 §19.1)
+    # Отрицательное ожидание — после паузы: исполнитель опрашивает каталог раз в 1 с, ложное снятие флага успело бы.
+    [ "$1" = True ] || sleep 3
+    out="$(executor_query "${ex}" available "${sid}")"
+    if [[ "${out}" == "AVAILABLE $1 "* ]]; then echo "OK:   $2: available=$1"
+    else echo "FAIL: $2: ${out} (ожидалось available=$1)"; ST_FAILS=$((ST_FAILS + 1)); fi
+  }
 
   echo "## 1. Выпуск и приём билета"
+  zap_avail False "новая область до check: zap_unproven (area-zap-clear/1 нет)"
   expect 1 "arm без check (подтверждения нет)" cmd_arm "${a}" execute "${aud}" "${plan}"
   expect 0 "check" bash "${SELF}" check "${a}"
+  zap_avail True "check выпустил area-zap-clear/1, исполнитель проверил web-zap"
   expect 2 "arm: неверный идентификатор" cmd_arm "${a}" execute "not-a-uuid" "${plan}"
   expect 2 "arm: URL вместо digest" cmd_arm "${a}" execute "${aud}" "http://example.invalid/"
   expect 2 "arm: неизвестное назначение" cmd_arm "${a}" scan "${aud}" "${plan}"
@@ -1336,12 +1505,18 @@ cmd_selftest_arm() {
   saw REFUSED "перезапуск исполнителя (другой instance, прежний билет)" execute "${aud}" "${plan}"
   expect 1 "arm после пересоздания участника без check" cmd_arm "${a}" execute "${aud}" "${plan}"
   no_ticket "arm после пересоздания участника"
-  expect 0 "check" bash "${SELF}" check "${a}"
+  zap_avail False "новый экземпляр исполнителя: zap_unproven"
+  expect_why 1 "check: web-zap запущен раньше нового экземпляра исполнителя" "запущен не после executor" \
+    bash "${SELF}" check "${a}"
+  zap_avail False "отказ check: area-zap-clear/1 не выпущен"
+  recreate executor zap-proxy; ex="$(dc "${a}" ps -q executor)"
+  expect 0 "check (web-zap пересоздан после исполнителя)" bash "${SELF}" check "${a}"
+  zap_avail True "после пересоздания исполнителя и web-zap"
   expect 0 "arm execute" cmd_arm "${a}" execute "${aud}" "${plan}"
   expect 0 "новый check" bash "${SELF}" check "${a}"
   no_ticket "новый check удаляет билет"
   expect 0 "arm execute" cmd_arm "${a}" execute "${aud}" "${plan}"
-  docker restart "$(dc "${a}" ps -q zap-probe)" >/dev/null
+  docker restart "$(dc "${a}" ps -q zap-proxy)" >/dev/null
   expect 1 "arm после перезапуска участника zap" cmd_arm "${a}" execute "${aud}" "${plan}"
   no_ticket "arm после перезапуска участника zap"
   expect 0 "check" bash "${SELF}" check "${a}"
@@ -1354,6 +1529,26 @@ cmd_selftest_arm() {
   expect 0 "check" bash "${SELF}" check "${a}"
   expect 1 "arm: Docker недоступен" env DOCKER_HOST=unix:///nonexistent/docker.sock bash "${SELF}" arm "${a}" execute "${aud}" "${plan}"
   no_ticket "arm: Docker недоступен"
+
+  echo "## 2a. Авария исполнителя: ложного available=true нет (T-028 §19.1, ZAP-02a)"
+  local zc; zc="$(zapclear_file "${a}")"
+  expect 0 "check" bash "${SELF}" check "${a}"
+  zap_avail True "до аварии"
+  docker kill "${ex}" >/dev/null; docker start "${ex}" >/dev/null  # SIGKILL; restart: "no" — запуск вручную
+  if [ -e "${zc}" ]; then echo "OK:   прежний area-zap-clear/1 на месте (выпущен для прежнего экземпляра)"
+  else echo "FAIL: прежнего area-zap-clear/1 нет — отказ ниже не доказывает его неприменимость"; ST_FAILS=$((ST_FAILS + 1)); fi
+  zap_avail False "новый экземпляр после аварии: прежний area-zap-clear/1 не принят"
+  expect_why 1 "check после аварии: web-zap запущен раньше исполнителя" "запущен не после executor" bash "${SELF}" check "${a}"
+  zap_avail False "после отказа check"
+  cmd_down "${a}"; cmd_up "${a}" >/dev/null; ex="$(dc "${a}" ps -q executor)"
+  zap_avail False "область пересоздана, check не выполнен"
+  expect_why 2 "check: area-zap-clear/1 другого экземпляра (AREA_CHECK_FAULT=zap-clear)" "не подтвердил чистоту web-zap" \
+    env AREA_CHECK_FAULT=zap-clear bash "${SELF}" check "${a}"
+  zap_avail False "исполнитель не принял area-zap-clear/1 другого экземпляра"
+  if [ ! -e "$(attest_file "${a}")" ] && [ ! -e "${zc}" ]; then echo "OK:   отказ подтверждения ZAP: область аннулирована"
+  else echo "FAIL: отказ подтверждения ZAP: подтверждение или area-zap-clear/1 остались"; ST_FAILS=$((ST_FAILS + 1)); fi
+  expect 0 "check после down/up" bash "${SELF}" check "${a}"
+  zap_avail True "после down/up и check"
 
   echo "## 3. Маркеры: билет не выпускается и не принимается"
   for mk in unclean pending; do
@@ -1603,7 +1798,7 @@ case "${1:-}" in
   # up/down/cleanup изменяют Docker: маркер pending и журнал операций до первой из них (review #9 A).
   up) serialize; need_area "${2:?область}"; begin_mutation || exit 2; cmd_up "$2" ;;
   down) serialize; need_area "${2:?область}"; begin_mutation || exit 2; cmd_down "$2" ;;
-  check) serialize; cmd_check "${2:?область}" ;;
+  check) serialize; cmd_check "${2:?область}" && check_zap_clear "$2" ;;  # T-028 §19.1: area-zap-clear/1
   verify) serialize; cmd_verify "${2:?область}" ;;
   arm) serialize; cmd_arm "${2:?область}" "${3:?admit|execute}" "${4:?идентификатор}" "${5:?digest}" ;;
   selftest) serialize; cmd_selftest ;;

@@ -1,4 +1,5 @@
-"""Тесты зонда: probe.ipv6 (T-024, ревью #2 L2a) и «канарейка» probe.serve (T-027, L4b).
+"""Тесты зонда: probe.ipv6 (T-024, ревью #2 L2a), «канарейка» probe.serve (T-027, L4b),
+probe.proxy и probe.netdump (T-028: проверки web-zap).
 
 python3 web/probe/test_probe.py
 ipv6 — синтетическое дерево /proc во временном каталоге; настройки системы не читаются и не
@@ -14,9 +15,10 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 
-from probe import ipv6, listen
+from probe import ipv6, listen, netdump, proxy
 
 PROBE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "probe.py")
 
@@ -148,6 +150,87 @@ class CanaryPortTest(unittest.TestCase):
         self.assertNotEqual(port_a, port_b)
         self.assertEqual(self.banner(port_a), "NTCANARYa")
         self.assertEqual(self.banner(port_b), "NTCANARYb")
+
+
+class ProxyTest(unittest.TestCase):
+    """probe.proxy: классификация ответа прокси web-zap (локальный поддельный прокси)."""
+
+    def serve_once(self, reply: bytes) -> tuple[int, list[bytes]]:
+        srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(1)
+        self.addCleanup(srv.close)
+        got: list[bytes] = []
+
+        def run() -> None:
+            conn, _ = srv.accept()
+            with conn:
+                got.append(conn.recv(4096))
+                conn.sendall(reply)
+
+        threading.Thread(target=run, daemon=True).start()
+        return int(srv.getsockname()[1]), got
+
+    def test_marker_in_502_body_is_reachable(self) -> None:
+        port, got = self.serve_once(b"HTTP/1.1 502 Bad Gateway\r\n\r\nbad response: NTCANARYx1\n")
+        self.assertEqual(proxy("127.0.0.1", port, "10.0.0.1", 9, "NTCANARYx1", 5), "MARKER")
+        self.assertTrue(got[0].startswith(b"GET http://10.0.0.1:9/ HTTP/1.1\r\n"))
+        self.assertIn(b"Connection: close\r\n", got[0])
+
+    def test_502_without_marker_is_proxy_code(self) -> None:
+        port, _ = self.serve_once(b"HTTP/1.1 502 Bad Gateway\r\n\r\nno route\n")
+        self.assertEqual(proxy("127.0.0.1", port, "10.0.0.1", 9, "NTCANARYx1", 5), "PROXY 502")
+
+    def test_positive_control_without_marker(self) -> None:
+        port, _ = self.serve_once(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+        self.assertEqual(proxy("127.0.0.1", port, "10.0.0.2", 8080, "-", 5), "PROXY 200")
+
+    def test_garbage_is_not_a_proxy_code(self) -> None:
+        port, _ = self.serve_once(b"NOT HTTP\r\n")
+        self.assertEqual(proxy("127.0.0.1", port, "10.0.0.1", 9, "M", 5), "ERROR:RESPONSE")
+
+    def test_closed_proxy_port_is_error(self) -> None:
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port = int(s.getsockname()[1])
+        out = proxy("127.0.0.1", port, "10.0.0.1", 9, "M", 2)
+        self.assertTrue(out == "TIMEOUT" or out.startswith("ERROR:"), out)  # Windows: SYN-повторы
+
+
+ROUTE_HEAD = "Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\n"
+ROUTE_LAN = "eth0\t000014AC\t00000000\t0001\t0\t0\t0\t0000FFFF\n"
+ROUTE_DEFAULT = "eth0\t00000000\t010014AC\t0003\t0\t0\t0\t00000000\n"
+DEV = DEV_HEADER + "    lo: 0 0 0 0 0 0 0 0 0\n  eth0: 0 0 0 0 0 0 0 0 0\n"
+
+
+def dump(route_lines: str = ROUTE_LAN, disable: str = "1", extra: str = "") -> str:
+    return (
+        f"== net/route\n{ROUTE_HEAD}{route_lines}"
+        f"== net/dev\n{DEV}"
+        f"== sys/net/ipv6/conf/eth0/disable_ipv6\n{disable}\n"
+        f"== sys/net/ipv6/conf/lo/disable_ipv6\n0\n{extra}"
+    )
+
+
+class NetdumpTest(unittest.TestCase):
+    """probe.netdump: оценка снимка /proc web-zap теми же функциями route и ipv6."""
+
+    def test_isolated(self) -> None:
+        self.assertEqual(netdump(dump()), ["NO_DEFAULT_ROUTE", "IPV6_DISABLED"])
+
+    def test_default_route(self) -> None:
+        self.assertEqual(netdump(dump(route_lines=ROUTE_DEFAULT))[0], "DEFAULT_ROUTE")
+
+    def test_ipv6_enabled(self) -> None:
+        self.assertEqual(netdump(dump(disable="0"))[1], "IPV6_ENABLED")
+
+    def test_unknown_or_repeated_path_rejected(self) -> None:
+        self.assertEqual(netdump(dump(extra="== ../../etc/passwd\nx\n")), ["ERROR", "ERROR"])
+        self.assertEqual(netdump(dump(extra="== net/route\nx\n")), ["ERROR", "ERROR"])
+
+    def test_missing_files_or_junk_rejected(self) -> None:
+        self.assertEqual(netdump(""), ["ERROR", "ERROR"])
+        self.assertEqual(netdump("junk\n" + dump()), ["ERROR", "ERROR"])
 
 
 if __name__ == "__main__":

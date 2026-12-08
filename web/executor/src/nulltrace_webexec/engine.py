@@ -60,6 +60,7 @@ class Ticket:
     snapshot: str  # отпечаток проверенного содержимого билета
     stand_address: str | None = None  # ожидаемый IPv4 стенда из проверенного билета
     plan: VerifiedPlan | None = None  # проверенный шлюзом план (review #8: тип без цикла импорта)
+    zap_address: str | None = None  # IPv4 web-zap из проверенного билета (T-028 §3)
 
 
 # Прогон задания: (задание, потреблённый снимок допуска, событие остановки, отчёт о ходе (done,
@@ -122,7 +123,9 @@ class EngineConfig:
     engine_version: str
     stop_grace_s: int
     max_records: int = MAX_RECORDS
-    available: Callable[[], bool] = field(default=lambda: True)  # движок готов, сессия чиста (E1)
+    # Движок готов, сессия чиста (E1); с T-028 — `ZapClearance.available` (§19.1): вызывается под
+    # блокировкой движка, только чтение флага.
+    available: Callable[[], bool] = field(default=lambda: True)
 
 
 class WebEngine:

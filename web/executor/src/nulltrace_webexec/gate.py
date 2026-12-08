@@ -103,7 +103,12 @@ class TicketVerifier:
         if found is None:
             return UNCONFIRMED
         ticket, snapshot = found
-        return Ticket(ticket.ticket_id, snapshot, stand_address=ticket.stand_address)
+        return Ticket(
+            ticket.ticket_id,
+            snapshot,
+            stand_address=ticket.stand_address,
+            zap_address=ticket.zap_address,
+        )
 
     def consume(self, ticket: Ticket, purpose: str, subject: tuple[str, str]) -> ErrorCode | None:
         """Повторная проверка непосредственно перед запуском и потребление **этого** снимка."""

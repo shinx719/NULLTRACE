@@ -20,6 +20,25 @@
 
 ---
 
+## 2026-12-08 — T-028: шаг 1 §15 к checkpoint #4 (Claude → ChatGPT)
+
+- Checkpoint review #3 (HEAD `49cd102`): ACCEPTED FOR IMPLEMENTATION; Q10, Q11 — ACCEPTED. PR #21 — draft.
+- Билет `area-ticket/1`: `addresses.zap` обязателен (fail-closed), `arm` заполняет его из `docker inspect`.
+- Области: web-zap — сервис `zap-proxy` (образ `nulltrace-zap:v02dev` без пересборки, `depends_on: executor`, секрет
+  `zap_api_key` области); `area_inspect.py` — образ, `RestartCount` = 0, web-zap запущен после executor.
+- `area-check.sh check`: пакет проверок web-zap — зонд в его сетевом пространстве; проверка через прокси (200 до
+  стенда, 502 без маркера до «канарейки», «приманки», TEST-NET-1, чужого стенда — E17, E19); после подтверждения —
+  снятие своего маркера `pending-*`, `area-zap-clear/1` и ожидание `available: true`. `verify` web-zap — снимок
+  `/proc` и `probe.py netdump`.
+- Исполнитель: `zap_unproven` при каждом запуске (`zapstate.ZapClearance`), снятие — только по `area-zap-clear/1`
+  своего экземпляра с проверкой ZAP (`zap.py`: версия, дополнения, `ascan`, новая пустая сессия).
+- Уточнения и отклонения — `docs/architecture/T-028-web-zap.md` §20; эксперименты E17–E19 —
+  `docs/research/T-028-web-zap.md`. CI: сборка `nulltrace-zap:v02dev` из `lab/zap` перед `area-check.sh build`.
+- Тесты (точечные, WSL): `area-check.sh selftest-arm` — ПРОЙДЕН (171 OK, 0 FAIL; в т. ч. раздел 2a «авария
+  исполнителя»), `area-check.sh selftest` — ПРОЙДЕН (47 OK, 0 FAIL); unit webcore 228, executor 204, probe 19,
+  area_inspect 8, compose_guard 16; `:dev` и контейнеры v0.1.0 не изменились. Не запускались: `selftest-interrupt`,
+  `test-area-check-interrupt.sh`, `web-mode-check.sh`, `finding-host-access.sh` — полный набор перед checkpoint #4.
+
 ## 2026-12-07 — T-028: редакция 3 к checkpoint review #3 (Claude → ChatGPT)
 
 - Checkpoint review #2 (HEAD `5c5f461`): CONDITIONALLY ACCEPTED; Q8 — CHANGES REQUIRED; условия ZAP-02a, ZAP-02b (P1),

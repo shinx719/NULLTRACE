@@ -1,0 +1,21 @@
+zap=172.20.0.1 srv=172.20.0.2
+api core/view/version -> 200 20B {"version":"2.17.1"}
+## E17. Прокси к недостижимым адресам: нет маршрута, нет узла в подсети, закрытый порт
+proxy http://192.0.2.1:80/x -> ('HTTP/1.1 502 Bad Gateway', 4211, 0.24)
+proxy http://172.20.0.200:8080/x -> ('HTTP/1.1 502 Bad Gateway', 4256, 3.09)
+proxy http://172.20.0.2:9/x -> ('HTTP/1.1 502 Bad Gateway', 4372, 0.02)
+api core/view/numberOfMessages -> 200 24B {"numberOfMessages":"6"}
+messages reply 14714B
+  id=1 type=1 req='GET http://192.0.2.1:80/x HTTP/1.1' ['Host: 192.0.2.1', 'Connection: close'] res='HTTP/1.1 502 Bad Gateway' rtt=112 resBodyLen=4120 keys=['cookieParams', 'id', 'note', 'requestBody', 'requestHeader', 'responseBody', 'responseHeader', 'rtt', 'tags', 'timestamp', 'type']
+  id=2 type=0 req='GET http://192.0.2.1 HTTP/1.1' ['Host: 192.0.2.1', 'Connection: close'] res='HTTP/1.0 0' rtt=0 resBodyLen=0 keys=['cookieParams', 'id', 'note', 'requestBody', 'requestHeader', 'responseBody', 'responseHeader', 'rtt', 'tags', 'timestamp', 'type']
+  id=3 type=1 req='GET http://172.20.0.200:8080/x HTTP/1.1' ['Host: 172.20.0.200:8080', 'Connection: close'] res='HTTP/1.1 502 Bad Gateway' rtt=3061 resBodyLen=4165 keys=['cookieParams', 'id', 'note', 'requestBody', 'requestHeader', 'responseBody', 'responseHeader', 'rtt', 'tags', 'timestamp', 'type']
+  id=4 type=0 req='GET http://172.20.0.200:8080 HTTP/1.1' ['Host: 172.20.0.200:8080', 'Connection: close'] res='HTTP/1.0 0' rtt=0 resBodyLen=0 keys=['cookieParams', 'id', 'note', 'requestBody', 'requestHeader', 'responseBody', 'responseHeader', 'rtt', 'tags', 'timestamp', 'type']
+  id=5 type=1 req='GET http://172.20.0.2:9/x HTTP/1.1' ['Host: 172.20.0.2:9', 'Connection: close'] res='HTTP/1.1 502 Bad Gateway' rtt=1 resBodyLen=4281 keys=['cookieParams', 'id', 'note', 'requestBody', 'requestHeader', 'responseBody', 'responseHeader', 'rtt', 'tags', 'timestamp', 'type']
+  id=6 type=0 req='GET http://172.20.0.2:9 HTTP/1.1' ['Host: 172.20.0.2:9', 'Connection: close'] res='HTTP/1.0 0' rtt=0 resBodyLen=0 keys=['cookieParams', 'id', 'note', 'requestBody', 'requestHeader', 'responseBody', 'responseHeader', 'rtt', 'tags', 'timestamp', 'type']
+## E18. sh и cat в образе ZAP; /proc/net изнутри
+/bin/sh
+Iface	Destination	Gateway 	Flags	RefCnt	Use	Metric	Mask		MTU	Window	IRTT                                                       
+eth0	000014AC	00000000	0001	0	0	0	0000FFFF	0	0	0                                                                               
+1
+0 2026-12-08T03:02:56.583782485Z
+DONE
