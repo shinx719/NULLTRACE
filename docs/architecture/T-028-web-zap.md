@@ -1,5 +1,8 @@
 # T-028 — пассивный анализ web-zap: архитектура и план реализации (редакция 3, PROPOSED)
 
+> Checkpoint review #7 (HEAD `5b474b3`): CONDITIONALLY ACCEPTED — Q16 ACCEPTED, Q17 ACCEPTED WITH CONDITION, Q18
+> CHANGES REQUIRED (ZAP-11, P2). Исправления — **§24** (к повторному checkpoint #7).
+>
 > Checkpoint review #6 (HEAD `1862ad0`): ACCEPTED FOR CONTINUED IMPLEMENTATION — ZAP-09, ZAP-10, Q15 приняты.
 > Шаг 3 §15 и архитектурное уточнение Q16 (недоказанное завершение Runner) — **§23** (к checkpoint #7).
 >
@@ -691,3 +694,51 @@ Checkpoint review #6 (HEAD `1862ad0`): ACCEPTED FOR CONTINUED IMPLEMENTATION —
   `COMPLETED` дополнительно проверяется в точке публикации (`now < T_end`), поэтому успех после срока невозможен;
   отдельный вызов может закончиться до 5 с позже `T_end − R_clean`. Принять как реализацию «min(10 с, остаток)» §9
   или урезать тайм-аут клиента остатком (новый клиент на каждый вызов).
+
+## 24. Исправления по checkpoint review #7: ZAP-11, Q17 (к повторному checkpoint #7)
+
+Checkpoint review #7 (HEAD `5b474b3`): CONDITIONALLY ACCEPTED — Q16 ACCEPTED; Q17 ACCEPTED WITH CONDITION; Q18 CHANGES
+REQUIRED → условие ZAP-11 (P2). §24 имеет приоритет над §23.2 п. 8 и §23.5 (Q18).
+
+### 24.1. ZAP-11: срок вызовов ZAP API (решение Q18)
+
+1. `zap.StageApi` — обёртка `ZapApi` с фазовым сроком `limit(end)` (монотонные часы Runner). Без установленного срока
+   вызов не выполняется (`DeadlineExceededError`, fail-closed).
+2. Тайм-аут каждого вызова — `min(cap, timeout_s, end − now)`, `cap` = `RunnerLimits.api_timeout_s` = 5 с
+   (`zap.API_TIMEOUT_S`; допустимо `0 < cap ≤ 10`). Срок проверяется **до** вызова (`end − now ≤ 0` — вызов не
+   отправляется) и **после** (`now ≥ end` — `DeadlineExceededError`, ответ не используется).
+3. `HttpZapApi.get(timeout_s)` принимает только `0 < timeout_s ≤ 10` (иначе `ZapError`); тело ответа читается частями
+   по 64 КиБ с проверкой общего срока вызова между частями — медленная отдача не продлевает вызов сверх тайм-аута.
+4. Фазы срока в `HttpRunner`:
+   - `init`, пауза между шагами, `wait_passive`, `collect`, DNS после прогона — `work_end = T_end − R_clean`;
+   - ожидание записи шага (`await_record`, D_drain) — `sent_at + drain_s`, **не** урезается `work_end`: доказательство
+     сетевого завершения не прекращается из-за срока стадий; после записи снова `work_end`;
+   - очистка §8 — собственный бюджет `now + RunnerLimits.cleanup_s` (60 с), устанавливается перед `cleanup`
+     независимо от `work_end` и `T_end`.
+5. Итог:
+   - `DeadlineExceededError` в `init` или в стадиях анализа (`wait_passive`, `collect`) — очистка в своём бюджете, затем
+     `FAILED/TIMEOUT` (не `ANALYSIS_FAILED`: `ZapAnalyzer.init`/`collect` пробрасывают это исключение);
+   - исчерпан бюджет D_drain или очистки (`await_record`, `cleanup`) — `ZapUnprovenError` → `retire()` и `Unproven`
+     (Q16);
+   - `COMPLETED` по-прежнему только при `now < T_end` после очистки (ZAP-04a).
+6. Не изменены: ZAP-02b (журнал по началу `sendall`, запись до следующего шага), ZAP-04a, ZAP-07, Q16, D-017, протокол
+   v2, v0.1.0.
+
+### 24.2. Q17 (условие принято)
+
+`stop_grace_s` = 10 с (`__main__.STOP_GRACE_S`) — **срок ожидания подтверждения** остановки (`wait_idle`, завершение
+работы, recovery), а не гарантия физической остановки. Остановка во время шага через web-zap подтверждается только после
+записи ZAP (до D_drain = 60 с) и очистки. Если подтверждения нет за `stop_grace_s`, backend сохраняет неопределённое
+состояние: аудит не завершается, блокировка области не снимается (D-017); восстановление — пересоздание области.
+
+### 24.3. Регрессии ZAP-11
+
+- `test_zap.py` (управляемые часы): тайм-аут урезан остатком (`[5.0, 0.3]`); нет вызова после срока и без срока;
+  срок истёк во время вызова; последовательные вызовы сокращают тайм-аут и прекращаются (`[3.5, 2.5, 1.5, 0.5]`,
+  пятый не отправлен); границы `cap`; `HttpZapApi` отклоняет тайм-аут вне `(0, 10]`; срок внутри `collect` и `init` —
+  `DeadlineExceededError`, не `AnalysisFailedError`; исчерпание бюджета D_drain и очистки — `ZapUnprovenError`.
+- `test_runner.py` (монотонные часы, прокси с фиктивным ZAP): все тайм-ауты вызовов в `(0, 5]`; срок истёк внутри
+  `collect` — `FAILED/TIMEOUT` после очистки, тайм-аут этого вызова < остатка `work_end`, следующий вызов — уже
+  очистка; срок исчерпан до очистки — очистка выполняется (в т. ч. после `T_end`), `FAILED/TIMEOUT`, без `retire`;
+  остановка во время анализа — `STOPPED` после очистки; бюджет очистки исчерпан — `retire` и `Unproven`;
+  доказательство D_drain не урезается сроком стадий.

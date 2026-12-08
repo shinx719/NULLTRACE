@@ -319,7 +319,13 @@ def test_unmatched_record_leaves_termination_unproven(record: dict[str, Any]) ->
 
 def test_await_unproven_when_zap_unavailable() -> None:
     class Down(FakeZap):
-        def get(self, path: str, params: dict[str, str] | None = None, budget: Any = None) -> Any:
+        def get(
+            self,
+            path: str,
+            params: dict[str, str] | None = None,
+            budget: Any = None,
+            timeout_s: float | None = None,
+        ) -> Any:
             raise zap.ZapError("zap api unavailable")
 
     with pytest.raises(zap.ZapUnprovenError):
@@ -578,3 +584,116 @@ def test_folded_location_is_ambiguous() -> None:
     rec["responseHeader"] = rec["responseHeader"].replace("/next\r\n", "/next\r\n http://x\r\n")
     fz.messages[3] = rec
     assert run(fz).steps[1].rd is Redirect.AMBIGUOUS
+
+
+# --- ZAP-11: срок вызовов ZAP API (`StageApi`, управляемые часы) --------------------------------
+
+
+def tick(clock: Clock, seconds: float) -> Any:
+    """Хук фиктивного ZAP: каждый вызов занимает `seconds` по управляемым часам."""
+
+    def hook(_fz: FakeZap, _path: str, _params: dict[str, str]) -> None:
+        clock.t += seconds
+
+    return hook
+
+
+def staged(fz: FakeZap, clock: Clock, end: float, cap: float = zap.API_TIMEOUT_S) -> zap.StageApi:
+    api = zap.StageApi(fz, clock, cap)
+    api.limit(end)
+    return api
+
+
+def test_stage_api_timeout_is_capped_by_remaining_budget() -> None:
+    fz, clock = FakeZap(), Clock()
+    api = staged(fz, clock, end=100.0)
+    api.get("core/view/version")
+    clock.t = 99.7  # короткий остаток перед вызовом
+    api.get("core/view/version")
+    assert fz.timeouts == [zap.API_TIMEOUT_S, pytest.approx(0.3)]
+
+
+def test_stage_api_no_call_after_deadline_or_without_limit() -> None:
+    fz, clock = FakeZap(), Clock()
+    api = zap.StageApi(fz, clock)
+    with pytest.raises(zap.DeadlineExceededError):
+        api.get("core/view/version")  # срок фазы не задан — fail-closed
+    api.limit(1.0)
+    clock.t = 1.0
+    with pytest.raises(zap.DeadlineExceededError):
+        api.get("core/view/version")
+    assert fz.calls == []  # вызова после исчерпания срока нет
+
+
+def test_stage_api_deadline_during_call() -> None:
+    fz, clock = FakeZap(), Clock()
+    fz.hooks.append(tick(clock, 2.0))
+    api = staged(fz, clock, end=1.5)
+    with pytest.raises(zap.DeadlineExceededError):
+        api.get("core/view/version")  # ответ получен после срока
+    assert len(fz.calls) == 1
+
+
+def test_stage_api_sequential_calls_shrink_timeout_and_stop() -> None:
+    fz, clock = FakeZap(), Clock()
+    fz.hooks.append(tick(clock, 1.0))
+    api = staged(fz, clock, end=3.5)
+    for _ in range(3):
+        api.get("core/view/version")
+    with pytest.raises(zap.DeadlineExceededError):
+        api.get("core/view/version")  # остаток 0,5 с: вызов выполнен, срок истёк во время него
+    with pytest.raises(zap.DeadlineExceededError):
+        api.get("core/view/version")  # срок исчерпан: вызова нет
+    assert fz.timeouts == [3.5, 2.5, 1.5, 0.5]  # min(5 с, остаток) перед каждым вызовом
+    assert len(fz.calls) == 4
+
+
+@pytest.mark.parametrize("cap", [0.0, 10.5])
+def test_stage_api_cap_bounds(cap: float) -> None:
+    with pytest.raises(ValueError, match="timeout"):
+        zap.StageApi(FakeZap(), Clock(), cap)
+
+
+@pytest.mark.parametrize("timeout", [0.0, -1.0, 10.5])
+def test_http_api_rejects_timeout_out_of_range(timeout: float) -> None:
+    api = zap.HttpZapApi("10.255.255.1", KEY)
+    with pytest.raises(zap.ZapError, match="timeout"):
+        api.get("core/view/version", timeout_s=timeout)  # отказ до соединения
+
+
+def test_collect_deadline_inside_is_deadline_not_analysis_failed() -> None:
+    fz, clock = FakeZap(), Clock()
+    session(fz)
+    api = staged(fz, clock, end=100.0)
+    an = ZapAnalyzer(api, stand=STAND, port=PORT, host="catalog", sleep=clock.sleep, clock=clock)
+    for entry in JOURNAL:
+        an.await_record(entry, stop_at=5.0)
+    calls = len(fz.calls)
+    api.limit(clock.t + 2.5)
+    fz.hooks.append(tick(clock, 1.0))
+    with pytest.raises(zap.DeadlineExceededError):
+        an.collect(JOURNAL, TEMPLATES)  # третий вызов (остаток 0,5 с) закончился после срока
+    assert len(fz.calls) - calls == 3 and fz.timeouts[-1] == pytest.approx(0.5)
+
+
+def test_init_deadline_is_deadline_not_analysis_failed() -> None:
+    fz, clock = FakeZap(), Clock()
+    fz.hooks.append(tick(clock, 1.0))
+    api = staged(fz, clock, end=2.5)
+    an = ZapAnalyzer(api, stand=STAND, port=PORT, host="catalog", sleep=clock.sleep, clock=clock)
+    with pytest.raises(zap.DeadlineExceededError):
+        an.init()
+    assert "core/action/newSession" not in fz.paths()
+
+
+def test_drain_and_cleanup_budget_exhausted_are_unproven() -> None:
+    fz, clock = FakeZap(), Clock()
+    fz.hooks.append(tick(clock, 1.0))
+    api = staged(fz, clock, end=1.5)
+    an = ZapAnalyzer(api, stand=STAND, port=PORT, host="catalog", sleep=clock.sleep, clock=clock)
+    with pytest.raises(zap.ZapUnprovenError):
+        an.await_record(JOURNAL[0], stop_at=1.5)  # срок D_drain — не доказано
+    api.limit(clock.t + 2.5)
+    with pytest.raises(zap.ZapUnprovenError):
+        an.cleanup()  # бюджет очистки исчерпан — не доказано
+    assert "core/action/newSession" not in fz.paths()

@@ -6,7 +6,9 @@
   без разрешения имён, без системных прокси и **без перенаправлений**: ответ 3xx — отказ, запрос
   с ключом по `Location` не повторяется;
 - ключ API — в заголовке `X-ZAP-API-Key`, не в URL; значение и сырые ответы не журналируются;
-- операции ограничены `ALLOWED_API_PATHS` независимо от состава образа; ответ ≤ 8 МиБ.
+- операции ограничены `ALLOWED_API_PATHS` независимо от состава образа; ответ ≤ 8 МиБ;
+- ZAP-11: тайм-аут вызова — не больше `API_TIMEOUT_MAX_S` (10 с); `StageApi` урезает его остатком
+  срока текущей фазы прогона и проверяет срок до и после каждого вызова.
 
 Очистка сессии (§8, ZAP-07) — `clean_session`: `newSession` выполняется только после доказанного
 простоя (очередь пассивного анализа пуста, выполняющихся задач нет, число сообщений и находок
@@ -48,7 +50,9 @@ EXPECTED_ADDONS = {
     "pscanrules": "79.0.0",
 }
 ZAP_PORT = 8090
-API_TIMEOUT_S = 5.0
+API_TIMEOUT_S = 5.0  # тайм-аут вызова по умолчанию (≤ API_TIMEOUT_MAX_S)
+API_TIMEOUT_MAX_S = 10.0  # §9: тайм-аут вызова API = min(10 с, остаток)
+READ_CHUNK = 65536
 MAX_RESPONSE_BYTES = 8 * 1024 * 1024
 KEY_RE = re.compile(r"[A-Za-z0-9]{32,128}")
 # `lab_runner.zap.ALLOWED_API_PATHS` (пассивный набор T-015) плюс тайм-аут ZAP к стенду (§4.1, §12).
@@ -140,6 +144,11 @@ class LimitExceededError(ZapError):
     """Лимит данных T-015 (§9; при доказанном прекращении) → `FAILED/LIMIT_EXCEEDED`."""
 
 
+class DeadlineExceededError(ZapError):
+    """ZAP-11: срок фазы исчерпан до или во время вызова API. Обычные стадии → `FAILED/TIMEOUT`;
+    в доказательстве прекращения (D_drain) и очистке — `ZapUnprovenError`."""
+
+
 @dataclass
 class Budget:
     """Общий бюджет байтов ответов ZAP на один прогон (T-015)."""
@@ -155,8 +164,57 @@ class Budget:
 
 class ZapApi(Protocol):
     def get(
-        self, path: str, params: dict[str, str] | None = None, budget: Budget | None = None
+        self,
+        path: str,
+        params: dict[str, str] | None = None,
+        budget: Budget | None = None,
+        timeout_s: float | None = None,
     ) -> Any: ...
+
+
+class StageApi:
+    """ZAP-11: вызовы ZAP API прогона в пределах срока текущей фазы (`limit`).
+
+    Фазы задаёт Runner: обычные стадии (§4.1, анализ, сбор) — `T_end − R_clean`; доказательство
+    прекращения — отправка + D_drain; очистка — собственный бюджет. До вызова: срок не исчерпан
+    (иначе вызова нет); тайм-аут вызова = min(`cap`, остаток); после вызова срок проверяется
+    повторно. Исчерпан — `DeadlineExceededError`. Без заданного срока вызовов нет (fail-closed)."""
+
+    def __init__(
+        self,
+        api: ZapApi,
+        clock: Callable[[], float] = time.monotonic,
+        cap: float = API_TIMEOUT_S,
+    ) -> None:
+        if not 0 < cap <= API_TIMEOUT_MAX_S:
+            raise ValueError("ZAP API timeout: 0 < cap <= 10")
+        self._api = api
+        self._clock = clock
+        self._cap = cap
+        self._end: float | None = None
+
+    def limit(self, end: float) -> None:
+        """Срок следующих вызовов (монотонные часы)."""
+        self._end = end
+
+    def get(
+        self,
+        path: str,
+        params: dict[str, str] | None = None,
+        budget: Budget | None = None,
+        timeout_s: float | None = None,
+    ) -> Any:
+        end = self._end
+        if end is None:
+            raise DeadlineExceededError("zap api: no phase deadline")
+        left = end - self._clock()
+        if left <= 0:
+            raise DeadlineExceededError("zap api: deadline before call")
+        cap = self._cap if timeout_s is None else min(self._cap, timeout_s)
+        reply = self._api.get(path, params, budget, timeout_s=min(cap, left))
+        if self._clock() >= end:
+            raise DeadlineExceededError("zap api: deadline during call")
+        return reply
 
 
 # --- транспорт ----------------------------------------------------------------------------------
@@ -198,20 +256,38 @@ class HttpZapApi:
         self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
 
     def get(
-        self, path: str, params: dict[str, str] | None = None, budget: Budget | None = None
+        self,
+        path: str,
+        params: dict[str, str] | None = None,
+        budget: Budget | None = None,
+        timeout_s: float | None = None,
     ) -> Any:
         if path not in ALLOWED_API_PATHS:
             raise ZapError("zap api operation not allowed")
+        timeout = self._timeout if timeout_s is None else timeout_s
+        if not 0 < timeout <= API_TIMEOUT_MAX_S:
+            raise ZapError("zap api timeout out of range")
         query = urllib.parse.urlencode(params or {})
         url = f"{self._base}/JSON/{path}/" + (f"?{query}" if query else "")
         req = urllib.request.Request(url, method="GET")  # noqa: S310 - адрес из подтверждения
         req.add_header("X-ZAP-API-Key", self._key)
+        # Тайм-аут сокета — на каждую операцию; общий срок вызова проверяется между частями ответа.
+        end = time.monotonic() + timeout
         try:
-            with self._opener.open(req, timeout=self._timeout) as resp:
-                data = resp.read(MAX_RESPONSE_BYTES + 1)
+            with self._opener.open(req, timeout=timeout) as resp:
+                data = b""
+                while len(data) <= MAX_RESPONSE_BYTES:
+                    if time.monotonic() >= end:
+                        raise ZapError("zap api timeout")
+                    chunk = resp.read(min(READ_CHUNK, MAX_RESPONSE_BYTES + 1 - len(data)))
+                    if not chunk:
+                        break
+                    data += chunk
         except urllib.error.HTTPError as exc:  # не 2xx, в т. ч. 3xx (ZAP-08)
             exc.close()
             raise ZapError("zap api refused") from None
+        except ZapError:
+            raise
         except (urllib.error.URLError, OSError, ValueError):
             raise ZapError("zap api unavailable") from None
         if len(data) > MAX_RESPONSE_BYTES:
@@ -549,7 +625,7 @@ class ZapAnalyzer:
                     {"contextName": CONTEXT, "booleanInScope": "true"},
                 )
             )
-        except (AnalysisFailedError, ZapUnprovenError):
+        except (AnalysisFailedError, ZapUnprovenError, DeadlineExceededError):
             raise
         except ZapError:
             raise AnalysisFailedError("zap init failed") from None
@@ -613,7 +689,13 @@ class ZapAnalyzer:
             findings = self._alerts(before[1], by_id)
             if totals(self._api) != before:  # п. 10: запись появилась во время чтения
                 raise AnalysisFailedError("zap session changed")
-        except (AnalysisFailedError, LimitExceededError, ProxyTimeoutError, ZapUnprovenError):
+        except (
+            AnalysisFailedError,
+            LimitExceededError,
+            ProxyTimeoutError,
+            ZapUnprovenError,
+            DeadlineExceededError,
+        ):
             raise
         except ZapError:
             raise AnalysisFailedError("zap api failure") from None

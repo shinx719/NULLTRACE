@@ -127,15 +127,21 @@ class FakeZap:
         self.timeout = "20"
         self.calls: list[tuple[str, dict[str, str]]] = []
         self.hooks: list[Hook] = []
+        self.timeouts: list[float | None] = []  # ZAP-11: тайм-аут каждого вызова
 
     def paths(self) -> list[str]:
         return [path for path, _ in self.calls]
 
     def get(
-        self, path: str, params: dict[str, str] | None = None, budget: zap.Budget | None = None
+        self,
+        path: str,
+        params: dict[str, str] | None = None,
+        budget: zap.Budget | None = None,
+        timeout_s: float | None = None,
     ) -> Any:
         args = dict(params or {})
         self.calls.append((path, args))
+        self.timeouts.append(timeout_s)
         for hook in list(self.hooks):
             hook(self, path, args)
         reply = self._reply(path, args)

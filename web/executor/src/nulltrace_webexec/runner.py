@@ -91,6 +91,8 @@ class RunnerLimits:
     poll_s: float = 0.25  # период проверки остановки при ожидании сокета и опроса ZAP
     drain_s: float = zap.D_DRAIN_S  # предел ожидания записи ZAP от отправки запроса (§6)
     clean_reserve_s: float = 30.0  # R_clean: резерв очистки до T_end (§19.4)
+    cleanup_s: float = 60.0  # ZAP-11: бюджет очистки §8 (отдельно от срока стадий, и за T_end)
+    api_timeout_s: float = zap.API_TIMEOUT_S  # тайм-аут вызова ZAP API (≤ 10 с), урезается остатком
 
 
 # Разрешение имени: (имя, срок, с) → IPv4 или None (неверное имя или ответ, ошибка сокета, не одна
@@ -291,8 +293,9 @@ class HttpRunner:
         if stop.is_set():
             return RunReport(State.STOPPED, None, total, 0)  # к ZAP и стенду не обращались
         try:
+            api = zap.StageApi(self._zap_api(zap_address), self._clock, self._limits.api_timeout_s)
             analyzer = zap.ZapAnalyzer(
-                self._zap_api(zap_address),
+                api,
                 stand=address,
                 port=plan.port,
                 host=plan.host,
@@ -300,7 +303,7 @@ class HttpRunner:
                 clock=self._clock,
                 poll_s=self._limits.poll_s,
             )
-            state, error = self._audit(run, analyzer)
+            state, error = self._audit(run, analyzer, api)
         except zap.ZapUnprovenError as exc:
             return self._unproven(run, str(exc))
         except Exception as exc:  # Q16 п. 9: состояние ZAP и обменов не определено
@@ -316,21 +319,29 @@ class HttpRunner:
         log.error("job %s: zap unproven (%s), recreate the area", run.job.audit_id, reason)
         return Unproven(run.total, run.done)
 
-    def _audit(self, run: _Run, analyzer: zap.ZapAnalyzer) -> Outcome:
-        """§4.1–§4.3, §8: инициализация, шаги, анализ, очистка. `ZapUnprovenError` — наружу."""
+    def _audit(self, run: _Run, analyzer: zap.ZapAnalyzer, api: zap.StageApi) -> Outcome:
+        """§4.1–§4.3, §8: инициализация, шаги, анализ, очистка. `ZapUnprovenError` — наружу.
+
+        ZAP-11, фазы срока вызовов API: обычные стадии — `work_end`; доказательство прекращения —
+        отправка + D_drain (`_steps`); очистка — собственный бюджет `cleanup_s` от её начала, даже
+        если срок стадий исчерпан (§19.4)."""
+        api.limit(run.work_end)
         try:
             analyzer.init()
         except zap.AnalysisFailedError:
             log.warning("job %s: zap initialization failed", run.job.audit_id)
             outcome: Outcome = (State.FAILED, ResultError.ANALYSIS_FAILED)  # запросов не было
+        except zap.DeadlineExceededError:
+            outcome = State.FAILED, ResultError.TIMEOUT  # запросов к стенду не было
         else:
-            outcome = self._steps(run, analyzer) or self._analyze(run, analyzer)
+            outcome = self._steps(run, analyzer, api) or self._analyze(run, analyzer, api)
+        api.limit(self._clock() + self._limits.cleanup_s)
         analyzer.cleanup()  # прекращение доказано для всего журнала (§6, §8)
         if outcome[0] is State.COMPLETED and self._clock() >= run.t_end:
             return State.FAILED, ResultError.TIMEOUT  # §19.4: точка публикации после очистки
         return outcome
 
-    def _steps(self, run: _Run, analyzer: zap.ZapAnalyzer) -> Outcome | None:
+    def _steps(self, run: _Run, analyzer: zap.ZapAnalyzer, api: zap.StageApi) -> Outcome | None:
         """Шаги через прокси; None — все шаги выполнены. Каждый отправленный запрос доказан
         записью ZAP до следующего шага и до возврата (§19.2)."""
         limits, plan = self._limits, run.plan
@@ -370,7 +381,10 @@ class HttpRunner:
             if sent_at:  # `sendall` начат: запрос в журнале, запись ZAP обязательна
                 entry = zap.SentRequest(step.ordinal, step.method, step.path, step.template, code)
                 run.journal.append(entry)
-                analyzer.await_record(entry, sent_at[0] + limits.drain_s)
+                drain_end = sent_at[0] + limits.drain_s  # не урезается сроком стадий (§6)
+                api.limit(drain_end)
+                analyzer.await_record(entry, drain_end)
+                api.limit(run.work_end)
             if failure is not None:
                 if failure[1] is ResultError.STEP_FAILED:
                     log.warning("job %s: step %d failed", run.job.audit_id, step.ordinal)
@@ -382,8 +396,9 @@ class HttpRunner:
                 return State.FAILED, ResultError.STEP_FAILED
         return None
 
-    def _analyze(self, run: _Run, analyzer: zap.ZapAnalyzer) -> Outcome:
-        """§4.2 пп. 3–5: пассивный анализ, строгая проверка, DNS после прогона."""
+    def _analyze(self, run: _Run, analyzer: zap.ZapAnalyzer, api: zap.StageApi) -> Outcome:
+        """§4.2 пп. 3–5: пассивный анализ, строгая проверка, DNS после прогона — до `work_end`."""
+        api.limit(run.work_end)
         try:
             if not analyzer.wait_passive(run.stop, run.work_end):
                 return (
@@ -398,6 +413,9 @@ class HttpRunner:
             observations = analyzer.collect(run.journal, templates)
         except zap.ZapUnprovenError:
             raise
+        except zap.DeadlineExceededError:
+            log.warning("job %s: analysis deadline exceeded", run.job.audit_id)
+            return State.FAILED, ResultError.TIMEOUT
         except zap.ProxyTimeoutError:
             return State.FAILED, ResultError.STEP_FAILED
         except zap.LimitExceededError:

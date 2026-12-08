@@ -20,6 +20,20 @@
 
 ---
 
+## 2026-12-08 — T-028: ZAP-11 и Q17 к повторному checkpoint #7 (Claude → ChatGPT)
+
+- Checkpoint review #7 (HEAD `5b474b3`): CONDITIONALLY ACCEPTED — Q16 ACCEPTED, Q17 ACCEPTED WITH CONDITION, Q18
+  CHANGES REQUIRED (ZAP-11, P2). Решение — `docs/architecture/T-028-web-zap.md` §24.
+- ZAP-11: `zap.StageApi` — фазовый срок вызовов ZAP API; тайм-аут вызова `min(5 с, остаток)`, срок проверяется до и
+  после вызова, без срока вызов не выполняется; `HttpZapApi` принимает тайм-аут только `(0, 10]` и читает тело
+  частями в пределах срока вызова. Фазы Runner: `init`/анализ/DNS — `T_end − R_clean`; D_drain — `sent_at + drain_s`
+  (не урезается); очистка — свой бюджет 60 с. Срок стадий — `FAILED/TIMEOUT` после очистки; бюджет D_drain или
+  очистки исчерпан — `retire()` и `Unproven`.
+- Q17: `stop_grace_s` = 10 с — срок ожидания подтверждения, не гарантия физической остановки; комментарий в
+  `__main__.py`, §24.2.
+- Тесты (Windows): executor `uv run pytest -q` — 370 passed, 18 skipped (×2); `test_runner.py` + `test_engine.py` +
+  `test_zap.py` — 261 passed (×3); ruff, ruff format, mypy — без замечаний.
+
 ## 2026-12-08 — T-028: шаг 3 §15 и Q16 к checkpoint #7 (Claude → ChatGPT)
 
 - Checkpoint review #6 (HEAD `1862ad0`): ACCEPTED FOR CONTINUED IMPLEMENTATION — ZAP-09, ZAP-10, Q15 приняты; шаг 2

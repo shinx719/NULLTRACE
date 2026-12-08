@@ -52,6 +52,8 @@ DEFAULT_ZAP_HOST = "zap-proxy"
 DEFAULT_ZAP_KEY_FILE = "/run/secrets/zap_api_key"
 ENGINE_VERSION = "web-executor-0.2.0"
 POLICY_VERSIONS = ("web-policy/1",)
+# Q17 (T-028 §24.2): срок ожидания подтверждения остановки, не гарантия физической остановки;
+# не подтверждено в срок — backend сохраняет неопределённое состояние (D-017).
 STOP_GRACE_S = 10
 
 log = logging.getLogger("nulltrace_webexec")

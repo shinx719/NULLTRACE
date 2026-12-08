@@ -1111,3 +1111,112 @@ def test_interim_then_final_over_network() -> None:
         assert report == RunReport(p.State.COMPLETED, None, 1, 1)
     finally:
         s.close_server()
+
+
+# --- ZAP-11: срок вызовов ZAP API и стадий (монотонные часы) ------------------------------------
+
+
+def test_api_timeouts_within_cap(stand: Stand) -> None:
+    job = make_job()
+    report, _ = run(make_runner(stand)[0], job, snapshot(job, stand.port))
+    assert report == RunReport(p.State.COMPLETED, None, 2, 2)
+    assert all(t is not None and 0 < t <= zap.API_TIMEOUT_S for t in stand.zap.timeouts)
+
+
+def test_deadline_inside_collect_is_timeout_after_cleanup(stand: Stand) -> None:
+    analyzing: list[bool] = []
+    slowed: list[int] = []
+
+    def slow_collect(fz: FakeZap, path: str, _params: dict[str, str]) -> None:
+        if path == "pscan/view/currentTasks" and len(fz.messages) == 2 and sessions(fz) == 1:
+            analyzing.append(True)  # `wait_passive`: обе записи прогона уже есть
+        collect = fz.paths()[-3:] == [
+            "core/view/numberOfAlerts",  # `idle` в `wait_passive`
+            "core/view/numberOfMessages",
+            "core/view/numberOfAlerts",  # `totals` в начале `collect`
+        ]
+        if collect and analyzing and not slowed:
+            slowed.append(len(fz.calls) - 1)
+            time.sleep(1.6)  # `work_end` = 1.5 с истекает во время вызова `collect`
+
+    stand.zap.hooks.append(slow_collect)
+    job = make_job()
+    limits = r.RunnerLimits(pause_s=0.05, poll_s=0.05, total_timeout_s=2.0, clean_reserve_s=0.5)
+    runner, _, _, retire = make_runner(stand, limits)
+    report, _ = run(runner, job, snapshot(job, stand.port))
+    assert report == RunReport(p.State.FAILED, p.ResultError.TIMEOUT, 2, 2)
+    assert retire.calls == 0 and sessions(stand.zap) == 2  # очистка — в своём бюджете
+    assert len(slowed) == 1
+    at = slowed[0]
+    timeout = stand.zap.timeouts[at]
+    assert timeout is not None and timeout < 1.5  # тайм-аут вызова урезан остатком `work_end`
+    # после исчерпания срока обычных вызовов нет: следующий — уже очистка
+    assert stand.zap.paths()[at + 1] == "pscan/action/clearQueue"
+
+
+def test_deadline_before_cleanup_still_cleans(stand: Stand) -> None:
+    """Стадии исчерпали срок (пассивный анализ не простаивает) — очистка выполняется после
+    `T_end − R_clean` и даже после `T_end`; итог — `FAILED/TIMEOUT`, не `Unproven`."""
+
+    def busy_until_cleanup(fz: FakeZap, path: str, _params: dict[str, str]) -> None:
+        if path == "pscan/view/currentTasks" and len(fz.messages) == 2:
+            fz.tasks = [["task"]]
+        if path == "pscan/action/clearQueue" and fz.paths().count(path) == 2:
+            fz.hooks.remove(busy_until_cleanup)
+            fz.tasks = []
+
+    stand.zap.hooks.append(busy_until_cleanup)
+    job = make_job()
+    limits = r.RunnerLimits(pause_s=0.05, poll_s=0.05, total_timeout_s=1.0, clean_reserve_s=0)
+    runner, _, _, retire = make_runner(stand, limits)
+    started = time.monotonic()
+    report, _ = run(runner, job, snapshot(job, stand.port))
+    assert report == RunReport(p.State.FAILED, p.ResultError.TIMEOUT, 2, 2)
+    assert retire.calls == 0 and sessions(stand.zap) == 2
+    assert time.monotonic() - started >= 1.0  # очистка — за сроком T_end
+
+
+def test_stop_during_analysis_is_stopped_after_cleanup(stand: Stand) -> None:
+    def busy(fz: FakeZap, path: str, _params: dict[str, str]) -> None:
+        if path == "pscan/view/currentTasks" and len(fz.messages) == 2:
+            fz.tasks = [["task"]]
+        if path == "pscan/action/clearQueue" and fz.paths().count(path) == 2:
+            fz.hooks.remove(busy)
+            fz.tasks = []
+
+    stand.zap.hooks.append(busy)
+    job = make_job()
+    stop = threading.Event()
+    runner, _, _, retire = make_runner(stand)
+    threading.Timer(0.6, stop.set).start()
+    report, _ = run(runner, job, snapshot(job, stand.port), stop)
+    assert report == RunReport(p.State.STOPPED, None, 2, 2)
+    assert retire.calls == 0 and sessions(stand.zap) == 2
+
+
+def test_cleanup_budget_exhausted_is_unproven(stand: Stand) -> None:
+    def slow_cleanup(fz: FakeZap, path: str, _params: dict[str, str]) -> None:
+        if path == "pscan/action/clearQueue" and fz.paths().count(path) == 2:
+            time.sleep(0.5)  # дольше бюджета очистки
+
+    stand.zap.hooks.append(slow_cleanup)
+    job = make_job()
+    limits = r.RunnerLimits(pause_s=0.05, poll_s=0.05, cleanup_s=0.3)
+    runner, _, _, retire = make_runner(stand, limits)
+    report, _ = run(runner, job, snapshot(job, stand.port))
+    assert report == Unproven(2, 2) and retire.calls == 1
+    assert sessions(stand.zap) == 1  # `newSession` очистки не выполнен
+
+
+def test_drain_proof_not_cut_by_stage_deadline(stand: Stand) -> None:
+    """Запись ZAP появилась после `T_end − R_clean`, но в пределах D_drain: прекращение доказано
+    (не `Unproven`), итог — `FAILED/TIMEOUT` после очистки."""
+    stand.record_delay = 0.8
+    job = make_job()
+    limits = r.RunnerLimits(
+        pause_s=0.05, poll_s=0.05, total_timeout_s=0.9, clean_reserve_s=0.3, drain_s=3
+    )
+    runner, _, _, retire = make_runner(stand, limits)
+    report, _ = run(runner, job, snapshot(job, stand.port))
+    assert report == RunReport(p.State.FAILED, p.ResultError.TIMEOUT, 2, 1)
+    assert retire.calls == 0 and len(stand.requests) == 1 and sessions(stand.zap) == 2
