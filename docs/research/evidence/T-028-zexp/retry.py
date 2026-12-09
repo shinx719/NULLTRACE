@@ -3,6 +3,8 @@
 Путь задаёт поведение: /ok — 200; /reset — запрос прочитан, RST без ответа; /close — запрос прочитан, FIN без
 ответа; /partial — заголовки (Content-Length 100) и 10 байт, затем RST; /late — ответа нет 2 с, затем FIN;
 /hang — ответа нет 12 с, затем FIN.
+exp11: /redirect — 302 с относительным Location; /drip — 200, тело 5 байт по байту в секунду; /hdr — 200 и
+строка «hdr» с строкой запроса, Host и именами заголовков.
 Журнал: «conn N path» на каждое принятое соединение с запросом.
 """
 
@@ -43,6 +45,11 @@ def handle(c: socket.socket) -> None:
     with lock:
         n += 1
         log(f"conn {n} {path}")
+        if path.endswith("/hdr"):  # exp11: строка запроса, Host и имена заголовков (без значений)
+            lines = data.split(b"\r\n\r\n")[0].decode("latin-1").split("\r\n")
+            host = [ln.split(":", 1)[1].strip() for ln in lines[1:] if ln.lower().startswith("host:")]
+            names = ",".join(ln.split(":", 1)[0] for ln in lines[1:])
+            log(f"hdr line=[{lines[0]}] host={host} names={names}")
     if path.endswith("/reset"):
         rst(c)
     elif path.endswith("/close"):
@@ -57,6 +64,18 @@ def handle(c: socket.socket) -> None:
         c.close()
     elif path.endswith("/hang"):
         time.sleep(12)
+        c.close()
+    elif path.endswith("/redirect"):
+        c.sendall(b"HTTP/1.1 302 Found\r\nLocation: /exp/ok\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+        c.close()
+    elif path.endswith("/drip"):
+        c.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\n")
+        try:
+            for _ in range(5):
+                time.sleep(1)
+                c.sendall(b"x")
+        except OSError:
+            log("drip-aborted")
         c.close()
     else:
         c.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
