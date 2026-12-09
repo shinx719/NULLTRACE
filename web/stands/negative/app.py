@@ -18,6 +18,7 @@ T-028 шаг 6 §15: поведение `GET /products` — `NEG_PRODUCTS` (ма
   в течение `<с>`;
 - `hang:<с>` — ответа нет `<с>` секунд, затем закрытие (ZAP закрывает по T_z — `closed-by-client`);
 - `reset` — запрос прочитан, соединение сброшено (RST) без ответа;
+- `close` — запрос прочитан, соединение закрыто (FIN) без ответа;
 - `size:<байт>` — тело заданного размера (ASCII), потоком.
 
 `NEG_MARKER` (вымышленный, только для проверки очистки T-028 §8) — в теле и заголовке
@@ -122,6 +123,12 @@ class Handler(BaseHTTPRequestHandler):
             self.close_connection = True
             self.connection.close()
             log("reset GET /products")
+        elif mode == "close":
+            log("request-begin GET /products")
+            self.close_connection = True
+            self.connection.shutdown(socket.SHUT_RDWR)
+            self.connection.close()
+            log("closed GET /products")
         elif mode == "size":
             self._size(int(arg))
         else:

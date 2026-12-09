@@ -50,7 +50,7 @@ arm_audit() {  # аудит → билет execute по plan_digest плана �
 # --- журналы ---------------------------------------------------------------------------------------------------------
 stand_id() { docker ps -q --filter "label=org.nulltrace.area=$1" --filter label=org.nulltrace.area.role=stand | head -n 1; }
 stand_log() { docker logs "$(stand_id "$1")" 2>&1 \
-  | grep -E '^(request|request-begin|closed-by-client|aborted|reset|hang-end) ' | grep -v ' /healthz '; }
+  | grep -E '^(request|request-begin|closed-by-client|closed|aborted|reset|hang-end) ' | grep -v ' /healthz '; }
 hits() { stand_log "$1" | grep -c '^request ' || true; }
 # Стенд пишет событие `request` после отправки ответа: исполнитель может завершить шаг раньше, чем строка появится
 # в `docker logs`. Ожидание события (шаблон, предел, с) — до чтения журнала, без ослабления последующей проверки.
