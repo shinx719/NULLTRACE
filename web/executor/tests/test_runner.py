@@ -1375,3 +1375,83 @@ def test_engine_serves_runner_snapshot_pages(stand: Stand) -> None:
     header = obs.Header(job.audit_id, summary["plan_digest"], summary["engine_version"])
     items = obs.verify(header, 2, 3, summary["digest"], [reply.fields["items"]])
     assert [i["rid"] for i in items if i["t"] == "S"] == list(job.route_ids)
+
+
+# --- Q19: точные повторы F сохраняются (ред. 4 §2) -----------------------------------------------
+
+
+def add_duplicates(fz: FakeZap, path: str, _params: dict[str, str]) -> None:
+    """Две полностью совпадающие записи ZAP вперемешку с другими находками того же шага."""
+    if path == "pscan/view/recordsToScan" and len(fz.messages) == 2 and not fz.alerts:
+        first = int(fz.messages[0]["id"])
+        fz.alerts += [
+            alert(1, first, "10020-1"),
+            alert(2, first, "10038", risk="Low", cwe="693"),
+            alert(3, first, "10020-1"),  # точный повтор записи 1 (кроме id записи ZAP)
+            alert(4, first, "10015", risk="Informational", confidence="Low", cwe="-1"),
+        ]
+
+
+def test_exact_duplicates_are_separate_findings(stand: Stand) -> None:
+    """Q19, тесты 1 и 4: два одинаковых F подряд в каноническом порядке; digest учитывает оба
+    (без одного повтора — другой digest), страница выдаётся повторно байт-в-байт без ZAP."""
+    stand.zap.hooks.append(add_duplicates)
+    engine, _, _ = engine_for(stand)
+    job = make_job()
+    submit(engine, job)
+    assert engine.wait_idle(10)
+    summary = op(engine, "result", job.audit_id).fields["observations"]
+    assert (summary["steps"], summary["findings"], summary["pages"]) == (2, 4, 1)
+    request = p.encode_request(p.ObservationsPage(job.audit_id, 0))
+    calls = len(stand.zap.calls)
+    first = handle_raw(engine, request)
+    assert first == handle_raw(engine, request)
+    assert len(stand.zap.calls) == calls
+    reply = p.decode_reply("observations", first, job.audit_id)
+    header = obs.Header(job.audit_id, summary["plan_digest"], summary["engine_version"])
+    items = obs.verify(header, 2, 4, summary["digest"], [reply.fields["items"]])
+    found = [(i["i"], i["r"]) for i in items if i["t"] == "F"]
+    assert found == [(0, "10015"), (0, "10020-1"), (0, "10020-1"), (0, "10038")]
+    encoded = [obs.canonical_item(i) for i in items]
+    assert encoded[3] == encoded[4]
+    assert obs.digest(header, encoded[:3] + encoded[4:]) != summary["digest"]
+    assert obs.digest(header, encoded) == summary["digest"]
+
+
+def _many(count: int) -> Callable[[FakeZap, str, dict[str, str]], None]:
+    def hook(fz: FakeZap, path: str, _params: dict[str, str]) -> None:
+        if path == "pscan/view/recordsToScan" and len(fz.messages) == 2 and not fz.alerts:
+            first = int(fz.messages[0]["id"])
+            fz.alerts += [alert(n, first, "10020-1") for n in range(count)]
+
+    return hook
+
+
+@pytest.mark.parametrize("count", [zap.MAX_FINDINGS, zap.MAX_FINDINGS + 1])
+def test_duplicates_count_towards_findings_limit(stand: Stand, count: int) -> None:
+    """Q19, тест 2: 5000 точных повторов — `COMPLETED` (5000 F); 5001 — `LIMIT_EXCEEDED` после
+    подтверждённой очистки, без снимка и `retire`."""
+    stand.zap.hooks.append(_many(count))
+    job = make_job()
+    runner, _, _, retire = make_runner(stand)
+    report, _ = run(runner, job, snapshot(job, stand.port))
+    if count == zap.MAX_FINDINGS:
+        assert completed(report, 2).findings == zap.MAX_FINDINGS
+    else:
+        assert report == RunReport(p.State.FAILED, p.ResultError.LIMIT_EXCEEDED, 2, 2)
+    assert retire.calls == 0 and sessions(stand.zap) == 2
+
+
+def test_false_positive_outside_proxy_is_analysis_failed(stand: Stand) -> None:
+    """Q19, тест 3 (ZAP-10): ложное срабатывание с посторонним `messageId` — `ANALYSIS_FAILED`."""
+
+    def foreign(fz: FakeZap, path: str, _params: dict[str, str]) -> None:
+        if path == "pscan/view/recordsToScan" and len(fz.messages) == 2 and not fz.alerts:
+            fz.alerts.append(alert(1, 777, confidence="False Positive"))
+
+    stand.zap.hooks.append(foreign)
+    job = make_job()
+    runner, _, _, retire = make_runner(stand)
+    report, _ = run(runner, job, snapshot(job, stand.port))
+    assert report == RunReport(p.State.FAILED, p.ResultError.ANALYSIS_FAILED, 2, 2)
+    assert retire.calls == 0 and sessions(stand.zap) == 2

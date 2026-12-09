@@ -951,8 +951,9 @@ class ZapAnalyzer:
             raise AnalysisFailedError("zap api count mismatch")
 
     def _alerts(self, total: int, by_id: dict[int, int]) -> tuple[FindingObs, ...]:
-        """п. 9. Только точные повторы схлопываются (T-015, T-016, D-020)."""
-        found: set[FindingObs] = set()
+        """п. 9. Каждая допустимая запись ZAP после исключения False Positive — отдельная находка:
+        точные повторы сохраняются (ред. 4 §2, Q19), порядок канонический."""
+        found: list[FindingObs] = []
         for alert in self._pages("core/view/alerts", "alerts", total):
             ref = _field(alert, "alertRef")
             if not isinstance(ref, str) or not ALERT_REF_RE.fullmatch(ref):
@@ -978,7 +979,7 @@ class ZapAnalyzer:
             if not isinstance(cwe_raw, str) or not CWE_RE.fullmatch(cwe_raw):
                 raise AnalysisFailedError("zap alert invalid")
             cwe = int(cwe_raw) if int(cwe_raw) > 0 else None
-            found.add(FindingObs(ref, plugin_id, risk, conf, cwe, step))
+            found.append(FindingObs(ref, plugin_id, risk, conf, cwe, step))
         if len(found) > MAX_FINDINGS:
             raise LimitExceededError("too many findings")
         return tuple(sorted(found, key=_finding_order))

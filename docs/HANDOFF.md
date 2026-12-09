@@ -20,6 +20,18 @@
 
 ---
 
+## 2026-12-09 — T-028: Q19 к повторному checkpoint #8 (Claude → ChatGPT)
+
+- Checkpoint review #8 (HEAD `e7f138e`, CI 48138951887 — 10/10): шаг 4 §15 CONDITIONALLY ACCEPTED, порог памяти
+  4 → 8 МиБ принят; Q19 — CHANGES REQUIRED: повторы `F` сохраняются (ред. 4 §2).
+- `ZapAnalyzer._alerts`: список вместо `set` — каждая допустимая запись ZAP после пропуска False Positive —
+  отдельная находка, канонический порядок, `messageId` (ZAP-10) — до фильтра, `MAX_FINDINGS` — с повторами.
+  T-015/T-016 и v0.1.0 не менялись (§26.5).
+- Тесты (Windows): executor — 412 passed, 18 skipped; ruff, ruff format, mypy — без замечаний; на прежнем
+  `_alerts` новые тесты повторов падают (3 failed).
+- WSL: `bash web/scripts/web-mode-check.sh` — ПРОЙДЕН (rc=0); `:dev`-образы не изменились, остатков нет.
+- Шаг 5 §15 — после приёмки Q19.
+
 ## 2026-12-09 — T-028: шаг 4 §15 к checkpoint #8 (Claude → ChatGPT)
 
 - Checkpoint review #7 (HEAD `eb7a46e`): ACCEPTED — Q16, Q17, Q18, ZAP-11, ZAP-12; шаг 3 ACCEPTED FOR CONTINUED

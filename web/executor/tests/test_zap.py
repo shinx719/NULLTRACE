@@ -60,7 +60,7 @@ def session(fz: FakeZap) -> None:
     fz.alerts = [
         alert(0, 1, "10020-1"),
         alert(1, 4, "10038", risk="Low", cwe="693"),
-        alert(2, 1, "10020-1"),  # точный повтор — схлопывается
+        alert(2, 1, "10020-1"),  # точный повтор — отдельная находка (ред. 4 §2, Q19)
         alert(3, 4, "10021", confidence="False Positive"),  # не находка
         alert(4, 4, "10015", risk="Informational", confidence="Low", cwe="-1"),
     ]
@@ -268,6 +268,7 @@ def test_observations_from_session() -> None:
     assert obs.steps == (StepObs(0, 200, None), StepObs(1, 302, Redirect.IN_SCOPE))
     assert [(f.step, f.rule_ref, f.risk, f.confidence, f.cwe) for f in obs.findings] == [
         (0, "10020-1", "MEDIUM", "MEDIUM", 1021),
+        (0, "10020-1", "MEDIUM", "MEDIUM", 1021),  # Q19: точный повтор сохранён
         (1, "10015", "INFO", "LOW", None),
         (1, "10038", "LOW", "MEDIUM", 693),
     ]
