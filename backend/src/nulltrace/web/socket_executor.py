@@ -18,7 +18,17 @@
 
 `stop_grace_s` — из последнего валидного `ping` (1–60 с), без него — 10 с (контракт §8). `ticket_id`
 допуска и запуска записывается в журнал (§7 п. 3). Отказ результата (`FAILED`) сохраняется как
-`EXECUTOR_ERROR` (`TIMEOUT` исполнителя — `AUDIT_TIMEOUT`); код исполнителя — в журнале.
+`EXECUTOR_ERROR` (`TIMEOUT` исполнителя — `AUDIT_TIMEOUT`; `ANALYSIS_FAILED` и `LIMIT_EXCEEDED` —
+те же коды, ред. 4 §8.6); код исполнителя — в журнале.
+
+`COMPLETED` (T-028 ред. 4 §6, §8): сводка `result.observations` сверяется с заданием и `ping`
+адресата; страницы `observations` 0…P−1 загружаются по порядку только у адресата (сбой обмена и
+`INTERNAL` — повтор той же страницы, общий срок `LOAD_DEADLINE_S`); затем `observations.verify`
+(схема, байты, жадность, порядок, счётчики, digest) и семантика плана (`S.i` — i-й шаг `ROUTE`
+задания: `route_id`, метод, шаблон). Любое нарушение, смена экземпляра, `EXPIRED` —
+`FAILED/ANALYSIS_FAILED`; сигнал остановки до следующего запроса — `STOPPED`, загруженное
+отбрасывается. Остановка исполнителя уже подтверждена конечным `result` (D-017). Наблюдения не
+возвращаются и не пишутся в БД до T-029; в журнал — только сводка.
 """
 
 from __future__ import annotations
@@ -29,14 +39,18 @@ import time
 import uuid
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
+from nulltrace_webcore import observations as obs
 from nulltrace_webcore import transport
 from nulltrace_webcore.client import Call, Verdict, classify, recover_stop, safe_call, stop_once
 from nulltrace_webcore.protocol import (
     Addressed,
     Admit,
+    FrameError,
     Job,
     Mode,
+    ObservationsPage,
     Ping,
     Reply,
     ReplyError,
@@ -50,7 +64,7 @@ from nulltrace_webcore.transport import TransportError
 from nulltrace.audits.executor import ExecutionOutcome, ExecutionResult
 from nulltrace.core.errors import ErrorCode
 from nulltrace.db.models import PlanStepRole
-from nulltrace.web.executor import AdmitRequest, AdmitResult, WebExecutionJob
+from nulltrace.web.executor import AdmitRequest, AdmitResult, WebExecutionJob, WebJobStep
 
 log = logging.getLogger("nulltrace.web.socket_executor")
 
@@ -58,6 +72,14 @@ DEFAULT_SOCKET = Path("/run/nulltrace-web/executor.sock")
 DEFAULT_GRACE_S = 10.0  # без валидного ping (контракт §8)
 POLL_INTERVAL_S = 0.5
 ENGINE_FALLBACK = "web-executor"
+LOAD_DEADLINE_S = 60.0  # общий срок загрузки страниц `observations` (ред. 4 §6)
+
+# Код `FAILED` исполнителя → код backend (ред. 4 §8.6); прочие — `EXECUTOR_ERROR`.
+RESULT_CODES = {
+    "TIMEOUT": ErrorCode.AUDIT_TIMEOUT,
+    "ANALYSIS_FAILED": ErrorCode.ANALYSIS_FAILED,
+    "LIMIT_EXCEEDED": ErrorCode.LIMIT_EXCEEDED,
+}
 
 # §4 пп. 4–7 и ошибки формы запроса: на первую доставленную попытку — задание не принято.
 REFUSED_BEFORE_START = frozenset(
@@ -79,6 +101,15 @@ REFUSED_BEFORE_START = frozenset(
 )
 
 
+def route_steps(job: WebExecutionJob) -> tuple[WebJobStep, ...]:
+    """Шаги `ROUTE` задания в порядке `route_ids` (§3; ред. 4 §8.2: `S.i` — позиция здесь)."""
+    return tuple(s for s in job.steps if s.role is PlanStepRole.ROUTE and s.route_id)
+
+
+class _RejectedError(Exception):
+    """Снимок не принят (ред. 4 §6, §8): причина — из закрытого перечня, без данных."""
+
+
 def wire_job(job: WebExecutionJob) -> Job:
     """Задание протокола v2 из задания backend: только `route_id` маршрутов (§3)."""
     return Job(
@@ -88,9 +119,7 @@ def wire_job(job: WebExecutionJob) -> Job:
         manifest_digest=job.manifest_digest,
         policy_version=job.policy_version,
         plan_digest=job.plan_digest,
-        route_ids=tuple(
-            s.route_id for s in job.steps if s.role is PlanStepRole.ROUTE and s.route_id
-        ),
+        route_ids=tuple(s.route_id for s in route_steps(job) if s.route_id),
         secret_slot=job.secret_slot,
     )
 
@@ -186,6 +215,7 @@ class SocketWebExecutor:
         aid = job.audit_id
         wire = wire_job(job)
         instance: uuid.UUID | None = None  # адресат задания
+        engine = ENGINE_FALLBACK  # `ping.engine_version` адресата (ред. 4 §8.1)
         accepted = False  # адресат сообщил состояние задания (приём, повтор или «надгробие»)
         submit_sent = False
         ever_uncertain = False  # была попытка submit без достоверного ответа
@@ -209,7 +239,7 @@ class SocketWebExecutor:
                 if ping.fields["stand_id"] != job.stand_id:
                     log.warning("audit %s: executor serves another stand", aid)
                     return self._result(ExecutionOutcome.FAILED, ErrorCode.EXECUTOR_START_FAILED)
-                instance = ping.instance
+                instance, engine = ping.instance, str(ping.fields["engine_version"])
             if not accepted:
                 if stop.is_set() or ambiguous:
                     res = stop_once(self._call, instance, aid)
@@ -283,12 +313,20 @@ class SocketWebExecutor:
                         return self._result(  # остановка подтверждена: задание не выполнялось
                             ExecutionOutcome.FAILED, ErrorCode.EXECUTOR_START_FAILED
                         )
-                    return self._finish(aid, final)
+                    return self._finish(job, instance, engine, final, stop)
             self._sleep(self._poll)
 
-    def _finish(self, aid: uuid.UUID, final: Reply) -> ExecutionResult:
+    def _finish(
+        self,
+        job: WebExecutionJob,
+        instance: uuid.UUID,
+        engine: str,
+        final: Reply,
+        stop: threading.Event,
+    ) -> ExecutionResult:
+        aid = job.audit_id
         outcome = final.fields["outcome"]
-        # Итог исполнителя (без данных стенда); COMPLETED до T-028/T-029 — EXECUTOR_ERROR (§9).
+        # Итог исполнителя (без данных стенда); COMPLETED — после проверки снимка (ред. 4 §6).
         log.info(
             "audit %s: executor result %s/%s, steps %s/%s",
             aid,
@@ -298,12 +336,90 @@ class SocketWebExecutor:
             final.fields["steps_total"],
         )
         if outcome == State.COMPLETED.value:
-            return self._result(ExecutionOutcome.COMPLETED)
+            try:
+                return self._observations(job, instance, engine, final.fields["observations"], stop)
+            except _RejectedError as exc:
+                log.warning("audit %s: observations rejected: %s", aid, exc)
+                return self._result(ExecutionOutcome.FAILED, ErrorCode.ANALYSIS_FAILED)
         if outcome == State.STOPPED.value:
             return self._result(ExecutionOutcome.STOPPED)
         code = final.fields["error_code"]
-        mapped = ErrorCode.AUDIT_TIMEOUT if code == "TIMEOUT" else ErrorCode.EXECUTOR_ERROR
-        return self._result(ExecutionOutcome.FAILED, mapped)
+        return self._result(
+            ExecutionOutcome.FAILED, RESULT_CODES.get(code, ErrorCode.EXECUTOR_ERROR)
+        )
+
+    def _observations(
+        self,
+        job: WebExecutionJob,
+        instance: uuid.UUID,
+        engine: str,
+        summary: dict[str, Any],
+        stop: threading.Event,
+    ) -> ExecutionResult:
+        """Ред. 4 §6, §8.1, §8.4, §8.5: загрузка и проверка снимка; отказ — `_RejectedError`.
+        Форма сводки (`format`, `zap_version` 2.17.1, диапазоны, `steps` = `steps_total`) проверена
+        декодером `result`."""
+        aid = job.audit_id
+        routes = route_steps(job)
+        if summary["plan_digest"] != job.plan_digest:
+            raise _RejectedError("plan_digest")
+        if summary["engine_version"] != engine:
+            raise _RejectedError("engine_version")
+        if summary["steps"] != len(routes):
+            raise _RejectedError("steps")
+        deadline = self._clock() + LOAD_DEADLINE_S
+        pages: list[list[Any]] = []
+        for page in range(summary["pages"]):
+            while True:
+                if stop.is_set():  # §8.5: до следующего запроса; загруженное отбрасывается
+                    log.info("audit %s: observations load stopped", aid)
+                    return self._result(ExecutionOutcome.STOPPED)
+                if self._clock() >= deadline:
+                    raise _RejectedError("load deadline")
+                try:
+                    reply: Reply | None = self._call(ObservationsPage(aid, page), aid)
+                except (TransportError, FrameError):
+                    reply = None  # сбой обмена — повтор той же страницы тому же экземпляру
+                except ReplyError:
+                    raise _RejectedError("page schema") from None
+                if reply is None or (not reply.ok and reply.error is Wire.INTERNAL):
+                    self._sleep(self._poll)
+                    continue
+                if reply.instance != instance:
+                    raise _RejectedError("instance changed")
+                if not reply.ok:
+                    raise _RejectedError(str(reply.error))  # EXPIRED, NOT_FOUND, NO_OBSERVATIONS, …
+                f = reply.fields
+                if (f["page"], f["pages"], f["digest"]) != (
+                    page,
+                    summary["pages"],
+                    summary["digest"],
+                ):
+                    raise _RejectedError("page binding")
+                pages.append(f["items"])
+                break
+        header = obs.Header(aid, job.plan_digest, engine)
+        try:
+            items = obs.verify(
+                header, summary["steps"], summary["findings"], summary["digest"], pages
+            )
+        except obs.ObservationsError as exc:
+            raise _RejectedError(str(exc)) from None
+        for item, step in zip(items, routes, strict=False):  # первые N — `S` (проверено verify)
+            if (item["rid"], item["m"], item["tp"]) != (
+                step.route_id,
+                step.method,
+                step.path_template,
+            ):
+                raise _RejectedError("plan")
+        log.info(
+            "audit %s: observations verified: steps %s, findings %s, pages %s",
+            aid,
+            summary["steps"],
+            summary["findings"],
+            summary["pages"],
+        )
+        return self._result(ExecutionOutcome.COMPLETED)
 
     def _clean_elsewhere(self, gone_instance: uuid.UUID) -> bool:
         """Новый экземпляр (не адресат) готов и чист (E1)."""

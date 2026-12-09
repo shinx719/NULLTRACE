@@ -213,3 +213,9 @@ T-028 §19.3).
 снимок, проверка клиента) и `nulltrace_webcore.protocol` (`ObservationsPage`, коды отказа, `result.observations`,
 `RawJson`); исполнитель — `WebEngine` (8 снимков, `EXPIRED`) и `HttpRunner` (построение после §5). Подробности,
 доказательства и расхождение с §2 о совпадающих `F` (Q19) — `docs/architecture/T-028-web-zap.md` §26.
+
+## 11. Реализация клиента (T-028 шаг 5 §15, к checkpoint review #9)
+
+§6, §8.1, §8.2, §8.4–§8.6 реализованы в `nulltrace.web.socket_executor.SocketWebExecutor` (загрузка и проверка
+снимка, коды §8.6) и `nulltrace_webcore.protocol.FrameError` (неполный кадр — сбой обмена, повтор). Подробности,
+тесты и вопрос Q20 — `docs/architecture/T-028-web-zap.md` §27.

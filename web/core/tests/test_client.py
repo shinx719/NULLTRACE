@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import socket
+import threading
 import uuid
 from collections.abc import Callable, Iterator
 from typing import Any
@@ -10,6 +11,7 @@ from typing import Any
 import pytest
 
 from nulltrace_webcore import protocol as p
+from nulltrace_webcore import transport
 from nulltrace_webcore.client import (
     Verdict,
     classify,
@@ -267,3 +269,39 @@ def test_safe_call_maps_errors_to_none() -> None:
         raise TransportError("TimeoutError")
 
     assert safe_call(call, p.Ping(), None) is None
+
+
+# --- FrameError: неполный кадр — сбой обмена (T-028 шаг 5, ред. 4 §6) ----------------------------
+
+
+@pytest.mark.skipif(not hasattr(socket, "AF_UNIX"), reason="UDS — только POSIX")
+@pytest.mark.parametrize(
+    ("answer", "error"),
+    [
+        (b'{"v": 2, "ok": tr', p.FrameError),  # конец потока до перевода строки
+        (b'{"v": 2, "ok": true}\n', p.ReplyError),  # полный кадр вне схемы — не FrameError
+    ],
+)
+def test_transport_call_frame_error_only_for_incomplete_frame(
+    tmp_path: Any, answer: bytes, error: type[Exception]
+) -> None:
+    path = tmp_path / "s.sock"
+    server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    server.bind(str(path))
+    server.listen(1)
+
+    def serve() -> None:
+        conn, _ = server.accept()
+        with conn:
+            conn.recv(4096)
+            conn.sendall(answer)
+
+    thread = threading.Thread(target=serve, daemon=True)
+    thread.start()
+    try:
+        with pytest.raises(p.ReplyError) as caught:
+            transport.call(path, p.Ping(), None, timeout_s=5)
+        assert type(caught.value) is error
+    finally:
+        thread.join(5)
+        server.close()

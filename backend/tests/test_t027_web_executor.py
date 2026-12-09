@@ -16,7 +16,15 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from nulltrace_webcore.protocol import TERMINAL, Addressed, Reply, Request, decode_reply
+from nulltrace_webcore import observations as obs
+from nulltrace_webcore.protocol import (
+    TERMINAL,
+    Addressed,
+    FrameError,
+    Reply,
+    Request,
+    decode_reply,
+)
 from nulltrace_webcore.transport import TransportError
 
 from nulltrace.audits.executor import ExecutionOutcome, UnavailableExecutor
@@ -36,6 +44,8 @@ DIGEST = "sha256:" + "a" * 64
 PLAN = "sha256:" + "b" * 64
 TICKET = "c" * 32
 MAX_CALLS = 500
+ENGINE = "web-executor-0.2.0"
+ROUTES = (("home", "GET", "/home"), ("about", "GET", "/about"))
 
 
 class FakeV2:
@@ -57,6 +67,15 @@ class FakeV2:
         # T-028 Q16: прекращение не доказано — задание остаётся STOPPING, `available: false`
         self.unproven_at: int | None = None
         self.calls = 0
+        # T-028 шаг 5: снимок наблюдений (ред. 4 §5) и подмены для негативных тестов
+        self.routes: tuple[tuple[str, str, str], ...] = ROUTES  # шаги `S` снимка (план `make_job`)
+        self.findings: list[dict[str, Any]] = []
+        self.snapshots: dict[uuid.UUID, obs.Snapshot] = {}
+        self.pages_of: Callable[[obs.Snapshot], list[list[Any]]] | None = None  # подмена страниц
+        self.summary_patch: dict[str, Any] = {}
+        self.page_patch: dict[str, Any] = {}
+        self.on_page: Callable[[int], None] | None = None
+        self.pages_served: list[tuple[uuid.UUID, int]] = []
 
     def restart(self) -> None:
         self.instance = uuid.uuid4()
@@ -79,6 +98,8 @@ class FakeV2:
             action = pending.pop(0)
             if action == "transport":
                 raise TransportError("ConnectionRefusedError")
+            if action == "frame":
+                raise FrameError("frame: BAD_REQUEST")
             if action == "restart":
                 self.restart()
             else:
@@ -101,6 +122,8 @@ class FakeV2:
                 {"revision_id": getattr(request, "revision_id", None), "routes": routes}
             )
             return self._reply(op, None, True, admitted=True, reason=None, ticket_id=TICKET)
+        if op == "observations":
+            return self._observations(getattr(request, "page", -1), audit_id)
         if getattr(request, "instance", None) != self.instance:
             return self._err(op, audit_id, "INSTANCE_MISMATCH")
         assert audit_id is not None
@@ -171,28 +194,56 @@ class FakeV2:
             error_code=code,
             steps_total=total,
             steps_done=done,
-            observations=summary(total) if outcome == "COMPLETED" else None,
+            observations=self._summary(audit_id) if outcome == "COMPLETED" else None,
         )
 
+    def snapshot(self, aid: uuid.UUID) -> obs.Snapshot:
+        if aid not in self.snapshots:
+            steps = [
+                obs.step_item(i, rid, m, tp, 200, None)
+                for i, (rid, m, tp) in enumerate(self.routes)
+            ]
+            self.snapshots[aid] = obs.build(obs.Header(aid, PLAN, ENGINE), steps, self.findings)
+        return self.snapshots[aid]
 
-def summary(steps: int) -> dict[str, object]:
-    """`result.observations` ред. 4 §8.1 (T-028 шаг 4): загрузка страниц — шаг 5 §15."""
-    return {
-        "format": "nulltrace-obs/1",
-        "plan_digest": "sha256:" + "b" * 64,
-        "engine_version": "web-executor-0.2.0",
-        "zap_version": "2.17.1",
-        "steps": steps,
-        "findings": 0,
-        "pages": 1,
-        "digest": "sha256:" + "d" * 64,
-    }
+    def _summary(self, aid: uuid.UUID) -> dict[str, Any]:
+        return {**self.snapshot(aid).summary(), **self.summary_patch}
+
+    def pages(self, aid: uuid.UUID) -> list[list[Any]]:
+        snap = self.snapshot(aid)
+        if self.pages_of is not None:
+            return self.pages_of(snap)
+        return [json.loads(snap.page_json(p)) for p in range(len(snap.pages))]
+
+    def _observations(self, page: int, aid: uuid.UUID | None) -> Reply:
+        assert aid is not None
+        self.pages_served.append((self.instance, page))
+        state = self.jobs.get(aid)
+        if state is None:
+            return self._err("observations", aid, "NOT_FOUND")
+        if state != "COMPLETED":
+            return self._err("observations", aid, "NO_OBSERVATIONS")
+        pages = self.pages(aid)
+        if page >= len(pages):
+            return self._err("observations", aid, "PAGE_OUT_OF_RANGE")
+        doc = {
+            "audit_id": str(aid),
+            "page": page,
+            "pages": len(pages),
+            "digest": self.snapshot(aid).digest,
+            "items": pages[page],
+            **self.page_patch,
+        }
+        reply = self._reply("observations", aid, True, **doc)
+        if self.on_page is not None:
+            self.on_page(page)
+        return reply
 
 
 def make_job(stand: str = "catalog") -> WebExecutionJob:
     steps = tuple(
-        WebJobStep(i + 1, PlanStepRole.ROUTE, rid, "GET", f"/{rid}", None)
-        for i, rid in enumerate(("home", "about"))
+        WebJobStep(i + 1, PlanStepRole.ROUTE, rid, method, template, None)
+        for i, (rid, method, template) in enumerate(ROUTES)
     )
     return WebExecutionJob(
         audit_id=uuid.uuid4(),
@@ -366,8 +417,8 @@ def test_refused_stop_is_retried(refusal: str) -> None:
         ("STEP_FAILED", ErrorCode.EXECUTOR_ERROR),
         ("AREA_CHANGED", ErrorCode.EXECUTOR_ERROR),
         ("INTERNAL", ErrorCode.EXECUTOR_ERROR),
-        ("ANALYSIS_FAILED", ErrorCode.EXECUTOR_ERROR),  # T-028 ред. 4 §1; сопоставление — шаг 5
-        ("LIMIT_EXCEEDED", ErrorCode.EXECUTOR_ERROR),
+        ("ANALYSIS_FAILED", ErrorCode.ANALYSIS_FAILED),  # T-028 ред. 4 §8.6
+        ("LIMIT_EXCEEDED", ErrorCode.LIMIT_EXCEEDED),
     ],
 )
 def test_failed_result_codes(code: str, expected: ErrorCode) -> None:
@@ -527,3 +578,223 @@ def test_web_mode_app_uses_socket_executor_and_no_lab(tmp_path: Path) -> None:
     assert isinstance(runner.web_executor, SocketWebExecutor)
     assert isinstance(runner.executor, UnavailableExecutor)
     assert not runner.web_executor.available()  # сокета нет — недоступен, без исключения
+
+
+# --- T-028 шаг 5 §15: загрузка и проверка снимка наблюдений (ред. 4 §6, §8) ----------------------
+
+
+def finding(i: int, plugin: int) -> dict[str, Any]:
+    return obs.finding_item(i, str(plugin), plugin, "LOW", "MEDIUM", 693)
+
+
+def many(fake: FakeV2, count: int = 400) -> None:
+    """Находки на несколько страниц (элемент `F` ≈ 70 байт: 400 — три страницы)."""
+    fake.findings = [finding(n % 2, 10000 + n) for n in range(count)]
+
+
+def run_completed(fake: FakeV2, stop: threading.Event | None = None) -> Any:
+    return adapter(fake).execute(make_job(), stop or threading.Event())
+
+
+def failed(result: Any) -> bool:
+    return (result.outcome, result.error_code) == (
+        ExecutionOutcome.FAILED,
+        ErrorCode.ANALYSIS_FAILED,
+    )
+
+
+def test_snapshot_loaded_and_verified(caplog: pytest.LogCaptureFixture) -> None:
+    """Страницы 0…P−1 по порядку, только адресату; в журнале — только сводка."""
+    caplog.set_level("INFO", logger="nulltrace.web.socket_executor")
+    fake = FakeV2()
+    many(fake)
+    fake.findings.append(dict(fake.findings[0]))  # Q19: точный повтор — тоже находка
+    result = run_completed(fake)
+    assert result.outcome is ExecutionOutcome.COMPLETED and result.error_code is None
+    snap = next(iter(fake.snapshots.values()))
+    assert len(snap.pages) == 3 and snap.findings == 401
+    assert fake.pages_served == [(fake.instance, p) for p in range(3)]
+    assert "observations verified: steps 2, findings 401, pages 3" in caplog.text
+    for leaked in ("/home", "/about", snap.digest.removeprefix("sha256:"), '"rid"'):
+        assert leaked not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "patch",
+    [
+        {"plan_digest": "sha256:" + "e" * 64},  # чужой план
+        {"engine_version": "web-executor-9.9.9"},  # не `ping` адресата
+        {"digest": "sha256:" + "f" * 64},  # digest сводки ≠ элементам
+        {"findings": 1},  # счётчик ≠ элементам
+        {"pages": 2},  # страниц больше, чем есть
+    ],
+)
+def test_summary_binding_violation_is_analysis_failed(patch: dict[str, Any]) -> None:
+    fake = FakeV2()
+    fake.summary_patch = patch
+    assert failed(run_completed(fake))
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "EXPIRED",
+        "NOT_FOUND",
+        "NO_OBSERVATIONS",
+        "NOT_FINISHED",
+        "PAGE_OUT_OF_RANGE",
+        "BAD_REQUEST",
+        "TOO_LARGE",
+    ],
+)
+def test_page_refusal_is_analysis_failed(code: str) -> None:
+    """Отказ операции после `COMPLETED` — снимок утрачен или недоступен, без повторов."""
+    fake = FakeV2()
+    fake.inject["observations"] = [code]
+    assert failed(run_completed(fake))
+    assert len(fake.pages_served) == 0  # отказ инъекцией: исполнитель страницу не выдавал
+
+
+def test_instance_change_during_load_is_analysis_failed() -> None:
+    """Смена экземпляра: ответ другого `instance` — `ANALYSIS_FAILED`, страница не повторяется."""
+    fake = FakeV2()
+    many(fake)
+    fake.on_page = lambda page: fake.restart() if page == 0 else None
+    assert failed(run_completed(fake))
+    assert [p for _, p in fake.pages_served] == [0, 1]
+    assert fake.pages_served[1][0] == fake.instance  # ответ уже нового экземпляра
+
+
+def test_transport_loss_retries_same_page_same_instance() -> None:
+    fake = FakeV2()
+    many(fake)
+    fake.inject["observations"] = ["transport", "frame", "INTERNAL", "transport"]
+    result = run_completed(fake)
+    assert result.outcome is ExecutionOutcome.COMPLETED
+    assert fake.pages_served == [(fake.instance, p) for p in range(3)]
+    assert fake.submits == [(fake.instance, fake.submits[0][1])]  # задание не отправлялось повторно
+
+
+def test_load_deadline_is_analysis_failed() -> None:
+    """Связь не восстановилась за 60 с — `ANALYSIS_FAILED`; повторов не больше срока/интервала."""
+    fake = FakeV2()
+    fake.inject["observations"] = ["transport"] * 400
+    assert failed(run_completed(fake))
+    left = len(fake.inject["observations"])
+    assert 400 - left == 120  # попытки в моменты 0; 0,5; …; 59,5 с (срок 60 с, интервал 0,5 с)
+
+
+def _move_last(snap: obs.Snapshot) -> list[list[Any]]:
+    """Последний элемент страницы 0 — на страницу 1: digest и порядок те же, разбиение не жадное."""
+    pages = [json.loads(snap.page_json(p)) for p in range(len(snap.pages))]
+    pages[1].insert(0, pages[0].pop())
+    return pages
+
+
+def _swap(snap: obs.Snapshot) -> list[list[Any]]:
+    pages = [json.loads(snap.page_json(p)) for p in range(len(snap.pages))]
+    return [pages[1], pages[0], *pages[2:]]
+
+
+def _tamper_status(snap: obs.Snapshot) -> list[list[Any]]:
+    pages = [json.loads(snap.page_json(p)) for p in range(len(snap.pages))]
+    pages[0][0]["s"] = 201  # допустимое значение схемы, но иные байты — digest
+    return pages
+
+
+def _drop_finding(snap: obs.Snapshot) -> list[list[Any]]:
+    pages = [json.loads(snap.page_json(p)) for p in range(len(snap.pages))]
+    pages[-1].pop()
+    return pages
+
+
+@pytest.mark.parametrize(
+    "pages_of",
+    [
+        pytest.param(_move_last, id="not-greedy"),
+        pytest.param(_swap, id="pages-swapped"),
+        pytest.param(_tamper_status, id="item-changed"),
+        pytest.param(_drop_finding, id="finding-dropped"),
+    ],
+)
+def test_substituted_pages_are_analysis_failed(
+    pages_of: Callable[[obs.Snapshot], list[list[Any]]],
+) -> None:
+    fake = FakeV2()
+    many(fake)
+    fake.pages_of = pages_of
+    assert failed(run_completed(fake))
+
+
+@pytest.mark.parametrize(
+    "patch",
+    [
+        pytest.param({"page": 1}, id="other-page-number"),
+        pytest.param({"digest": "sha256:" + "f" * 64}, id="other-digest"),
+        pytest.param({"pages": 4}, id="other-pages"),
+    ],
+)
+def test_page_binding_violation_is_analysis_failed(patch: dict[str, Any]) -> None:
+    fake = FakeV2()
+    many(fake)
+    fake.page_patch = patch
+    assert failed(run_completed(fake))
+
+
+def test_page_schema_violation_is_analysis_failed_without_retry() -> None:
+    """Полный кадр с элементом вне схемы ред. 4 §2 — нарушение, а не сбой обмена: без повтора."""
+    fake = FakeV2()
+
+    def extra_key(snap: obs.Snapshot) -> list[list[Any]]:
+        return [[{**json.loads(snap.page_json(0))[0], "path": "/items/7"}]]
+
+    fake.pages_of = extra_key
+    assert failed(run_completed(fake))
+    assert len(fake.pages_served) == 1
+
+
+@pytest.mark.parametrize(
+    "routes",
+    [
+        pytest.param((("home", "GET", "/home"), ("other", "GET", "/about")), id="route-id"),
+        pytest.param((("home", "GET", "/home"), ("about", "HEAD", "/about")), id="method"),
+        pytest.param((("home", "GET", "/home"), ("about", "GET", "/{id:int}")), id="template"),
+        pytest.param((("about", "GET", "/about"), ("home", "GET", "/home")), id="order"),
+    ],
+)
+def test_consistent_digest_with_other_plan_is_analysis_failed(
+    routes: tuple[tuple[str, str, str], ...],
+) -> None:
+    """Снимок самосогласован (digest совпадает с элементами), но `S` не соответствует сохранённому
+    плану — не принимается по одному digest."""
+    fake = FakeV2()
+    fake.routes = routes
+    assert failed(run_completed(fake))
+    snap = next(iter(fake.snapshots.values()))
+    assert len(fake.pages_served) == len(snap.pages)  # загружено полностью, отказ — семантика
+
+
+def test_stop_during_load_discards_and_is_stopped() -> None:
+    """§8.5: остановка — до следующего запроса страницы; `stop` исполнителю не отправляется."""
+    fake = FakeV2()
+    many(fake)
+    stop = threading.Event()
+    fake.on_page = lambda page: stop.set() if page == 1 else None
+    result = run_completed(fake, stop)
+    assert (result.outcome, result.error_code) == (ExecutionOutcome.STOPPED, None)
+    assert [p for _, p in fake.pages_served] == [0, 1]
+    assert fake.stops == []
+
+
+def test_stop_during_retry_is_stopped() -> None:
+    fake = FakeV2()
+    stop = threading.Event()
+    fake.inject["observations"] = ["transport"] * 10
+    result = adapter(
+        fake,
+        on_sleep=lambda: (
+            stop.set() if fake.pages_served == [] and len(fake.inject["observations"]) < 8 else None
+        ),
+    ).execute(make_job(), stop)
+    assert result.outcome is ExecutionOutcome.STOPPED
+    assert fake.pages_served == []

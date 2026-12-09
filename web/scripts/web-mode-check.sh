@@ -9,8 +9,9 @@
 #   1. Транспорт: backend (без Docker socket, группа 10020) отвечает исполнителю области через UDS; ping.
 #   2. Допуск: без билета — 409 ADMISSION_REJECTED; с билетом arm admit — ревизия APPROVED.
 #   3. Исполнение: без билета execute — FAILED/EXECUTOR_START_FAILED и ни одного запроса к стенду; с билетом —
-#      исполнитель выполнил план (COMPLETED 2/2 в журнале backend), стенд получил ровно запросы плана; итог аудита
-#      до T-028/T-029 — FAILED/EXECUTOR_ERROR (контракт §9).
+#      исполнитель выполнил план (COMPLETED 2/2 в журнале backend), стенд получил ровно запросы плана; backend
+#      загрузил и проверил снимок наблюдений web-zap (T-028 шаг 5: страницы, digest, семантика плана — сводка
+#      «observations verified» в журнале, отказов нет); итог аудита до T-029 — FAILED/EXECUTOR_ERROR (ред. 4 §8.6).
 #   4. Негативный стенд (web/areas/negative/catalog.yaml) после нового check:
 #      a) редирект 302 на стенд B (маршрут product) не выполняется: запросов к стенду B (helpdesk) нет;
 #      b) страница со ссылками и ресурсами на стенд B и внешний адрес: запрашивается только маршрут плана;
@@ -89,6 +90,7 @@ stand_id() { docker ps -q --filter "label=org.nulltrace.area=$1" --filter label=
 stand_log() { docker logs "$(stand_id "$1")" 2>&1 \
   | grep -E '^(request|request-begin|closed-by-client) ' | grep -v ' /healthz '; }
 hits() { stand_log "$1" | grep -c '^request ' || true; }
+backend_obs() { docker logs nulltrace-v02dev-backend-1 2>&1 | sed -n "s/.*audit $1: observations \(verified: steps [0-9]*\|rejected\).*/\1/p" | tr '\n' ';'; }
 backend_result() { docker logs nulltrace-v02dev-backend-1 2>&1 | sed -n "s/.*audit $1: executor result \([^,]*\), steps \(.*\)$/\1 \2/p" | tail -n 1; }
 
 # --- подготовка ------------------------------------------------------------------------------------------------------
@@ -126,7 +128,9 @@ check "$(wait_final "${A}")" "FAILED EXECUTOR_START_FAILED" "исполните�
 check "$(hits catalog)" "${h0}" "без билета — ни одного запроса к стенду"
 A="$(new_audit "${T}")"; arm_audit "${A}" || fail "arm execute"
 check "$(call POST "/v1/audits/${A}/start")" 202 "start с билетом"
-check "$(wait_final "${A}")" "FAILED EXECUTOR_ERROR" "итог до T-028/T-029: COMPLETED исполнителя не принимается (§9)"
+check "$(wait_final "${A}")" "FAILED EXECUTOR_ERROR" "итог до T-029: проверенный снимок не сохраняется (ред. 4 §8.6)"
+check "$(backend_obs "${A}")" "verified: steps 2;" "backend загрузил и проверил снимок web-zap (шаг 5 §15)"
+docker logs nulltrace-v02dev-backend-1 2>&1 | grep -F "audit ${A}: observations verified"
 check "$(backend_result "${A}")" "COMPLETED/None 2/2" "исполнитель выполнил план (журнал backend)"
 check "$(hits catalog)" "$((h0 + 2))" "стенд получил ровно два запроса плана"
 check "$(stand_log catalog | grep '^request ' | tail -n 2 | tr '\n' ';')" "request GET / 200;request GET /about 200;" "запросы — маршруты плана"

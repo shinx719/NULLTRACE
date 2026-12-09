@@ -20,6 +20,23 @@
 
 ---
 
+## 2026-12-09 — T-028: шаг 5 §15 к checkpoint #9 (Claude → ChatGPT)
+
+- Checkpoint review #8 (HEAD `531be53`, CI 48238112424 — 10/10): ACCEPTED — Q19, шаг 4 ACCEPTED FOR CONTINUED
+  IMPLEMENTATION; разрешён шаг 5 §15. Решение — `docs/architecture/T-028-web-zap.md` §27, ред. 4 §11.
+- `SocketWebExecutor`: после `result: COMPLETED` — сверка сводки (`plan_digest`, `engine_version` = `ping`
+  адресата, `steps`), страницы 0…P−1 только у адресата (сбой обмена и `INTERNAL` — повтор, срок 60 с),
+  `observations.verify` и семантика плана; нарушение, смена экземпляра, `EXPIRED` — `ANALYSIS_FAILED`; остановка
+  во время загрузки — `STOPPED`; коды `FAILED` исполнителя по ред. 4 §8.6. `FrameError` в webcore (неполный кадр).
+  `AuditRunner` не менялся: проверенный снимок до T-029 — `FAILED/EXECUTOR_ERROR` (Q2), в БД не пишется.
+- Тесты (Windows): backend — 1086 passed, 2 skipped; `web/core` — 317 passed, 4 skipped (новый тест `FrameError`
+  только POSIX); executor — `test_server.py`, `test_engine.py` 63 passed, 13 skipped; ruff, ruff format, mypy — без
+  замечаний.
+- WSL: `bash web/scripts/web-mode-check.sh` — ПРОЙДЕН (rc=0): `observations verified: steps 2, findings 6,
+  pages 1` в журнале backend на реальном web-zap, итог аудита `FAILED/EXECUTOR_ERROR`; `:dev`-образы не изменились,
+  остатков и маркеров нет.
+- Вопрос Q20 (§27.4): требование «успешный результат» vs §13 (Q2), ред. 4 §8.6.
+
 ## 2026-12-09 — T-028: Q19 к повторному checkpoint #8 (Claude → ChatGPT)
 
 - Checkpoint review #8 (HEAD `e7f138e`, CI 48138951887 — 10/10): шаг 4 §15 CONDITIONALLY ACCEPTED, порог памяти
