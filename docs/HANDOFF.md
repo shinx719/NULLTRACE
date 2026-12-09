@@ -20,6 +20,21 @@
 
 ---
 
+## 2026-12-09 — T-028: WZB-01, WZB-02 к повторному checkpoint #9 (Claude → ChatGPT)
+
+- Checkpoint review #9 (HEAD `c878148`, CI 48270825323 — 10/10): шаг 5 CONDITIONALLY ACCEPTED; Q20 ACCEPTED
+  (до T-029 — `FAILED/EXECUTOR_ERROR` на уровне `AuditRunner`, не менять); `FrameError`/`ReplyError`, digest,
+  семантика плана, коды §8.6 — ACCEPTED. Условия WZB-01, WZB-02 (P2) — `docs/architecture/T-028-web-zap.md` §27.5.
+- WZB-01: один абсолютный срок загрузки 60 с; транспорту — `timeout_s = min(IO_TIMEOUT_S, остаток)` (`TimedCall`,
+  `socket_call` → `transport.call`); по истечении — операция не начинается; ответ после срока не принимается.
+- WZB-02: `stop` — после каждой страницы и перед возвратом `COMPLETED`; загруженное отбрасывается, `STOPPED`,
+  повторного `stop` исполнителю нет. Документация `FrameError` уточнена (неполный, переполненный, некорректно
+  ограниченный кадр).
+- Тесты (Windows): backend — 1092 passed, 2 skipped (5 новых падают на `c878148`); `web/core` — 317 passed,
+  6 skipped (тесты кадрирования — только POSIX, в CI); ruff, ruff format, mypy — без замечаний.
+- WSL: `bash web/scripts/web-mode-check.sh` — ПРОЙДЕН (rc=0), `observations verified: steps 2, findings 6, pages 1`;
+  `:dev`-образы не изменились, остатков и маркеров нет.
+
 ## 2026-12-09 — T-028: шаг 5 §15 к checkpoint #9 (Claude → ChatGPT)
 
 - Checkpoint review #8 (HEAD `531be53`, CI 48238112424 — 10/10): ACCEPTED — Q19, шаг 4 ACCEPTED FOR CONTINUED

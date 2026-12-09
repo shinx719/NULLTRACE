@@ -18,9 +18,11 @@ from typing import Any
 import pytest
 from nulltrace_webcore import observations as obs
 from nulltrace_webcore.protocol import (
+    IO_TIMEOUT_S,
     TERMINAL,
     Addressed,
     FrameError,
+    Ping,
     Reply,
     Request,
     decode_reply,
@@ -38,7 +40,12 @@ from nulltrace.web.executor import (
     WebExecutionJob,
     WebJobStep,
 )
-from nulltrace.web.socket_executor import DEFAULT_GRACE_S, SocketWebExecutor, wire_job
+from nulltrace.web.socket_executor import (
+    DEFAULT_GRACE_S,
+    SocketWebExecutor,
+    socket_call,
+    wire_job,
+)
 
 DIGEST = "sha256:" + "a" * 64
 PLAN = "sha256:" + "b" * 64
@@ -76,6 +83,9 @@ class FakeV2:
         self.page_patch: dict[str, Any] = {}
         self.on_page: Callable[[int], None] | None = None
         self.pages_served: list[tuple[uuid.UUID, int]] = []
+        self.clock = {"t": 0.0}  # общие часы с адаптером (`adapter`)
+        self.timeouts: list[tuple[float, float]] = []  # (момент вызова, timeout_s) запросов страниц
+        self.delays: list[tuple[float, bool]] = []  # (длительность обмена, ответ есть)
 
     def restart(self) -> None:
         self.instance = uuid.uuid4()
@@ -89,10 +99,19 @@ class FakeV2:
     def _err(self, op: str, aid: uuid.UUID | None, code: str) -> Reply:
         return self._reply(op, aid, False, error=code)
 
-    def __call__(self, request: Request, audit_id: uuid.UUID | None) -> Reply:
+    def __call__(
+        self, request: Request, audit_id: uuid.UUID | None, timeout_s: float = IO_TIMEOUT_S
+    ) -> Reply:
         self.calls += 1
         assert self.calls < MAX_CALLS, "адаптер зациклился"
         op = request.op
+        if op == "observations":
+            self.timeouts.append((self.clock["t"], timeout_s))
+            if self.delays:  # WZB-01: обмен длится `delay`; транспорт обрывает его по `timeout_s`
+                delay, answers = self.delays.pop(0)
+                self.clock["t"] += min(delay, timeout_s)
+                if delay > timeout_s or not answers:
+                    raise TransportError("TimeoutError" if delay > timeout_s else "Refused")
         pending = self.inject.get(op)
         if pending:
             action = pending.pop(0)
@@ -258,7 +277,7 @@ def make_job(stand: str = "catalog") -> WebExecutionJob:
 
 
 def adapter(fake: FakeV2, on_sleep: Callable[[], None] | None = None) -> SocketWebExecutor:
-    clock = {"t": 0.0}
+    clock = fake.clock
 
     def sleep(seconds: float) -> None:
         clock["t"] += seconds
@@ -337,7 +356,9 @@ def test_internal_then_duplicate_is_not_restarted() -> None:
     fake = FakeV2()
     job = make_job()
 
-    def accept_then_internal(request: Request, aid: uuid.UUID | None) -> Reply:
+    def accept_then_internal(
+        request: Request, aid: uuid.UUID | None, timeout_s: float = IO_TIMEOUT_S
+    ) -> Reply:
         reply = fake(request, aid)
         if request.op == "submit" and len(fake.submits) == 1 and not hasattr(fake, "_lost"):
             fake._lost = True  # type: ignore[attr-defined]
@@ -798,3 +819,78 @@ def test_stop_during_retry_is_stopped() -> None:
     ).execute(make_job(), stop)
     assert result.outcome is ExecutionOutcome.STOPPED
     assert fake.pages_served == []
+
+
+# --- WZB-01: абсолютный срок загрузки; WZB-02: остановка в конце загрузки ------------------------
+
+
+def test_last_attempt_with_small_remainder_does_not_exceed_load_deadline() -> None:
+    """Каждая попытка получает `timeout_s = min(IO_TIMEOUT_S, остаток)`: после 39 быстрых отказов
+    (1 с + интервал 0,5 с) остаток 1,5 с; медленный ответ (3 с) обрывается транспортом по сроку —
+    загрузка заканчивается ровно в момент срока, ответ после срока не принимается."""
+    fake = FakeV2()
+    fake.delays = [(1.0, False)] * 39 + [(3.0, True)]
+    result = run_completed(fake)
+    assert failed(result)
+    start = fake.timeouts[0][0]
+    assert [t for _, t in fake.timeouts] == [
+        min(IO_TIMEOUT_S, start + 60.0 - at) for at, _ in fake.timeouts
+    ]
+    assert fake.timeouts[-1] == (start + 58.5, 1.5)  # последняя попытка — с остатком срока
+    assert all(at + t <= start + 60.0 for at, t in fake.timeouts)
+    assert fake.clock["t"] == start + 60.0 and len(fake.timeouts) == 40 and fake.pages_served == []
+
+
+def test_answer_received_after_deadline_is_not_accepted() -> None:
+    """Ответ готов ровно к сроку — исполнитель страницу выдал, но адаптер её не принимает."""
+    fake = FakeV2()
+    fake.delays = [(1.0, False)] * 39 + [(1.5, True)]
+    assert failed(run_completed(fake))
+    assert fake.pages_served and fake.clock["t"] == fake.timeouts[0][0] + 60.0
+
+
+def test_socket_call_passes_timeout_to_transport(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[float] = []
+
+    def fake_call(path: Path, request: Request, aid: Any, timeout_s: float = 0) -> Reply:
+        seen.append(timeout_s)
+        raise TransportError("x")
+
+    monkeypatch.setattr("nulltrace.web.socket_executor.transport.call", fake_call)
+    call = socket_call(Path("/nonexistent"))
+    for args in ((), (1.25,)):
+        with pytest.raises(TransportError):
+            call(Ping(), None, *args)
+    assert seen == [IO_TIMEOUT_S, 1.25]
+
+
+@pytest.mark.parametrize("pages", [1, 3])
+def test_stop_during_last_page_is_stopped(pages: int) -> None:
+    """WZB-02: сигнал остановки во время передачи последней страницы — `STOPPED`, загруженное
+    отбрасывается, `stop` исполнителю не отправляется."""
+    fake = FakeV2()
+    if pages == 3:
+        many(fake)
+    stop = threading.Event()
+    fake.on_page = lambda page: stop.set() if page == pages - 1 else None
+    result = run_completed(fake, stop)
+    assert (result.outcome, result.error_code) == (ExecutionOutcome.STOPPED, None)
+    assert [p for _, p in fake.pages_served] == list(range(pages))
+    assert fake.stops == []
+
+
+def test_stop_before_completed_return_is_stopped(monkeypatch: pytest.MonkeyPatch) -> None:
+    """WZB-02: остановка во время проверки (после всех страниц) — `STOPPED`, не `COMPLETED`."""
+    fake = FakeV2()
+    stop = threading.Event()
+    verify = obs.verify
+
+    def verify_then_stop(*args: Any) -> Any:
+        items = verify(*args)
+        stop.set()
+        return items
+
+    monkeypatch.setattr("nulltrace.web.socket_executor.obs.verify", verify_then_stop)
+    result = run_completed(fake, stop)
+    assert (result.outcome, result.error_code) == (ExecutionOutcome.STOPPED, None)
+    assert fake.stops == []

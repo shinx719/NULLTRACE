@@ -1,5 +1,7 @@
 # T-028 — пассивный анализ web-zap: архитектура и план реализации (редакция 3, PROPOSED)
 
+> Checkpoint review #9 (HEAD `c878148`): шаг 5 CONDITIONALLY ACCEPTED, Q20 ACCEPTED; WZB-01, WZB-02 — **§27.5**.
+>
 > Checkpoint review #8 (HEAD `531be53`): ACCEPTED — Q19 (повторы `F` сохраняются), шаг 4 ACCEPTED FOR CONTINUED
 > IMPLEMENTATION. Шаг 5 §15 (backend: загрузка и проверка снимка) — **§27** (к checkpoint #9).
 >
@@ -913,10 +915,12 @@ IMPLEMENTATION; разрешён шаг 5. Источники: §13, §15; ре�
     `observations rejected: <причина из закрытого перечня>`; элементы, шаблоны, digest в журнал не пишутся;
   - коды `FAILED` исполнителя (ред. 4 §8.6): `TIMEOUT` → `AUDIT_TIMEOUT`, `ANALYSIS_FAILED` → `ANALYSIS_FAILED`,
     `LIMIT_EXCEEDED` → `LIMIT_EXCEEDED`, прочие → `EXECUTOR_ERROR`.
-- `nulltrace_webcore.protocol.FrameError(ReplyError)`: `transport.call` выдаёт его, если полный кадр не получен
-  (конец потока до `\n`, кадр сверх лимита). Для остальных операций это по-прежнему `ReplyError`
-  (неопределённость, `safe_call` → `None`); при загрузке страниц `FrameError` — сбой обмена (повтор), а иной
-  `ReplyError` (полный кадр вне схемы) — нарушение (`ANALYSIS_FAILED`, без повтора).
+- `nulltrace_webcore.protocol.FrameError(ReplyError)`: `transport.call` выдаёт его при ошибке кадрирования —
+  неполный кадр (конец потока до `\n`), переполненный (лимит без `\n`) или некорректно ограниченный (данные
+  после `\n`); полный корректно ограниченный кадр с нарушением схемы — `ReplyError`.
+  Для остальных операций это по-прежнему `ReplyError` (неопределённость, `safe_call` → `None`); при
+  загрузке страниц `FrameError` — сбой обмена (повтор), а иной `ReplyError` (полный кадр вне схемы) —
+  нарушение (`ANALYSIS_FAILED`, без повтора).
 - `AuditRunner`: без изменения логики. Успешно проверенный снимок по-прежнему даёт `FAILED/EXECUTOR_ERROR` без
   данных (Q2, ред. 4 §8.6), до T-029 наблюдения в БД не пишутся; `ANALYSIS_FAILED`/`LIMIT_EXCEEDED` проходят через
   `decide_final_state` (`AUDIT_RESULT_CODES`).
@@ -952,11 +956,38 @@ IMPLEMENTATION; разрешён шаг 5. Источники: §13, §15; ре�
 
 ### 27.4. Вопросы и отклонения к checkpoint review #9
 
-- **Q20 (противоречие требований).** Решение checkpoint review #8: «после шага 5 этот сценарий должен завершаться
+- **Q20 — ACCEPTED (checkpoint review #9):** следовать §13 и ред. 4 §8.6, не менять. Исходная формулировка:
+  **Q20 (противоречие требований).** Решение checkpoint review #8: «после шага 5 этот сценарий должен завершаться
   успешным результатом только при полной проверке снимка». Принятые §13 (Q2) и ред. 4 §8.6: проверенный снимок до
   T-029 — `FAILED/EXECUTOR_ERROR`, наблюдения не сохраняются. Реализовано по принятым документам: адаптер
   возвращает `COMPLETED` только после полной проверки снимка, а `AuditRunner` до T-029 не принимает его (аудит
   `COMPLETED` без сохранённых наблюдений выглядел бы как аудит без находок). Нужно решение: оставить так до T-029
   или переводить аудит в `COMPLETED` уже сейчас (тогда — какие данные показывать).
-- Каждый запрос страницы ограничен тайм-аутом транспорта (`IO_TIMEOUT_S`) — последняя попытка может завершиться
-  позже 60 с на величину этого тайм-аута; срок проверяется перед каждой попыткой.
+- Риск «последняя попытка позже 60 с на `IO_TIMEOUT_S`» устранён в WZB-01 (§27.5).
+
+### 27.5. Исправления по checkpoint review #9: WZB-01, WZB-02 (к повторному checkpoint #9)
+
+Checkpoint review #9 (HEAD `c878148`, CI 48270825323 — 10/10): шаг 5 CONDITIONALLY ACCEPTED; Q20, `FrameError` /
+`ReplyError`, digest, семантика плана, коды §8.6 — ACCEPTED; условия WZB-01, WZB-02 (P2).
+
+- **WZB-01 — абсолютный общий срок загрузки 60 с.** Один срок `deadline` на всю загрузку. Перед каждым запросом
+  страницы — остаток `remaining`; при `remaining ≤ 0` операция не начинается (`ANALYSIS_FAILED`). Транспорту
+  передаётся `timeout_s = min(IO_TIMEOUT_S, remaining)` — это абсолютный срок всего обмена в `transport.call`
+  (соединение, отправка, чтение кадра), поэтому вызов не выходит за срок загрузки. После ответа и до его принятия —
+  повторная проверка срока: ответ к сроку или позже не принимается. Пауза между повторами — не больше остатка.
+  Фоновых потоков нет; обмен завершается внутри `transport.call` (сокет закрывается `with`). Внедрение транспорта
+  сохранено: `TimedCall` (`Call` с необязательным `timeout_s`, позиционные `request`, `audit_id`), `socket_call`
+  передаёт `timeout_s` в `transport.call`; прочие операции адаптера вызывают его без срока (`IO_TIMEOUT_S`).
+- **WZB-02 — отмена в конце загрузки.** `stop` проверяется перед каждым запросом, после получения каждой
+  страницы и непосредственно перед успешным возвратом `COMPLETED` (после `verify` и семантики плана). При
+  остановке загруженное отбрасывается, возврат `STOPPED`; `stop` исполнителю не отправляется (`result` уже конечен).
+- **Тесты** (`backend/tests/test_t027_web_executor.py`; фиктивный транспорт моделирует длительность обмена и
+  обрыв по `timeout_s` на общих часах с адаптером):
+  `test_last_attempt_with_small_remainder_does_not_exceed_load_deadline` (39 быстрых отказов, остаток 1,5 с,
+  медленный ответ 3 с — `timeout_s` = 1,5, загрузка заканчивается ровно в срок, `ANALYSIS_FAILED`; каждый вызов
+  `at + timeout_s ≤ start + 60`), `test_answer_received_after_deadline_is_not_accepted`,
+  `test_socket_call_passes_timeout_to_transport`, `test_stop_during_last_page_is_stopped[1|3]` (сигнал во время
+  передачи последней страницы), `test_stop_before_completed_return_is_stopped`. На реализации `c878148` все пять
+  падают. `web/core/tests/test_client.py::test_transport_call_frame_error_only_for_framing` — неполный,
+  переполненный, некорректно ограниченный кадр — `FrameError`; полный кадр вне схемы — `ReplyError` (только
+  POSIX — выполняется в CI).

@@ -6,6 +6,7 @@ import socket
 import threading
 import uuid
 from collections.abc import Callable, Iterator
+from contextlib import suppress
 from typing import Any
 
 import pytest
@@ -271,18 +272,20 @@ def test_safe_call_maps_errors_to_none() -> None:
     assert safe_call(call, p.Ping(), None) is None
 
 
-# --- FrameError: неполный кадр — сбой обмена (T-028 шаг 5, ред. 4 §6) ----------------------------
+# --- FrameError: ошибка кадрирования — сбой обмена (T-028 шаг 5, ред. 4 §6) ----------------------
 
 
 @pytest.mark.skipif(not hasattr(socket, "AF_UNIX"), reason="UDS — только POSIX")
 @pytest.mark.parametrize(
     ("answer", "error"),
     [
-        (b'{"v": 2, "ok": tr', p.FrameError),  # конец потока до перевода строки
-        (b'{"v": 2, "ok": true}\n', p.ReplyError),  # полный кадр вне схемы — не FrameError
+        pytest.param(b'{"v": 2, "ok": tr', p.FrameError, id="incomplete"),
+        pytest.param(b"x" * p.MAX_FRAME_BYTES, p.FrameError, id="overflow"),
+        pytest.param(b'{"v": 2}' + bytes([10]) + b"{", p.FrameError, id="data-after-frame"),
+        pytest.param(b'{"v": 2, "ok": true}' + bytes([10]), p.ReplyError, id="schema"),
     ],
 )
-def test_transport_call_frame_error_only_for_incomplete_frame(
+def test_transport_call_frame_error_only_for_framing(
     tmp_path: Any, answer: bytes, error: type[Exception]
 ) -> None:
     path = tmp_path / "s.sock"
@@ -294,7 +297,8 @@ def test_transport_call_frame_error_only_for_incomplete_frame(
         conn, _ = server.accept()
         with conn:
             conn.recv(4096)
-            conn.sendall(answer)
+            with suppress(OSError):  # клиент может закрыть соединение раньше (переполнение)
+                conn.sendall(answer)
 
     thread = threading.Thread(target=serve, daemon=True)
     thread.start()

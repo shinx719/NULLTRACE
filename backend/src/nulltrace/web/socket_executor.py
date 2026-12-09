@@ -39,12 +39,13 @@ import time
 import uuid
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 from nulltrace_webcore import observations as obs
 from nulltrace_webcore import transport
-from nulltrace_webcore.client import Call, Verdict, classify, recover_stop, safe_call, stop_once
+from nulltrace_webcore.client import Verdict, classify, recover_stop, safe_call, stop_once
 from nulltrace_webcore.protocol import (
+    IO_TIMEOUT_S,
     Addressed,
     Admit,
     FrameError,
@@ -124,10 +125,21 @@ def wire_job(job: WebExecutionJob) -> Job:
     )
 
 
-def socket_call(path: Path) -> Call:
-    def call(request: Request, audit_id: uuid.UUID | None) -> Reply:
+class TimedCall(Protocol):
+    """`Call` с необязательным сроком обмена (WZB-01): `timeout_s` — абсолютный срок всего вызова
+    (соединение, отправка, чтение кадра) в транспорте; без него — `IO_TIMEOUT_S`."""
+
+    def __call__(
+        self, request: Request, audit_id: uuid.UUID | None, /, timeout_s: float = IO_TIMEOUT_S
+    ) -> Reply: ...
+
+
+def socket_call(path: Path) -> TimedCall:
+    def call(
+        request: Request, audit_id: uuid.UUID | None, timeout_s: float = IO_TIMEOUT_S
+    ) -> Reply:
         try:
-            return transport.call(path, request, audit_id)
+            return transport.call(path, request, audit_id, timeout_s=timeout_s)
         except (TransportError, ReplyError):
             raise
         except Exception as exc:  # D1: непредвиденный сбой транспорта — неопределённость
@@ -139,7 +151,7 @@ def socket_call(path: Path) -> Call:
 class SocketWebExecutor:
     def __init__(
         self,
-        call: Call | None = None,
+        call: TimedCall | None = None,
         socket_path: Path = DEFAULT_SOCKET,
         poll_interval_s: float = POLL_INTERVAL_S,
         sleep: Callable[[float], None] = time.sleep,
@@ -367,23 +379,27 @@ class SocketWebExecutor:
             raise _RejectedError("engine_version")
         if summary["steps"] != len(routes):
             raise _RejectedError("steps")
-        deadline = self._clock() + LOAD_DEADLINE_S
+        deadline = self._clock() + LOAD_DEADLINE_S  # WZB-01: один абсолютный срок загрузки
         pages: list[list[Any]] = []
         for page in range(summary["pages"]):
             while True:
                 if stop.is_set():  # §8.5: до следующего запроса; загруженное отбрасывается
-                    log.info("audit %s: observations load stopped", aid)
-                    return self._result(ExecutionOutcome.STOPPED)
-                if self._clock() >= deadline:
+                    return self._load_stopped(aid)
+                remaining = deadline - self._clock()
+                if remaining <= 0:  # срок истёк — очередная операция не начинается
                     raise _RejectedError("load deadline")
                 try:
-                    reply: Reply | None = self._call(ObservationsPage(aid, page), aid)
+                    reply: Reply | None = self._call(
+                        ObservationsPage(aid, page), aid, timeout_s=min(IO_TIMEOUT_S, remaining)
+                    )
                 except (TransportError, FrameError):
                     reply = None  # сбой обмена — повтор той же страницы тому же экземпляру
                 except ReplyError:
                     raise _RejectedError("page schema") from None
+                if self._clock() >= deadline:  # ответ после срока не принимается
+                    raise _RejectedError("load deadline")
                 if reply is None or (not reply.ok and reply.error is Wire.INTERNAL):
-                    self._sleep(self._poll)
+                    self._sleep(min(self._poll, max(deadline - self._clock(), 0.0)))
                     continue
                 if reply.instance != instance:
                     raise _RejectedError("instance changed")
@@ -398,6 +414,8 @@ class SocketWebExecutor:
                     raise _RejectedError("page binding")
                 pages.append(f["items"])
                 break
+            if stop.is_set():  # WZB-02: остановка во время передачи страницы
+                return self._load_stopped(aid)
         header = obs.Header(aid, job.plan_digest, engine)
         try:
             items = obs.verify(
@@ -412,6 +430,8 @@ class SocketWebExecutor:
                 step.path_template,
             ):
                 raise _RejectedError("plan")
+        if stop.is_set():  # WZB-02: непосредственно перед успешным возвратом
+            return self._load_stopped(aid)
         log.info(
             "audit %s: observations verified: steps %s, findings %s, pages %s",
             aid,
@@ -420,6 +440,11 @@ class SocketWebExecutor:
             summary["pages"],
         )
         return self._result(ExecutionOutcome.COMPLETED)
+
+    def _load_stopped(self, aid: uuid.UUID) -> ExecutionResult:
+        """§8.5: загруженное отбрасывается; `stop` исполнителю не нужен (`result` конечен)."""
+        log.info("audit %s: observations load stopped", aid)
+        return self._result(ExecutionOutcome.STOPPED)
 
     def _clean_elsewhere(self, gone_instance: uuid.UUID) -> bool:
         """Новый экземпляр (не адресат) готов и чист (E1)."""
