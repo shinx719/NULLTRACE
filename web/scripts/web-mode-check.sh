@@ -33,9 +33,8 @@ LABEL="org.nulltrace.test=web-mode-check"
 FAILS=0
 TMPD="$(mktemp -d)"
 
-ok() { echo "OK:   $*"; }
-fail() { echo "FAIL: $*"; FAILS=$((FAILS + 1)); }
-check() { if [ "$1" = "$2" ]; then ok "$3 (${1})"; else fail "$3: ожидалось «$2», получено «$1»"; fi; }
+# Общие функции (ok/fail/check, API, журналы) — web/scripts/web-mode-lib.sh.
+source web/scripts/web-mode-lib.sh
 
 cleanup() {
   docker rm -f $(docker ps -aq --filter "label=${LABEL}") >/dev/null 2>&1
@@ -45,53 +44,6 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# --- API --------------------------------------------------------------------------------------------------------------
-call() {  # метод, путь, [тело JSON] → код HTTP; тело ответа — ${TMPD}/body
-  local args=(-sS -o "${TMPD}/body" -w '%{http_code}' -X "$1" -H 'Content-Type: application/json')
-  [ $# -lt 3 ] || args+=(-d "$3")
-  curl "${args[@]}" "${API}$2"
-}
-field() { python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); print(eval(sys.argv[2], {"d": d}))' "${TMPD}/body" "$1"; }
-audit_state() { call GET "/v1/audits/$1" >/dev/null; echo "$(field 'd["status"]') $(field 'd["error_code"]')"; }
-wait_final() {  # аудит → «СТАТУС КОД» после выхода из RUNNING (≤ 60 с)
-  local i s; for i in $(seq 1 120); do s="$(audit_state "$1")"; [[ "${s}" == RUNNING* ]] || { echo "${s}"; return; }; sleep 0.5; done
-  echo "TIMEOUT"
-}
-core_digest() {  # route_set|plan, route_id... — digest по ядру (web/core) для манифеста catalog
-  python3 -I - "$@" <<'PY'
-import sys
-sys.path.insert(0, "web/core/src")
-from nulltrace_webcore.manifest import load_file
-from nulltrace_webcore.plan import resolve_routes, route_set_digest
-m = load_file("web/stands/catalog/manifest.json")
-print(route_set_digest(resolve_routes(m, sys.argv[2:])))
-PY
-}
-approved_target() {  # маршруты... → id цели с утверждённой ревизией (через arm admit)
-  local routes target rev code
-  routes="$(printf '"%s",' "$@")"; routes="[${routes%,}]"
-  code="$(call POST /v1/targets "{\"name\":\"web-mode-$(date +%s%N)\",\"target_type\":\"WEB_APPLICATION\",\"stand_id\":\"catalog\",\"route_ids\":${routes},\"declaration\":true}")"
-  [ "${code}" = 201 ] || { echo "register ${code}" >&2; return 1; }
-  target="$(field 'd["id"]')"
-  call GET "/v1/targets/${target}/revisions" >/dev/null; rev="$(field 'd[0]["id"]')"
-  "${AC[@]}" arm catalog admit "${rev}" "$(core_digest route_set "$@")" >/dev/null || { echo "arm admit" >&2; return 1; }
-  code="$(call POST "/v1/targets/${target}/revisions/${rev}/approve")"
-  [ "${code}" = 200 ] || { echo "approve ${code}" >&2; return 1; }
-  echo "${target}"
-}
-new_audit() { call POST /v1/audits "{\"target_id\":\"$1\",\"mode\":\"BLACK_BOX\"}" >/dev/null; field 'd["id"]'; }
-arm_audit() {  # аудит → билет execute по plan_digest плана аудита
-  call GET "/v1/audits/$1/plan" >/dev/null
-  "${AC[@]}" arm catalog execute "$1" "$(field 'd["plan_digest"]')" >/dev/null
-}
-
-# --- журналы ---------------------------------------------------------------------------------------------------------
-stand_id() { docker ps -q --filter "label=org.nulltrace.area=$1" --filter label=org.nulltrace.area.role=stand | head -n 1; }
-stand_log() { docker logs "$(stand_id "$1")" 2>&1 \
-  | grep -E '^(request|request-begin|closed-by-client) ' | grep -v ' /healthz '; }
-hits() { stand_log "$1" | grep -c '^request ' || true; }
-backend_obs() { docker logs nulltrace-v02dev-backend-1 2>&1 | sed -n "s/.*audit $1: observations \(verified: steps [0-9]*\|rejected\).*/\1/p" | tr '\n' ';'; }
-backend_result() { docker logs nulltrace-v02dev-backend-1 2>&1 | sed -n "s/.*audit $1: executor result \([^,]*\), steps \(.*\)$/\1 \2/p" | tail -n 1; }
 
 # --- подготовка ------------------------------------------------------------------------------------------------------
 echo "## 0. Области и стек v02dev в режиме web"
@@ -132,6 +84,7 @@ check "$(wait_final "${A}")" "FAILED EXECUTOR_ERROR" "итог до T-029: пр�
 check "$(backend_obs "${A}")" "verified: steps 2;" "backend загрузил и проверил снимок web-zap (шаг 5 §15)"
 docker logs nulltrace-v02dev-backend-1 2>&1 | grep -F "audit ${A}: observations verified"
 check "$(backend_result "${A}")" "COMPLETED/None 2/2" "исполнитель выполнил план (журнал backend)"
+wait_hits catalog "$((h0 + 2))"
 check "$(hits catalog)" "$((h0 + 2))" "стенд получил ровно два запроса плана"
 check "$(stand_log catalog | grep '^request ' | tail -n 2 | tr '\n' ';')" "request GET / 200;request GET /about 200;" "запросы — маршруты плана"
 
@@ -148,6 +101,7 @@ T="$(approved_target product)" || fail "approve (product)"
 A="$(new_audit "${T}")"; arm_audit "${A}"; call POST "/v1/audits/${A}/start" >/dev/null
 wait_final "${A}" >/dev/null
 check "$(backend_result "${A}")" "COMPLETED/None 1/1" "302 — обычный ответ шага, редирект не выполняется"
+wait_stand '^request GET /products/{id:int} 302' 5
 check "$(stand_log catalog | grep '^request ' | tail -n 1)" "request GET /products/{id:int} 302" "стенд ответил 302"
 check "$(hits helpdesk)" "${hb}" "запросов к стенду B нет"
 
@@ -157,6 +111,7 @@ T="$(approved_target about)" || fail "approve (about)"
 A="$(new_audit "${T}")"; arm_audit "${A}"; call POST "/v1/audits/${A}/start" >/dev/null
 wait_final "${A}" >/dev/null
 check "$(backend_result "${A}")" "COMPLETED/None 1/1" "выполнен только маршрут плана"
+wait_hits catalog "$((h0 + 1))"
 check "$(hits catalog)" "$((h0 + 1))" "стенд получил ровно один запрос"
 check "$(hits helpdesk)" "${hb}" "ссылки и ресурсы на стенд B не запрашиваются"
 

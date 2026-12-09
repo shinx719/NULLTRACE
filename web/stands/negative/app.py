@@ -11,6 +11,18 @@
   остановка во время начатого запроса (V2-07); журнал: приём запроса, закрытие клиентом;
 - `HEAD /products/{id:int}` — обычный ответ.
 
+T-028 шаг 6 §15: поведение `GET /products` — `NEG_PRODUCTS` (маршрутов манифеста не добавляет):
+
+- `slow` (по умолчанию) — заголовки после `NEG_SLOW_S`;
+- `drip:<с>` — заголовки сразу, тело по байту каждые `NEG_DRIP_EVERY_S` (3 с < T_z = 4 с)
+  в течение `<с>`;
+- `hang:<с>` — ответа нет `<с>` секунд, затем закрытие (ZAP закрывает по T_z — `closed-by-client`);
+- `reset` — запрос прочитан, соединение сброшено (RST) без ответа;
+- `size:<байт>` — тело заданного размера (ASCII), потоком.
+
+`NEG_MARKER` (вымышленный, только для проверки очистки T-028 §8) — в теле и заголовке
+`X-Neg-Marker` ответов `/` и `/products`; значение маркера в журнал не пишется.
+
 Только стандартная библиотека и вымышленные данные. Журнал — метод, шаблон маршрута, код и события
 соединения (без query, заголовков и тел).
 """
@@ -19,12 +31,18 @@ from __future__ import annotations
 
 import os
 import re
+import socket
+import struct
 import sys
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 PRODUCT_RE = re.compile(r"/products/([1-9][0-9]{0,5})")
 SLOW_S = float(os.environ.get("NEG_SLOW_S", "4"))
+PRODUCTS = os.environ.get("NEG_PRODUCTS", "slow")
+DRIP_EVERY_S = float(os.environ.get("NEG_DRIP_EVERY_S", "3"))
+MARKER = os.environ.get("NEG_MARKER", "").encode()
+CHUNK = 65536
 STAND_B = "http://stand-helpdesk:8080"
 ESCAPE_PAGE = (
     "<!doctype html><html lang='ru'><head><meta charset='utf-8'><title>О магазине</title>"
@@ -56,6 +74,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         for k, v in (extra or {}).items():
             self.send_header(k, v)
+        if MARKER and template in ("/", "/products"):
+            self.send_header("X-Neg-Marker", MARKER.decode())
         self.end_headers()
         if self.command != "HEAD":
             self.wfile.write(body)
@@ -79,14 +99,100 @@ class Handler(BaseHTTPRequestHandler):
         self.connection.settimeout(None)
         self._send(200, "/products", b"<!doctype html><title>Slow</title>")
 
+    def _peer_closed(self) -> bool:
+        """Клиент (web-zap) закрыл соединение: MSG_PEEK вернул b"" или ошибку."""
+        try:
+            return self.connection.recv(1, socket.MSG_PEEK | socket.MSG_DONTWAIT) == b""
+        except BlockingIOError:
+            return False
+        except OSError:
+            return True
+
+    def _products(self) -> None:
+        mode, _, arg = PRODUCTS.partition(":")
+        if mode == "slow":
+            self._slow()
+        elif mode == "drip":
+            self._drip(float(arg))
+        elif mode == "hang":
+            self._hang(float(arg))
+        elif mode == "reset":
+            log("request-begin GET /products")
+            self.connection.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+            self.close_connection = True
+            self.connection.close()
+            log("reset GET /products")
+        elif mode == "size":
+            self._size(int(arg))
+        else:
+            self._send(500, "/products")
+
+    def _head(self, length: int) -> None:
+        self.send_response(200)
+        self.send_header("Content-Type", "text/plain; charset=utf-8")
+        self.send_header("Content-Length", str(length))
+        self.send_header("Cache-Control", "no-store")
+        if MARKER:
+            self.send_header("X-Neg-Marker", MARKER.decode())
+        self.end_headers()
+        self.wfile.flush()
+
+    def _drip(self, seconds: float) -> None:
+        """Медленное тело: байт каждые `DRIP_EVERY_S`; конец — `request`, обрыв — `aborted`."""
+        count = max(1, int(seconds / DRIP_EVERY_S))
+        log("request-begin GET /products")
+        self._head(count)
+        try:
+            for _ in range(count):
+                time.sleep(DRIP_EVERY_S)
+                self.wfile.write(b"x")
+                self.wfile.flush()
+        except OSError:
+            log("aborted GET /products")
+            return
+        log("request GET /products 200")
+
+    def _hang(self, seconds: float) -> None:
+        """Ответа нет; закрытие клиентом (web-zap по T_z) — `closed-by-client`."""
+        log("request-begin GET /products")
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            if self._peer_closed():
+                log("closed-by-client GET /products")
+                self.close_connection = True
+                return
+            time.sleep(0.1)
+        log("hang-end GET /products")
+        self.close_connection = True
+
+    def _size(self, size: int) -> None:
+        """Тело `size` байт потоком; маркер — в первом блоке."""
+        log("request-begin GET /products")
+        self._head(size)
+        block = (MARKER + b" " + b"a" * CHUNK)[:CHUNK]
+        sent = 0
+        try:
+            while sent < size:
+                part = block[: min(CHUNK, size - sent)]
+                self.wfile.write(part)
+                sent += len(part)
+                block = b"a" * CHUNK
+            self.wfile.flush()
+        except OSError:
+            log("aborted GET /products")
+            return
+        log("request GET /products 200")
+
     def _route(self) -> None:
         path = self.path.split("?", 1)[0].split("#", 1)[0]
         if path == "/healthz":
             self._send(200, "/healthz", b"ok")
         elif path == "/":
-            self._send(200, "/", b"<!doctype html><title>Negative</title>")
+            self._send(200, "/", b"<!doctype html><title>Negative</title>" + MARKER)
         elif path == "/about":
             self._send(200, "/about", ESCAPE_PAGE)
+        elif path == "/products" and self.command == "GET":
+            self._products()
         elif path == "/products":
             self._slow()
         elif PRODUCT_RE.fullmatch(path) and self.command == "GET":

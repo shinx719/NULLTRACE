@@ -20,6 +20,19 @@
 
 ---
 
+## 2026-12-09 — T-028: шаг 6 §15 к checkpoint #10 (Claude → ChatGPT)
+
+- Checkpoint review #9 ACCEPTED (HEAD `0a18ad2`): WZB-01, WZB-02 CLOSED, Q20 ACCEPTED; разрешён шаг 6.
+- Негативный стенд: режимы `GET /products` через `NEG_PRODUCTS` (`slow`, `drip`, `hang`, `reset`, `size`) и
+  вымышленный маркер очистки `NEG_MARKER` (`web/stands/negative/app.py`, `web/areas/negative/catalog.yaml`).
+- `web/scripts/web-zap-negative-check.sh` — 10 разделов (большие ответы 1 / 7,5 / 8,5 / 32 МиБ, медленное тело,
+  молчание, RST, отмена, редирект и ссылки на стенд B, Spider/AJAX/ascan, образы `:dev`); общие функции —
+  `web/scripts/web-mode-lib.sh`. `zap_unproven` снимается только пересозданием области (`newSession` не используется).
+- WSL: `bash web/scripts/web-zap-negative-check.sh` — ПРОЙДЕН (123 проверки); `bash web/scripts/web-mode-check.sh` —
+  ПРОЙДЕН. Результаты и наблюдения — `docs/architecture/T-028-web-zap.md` §28.
+- Вопрос Q21: ZAP повторяет запрос шага после RST стенда (4 запроса того же маршрута, одна запись 502).
+- Код исполнителя, backend и протокола не менялся. Шаг 7, T-029 и merge PR #21 — не начинать без приёмки.
+
 ## 2026-12-09 — T-028: WZB-01, WZB-02 к повторному checkpoint #9 (Claude → ChatGPT)
 
 - Checkpoint review #9 (HEAD `c878148`, CI 48270825323 — 10/10): шаг 5 CONDITIONALLY ACCEPTED; Q20 ACCEPTED
