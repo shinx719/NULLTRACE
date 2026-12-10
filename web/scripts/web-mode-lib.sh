@@ -60,5 +60,13 @@ wait_hits() {  # область, число запросов (≥) — ожид�
 wait_stand() {
   local i; for i in $(seq 1 $(( $2 * 10 ))); do stand_log catalog | grep -q -- "$1" && return 0; sleep 0.1; done; return 1
 }
+diag() {  # область — хвосты журналов стенда, исполнителя и web-zap (синтетические данные) для разбора провала
+  local role
+  for role in stand executor zap; do
+    echo "DIAG ${role}:"
+    docker logs "$(docker ps -q --filter "label=org.nulltrace.area=$1" --filter "label=org.nulltrace.area.role=${role}" | head -n 1)" 2>&1 \
+      | grep -v ' /healthz ' | tail -n 25 | sed 's/^/DIAG   /'
+  done
+}
 backend_obs() { docker logs nulltrace-v02dev-backend-1 2>&1 | sed -n "s/.*audit $1: observations \(verified: steps [0-9]*\|rejected\).*/\1/p" | tr '\n' ';'; }
 backend_result() { docker logs nulltrace-v02dev-backend-1 2>&1 | sed -n "s/.*audit $1: executor result \([^,]*\), steps \(.*\)$/\1 \2/p" | tail -n 1; }

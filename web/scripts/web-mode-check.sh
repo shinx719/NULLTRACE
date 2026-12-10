@@ -101,7 +101,7 @@ T="$(approved_target product)" || fail "approve (product)"
 A="$(new_audit "${T}")"; arm_audit "${A}"; call POST "/v1/audits/${A}/start" >/dev/null
 wait_final "${A}" >/dev/null
 check "$(backend_result "${A}")" "COMPLETED/None 1/1" "302 — обычный ответ шага, редирект не выполняется"
-wait_stand '^request GET /products/{id:int} 302' 5
+wait_stand '^request GET /products/{id:int} 302' 5 || diag catalog
 check "$(stand_log catalog | grep '^request ' | tail -n 1)" "request GET /products/{id:int} 302" "стенд ответил 302"
 check "$(hits helpdesk)" "${hb}" "запросов к стенду B нет"
 
