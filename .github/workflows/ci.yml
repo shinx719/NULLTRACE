@@ -248,13 +248,14 @@ jobs:
           set -euo pipefail
           uv run --locked --project backend ruff check --config web/ruff.toml web scripts/v02dev
           uv run --locked --project backend ruff format --config web/ruff.toml --check web scripts/v02dev
-      - name: Unit tests (manifest web-stand/1, compose guard v02dev)
+      - name: Unit tests (manifest web-stand/1, compose guard v02dev, negative stand)
         run: |
           set -euo pipefail
           python3 web/tools/test_stand_manifest.py
           python3 scripts/v02dev/test_compose_guard.py
           python3 web/probe/test_probe.py
           python3 web/scripts/test_area_inspect.py
+          python3 web/stands/negative/test_app.py
           for m in web/stands/*/manifest.json; do python3 -I web/tools/stand_manifest.py check "$m"; done
       # Отрицательные интеграционные тесты обёрток (временные синтетические ресурсы) и сквозной положительный
       # сценарий проекта nulltrace-v02dev: сборка, запуск на 127.0.0.1:28000/28080, резервная копия и откат.

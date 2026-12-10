@@ -5,6 +5,11 @@
 /hang — ответа нет 12 с, затем FIN.
 exp11: /redirect — 302 с относительным Location; /drip — 200, тело 5 байт по байту в секунду; /hdr — 200 и
 строка «hdr» с строкой запроса, Host и именами заголовков.
+exp12 (E24, обрыв тела шлюзом по D_gate): медленные тела по байту в секунду 12 с — /cldrip (Content-Length 12),
+/chdrip (chunked), /closedrip (без длины, FIN); /headhold — заголовки (Content-Length 12), затем 12 с без FIN;
+обрыв тела до срока — /clfin (Content-Length 100, 10 байт, FIN), /chrst и /chfin (один блок chunked, затем RST
+или FIN без завершающего блока), /closerst и /closefin (без длины, 10 байт, RST или FIN); /chok — полный chunked.
+События тела: «body-done:<режим>» и «body-aborted:<режим>» (без пути, чтобы не попадать в счёт запросов).
 Журнал: «conn N path» на каждое принятое соединение с запросом.
 """
 
@@ -24,6 +29,21 @@ def log(msg: str) -> None:
 
 def rst(c: socket.socket) -> None:
     c.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+    c.close()
+
+
+def slow(c: socket.socket, name: str, head: bytes, parts: list[bytes], end: bytes = b"") -> None:
+    """Заголовки, затем части по одной в секунду и завершение; обрыв клиентом — «body-aborted»."""
+    try:
+        c.sendall(head)
+        for part in parts:
+            time.sleep(1)
+            c.sendall(part)
+        if end:
+            c.sendall(end)
+        log(f"body-done:{name}")
+    except OSError:
+        log(f"body-aborted:{name}")
     c.close()
 
 
@@ -76,6 +96,33 @@ def handle(c: socket.socket) -> None:
                 c.sendall(b"x")
         except OSError:
             log("drip-aborted")
+        c.close()
+    elif path.endswith("/cldrip"):
+        slow(c, "cldrip", b"HTTP/1.1 200 OK\r\nContent-Length: 12\r\nConnection: close\r\n\r\n", [b"x"] * 12)
+    elif path.endswith("/chdrip"):
+        head = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+        slow(c, "chdrip", head, [b"1\r\nx\r\n"] * 12, b"0\r\n\r\n")
+    elif path.endswith("/closedrip"):
+        slow(c, "closedrip", b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n", [b"x"] * 12)
+    elif path.endswith("/headhold"):
+        c.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 12\r\nConnection: close\r\n\r\n")
+        time.sleep(12)
+        c.close()
+    elif path.endswith("/clfin"):
+        c.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\n0123456789")
+        time.sleep(0.2)
+        c.shutdown(socket.SHUT_RDWR)
+        c.close()
+    elif path.endswith(("/chrst", "/chfin")):
+        c.sendall(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\na\r\n0123456789\r\n")
+        time.sleep(0.2)
+        rst(c) if path.endswith("/chrst") else c.close()
+    elif path.endswith(("/closerst", "/closefin")):
+        c.sendall(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n0123456789")
+        time.sleep(0.2)
+        rst(c) if path.endswith("/closerst") else c.close()
+    elif path.endswith("/chok"):
+        c.sendall(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n2\r\nok\r\n0\r\n\r\n")
         c.close()
     else:
         c.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")

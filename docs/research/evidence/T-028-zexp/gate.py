@@ -14,6 +14,12 @@
 Учёт: JSON-строки в stdout (docker logs) и в памяти (`ctl ledger`). Значения заголовков, тела и токены
 в журнал не пишутся — только строка запроса, имена заголовков, Host, числа и причины.
 
+exp12 (E24): строгая разметка ответа стенда (`Framing`): `length:<n>`, `chunked`, `none` (HEAD, 204, 304) —
+обмен завершается шлюзом сразу по концу сообщения (`why=complete`, FIN в обе стороны); `close` (без длины) и любые
+противоречия (несколько `Content-Length`, `Content-Length` вместе с `Transfer-Encoding`, иной `Transfer-Encoding`,
+1xx, лишние байты) — `ambiguous`: полнота не доказуема. События `upstream-response` (код, разметка) и в
+`upstream-closed` — `complete`, `bytes_up` (от стенда), `bytes` (передано ZAP).
+
 Управление (внутри контейнера): python3 gate.py ctl permit <токен> <метод> <URL> [502|mirror]
                                   python3 gate.py ctl ledger | ctl active | ctl conns
 """
@@ -77,6 +83,113 @@ def deny(c: socket.socket, conn: int, why: str, **kw) -> None:
     reply(c, 403, why)
 
 
+class Framing:
+    """Инкрементальный разбор ответа стенда: заголовки, затем тело по разметке. Только длины и код."""
+
+    def __init__(self, method: str) -> None:
+        self.method = method
+        self.head = b""
+        self.status: int | None = None
+        self.kind: str | None = None  # length | chunked | none | close | ambiguous
+        self.length = 0  # length: Content-Length
+        self.left = 0  # length: осталось байт тела; chunked: байт текущего блока
+        self.cstate = "size"  # chunked: size | data | data-crlf | trailer
+        self.line = b""
+        self.complete = False
+        self.error: str | None = None
+
+    def _headers(self) -> None:
+        raw, _, rest = self.head.partition(b"\r\n\r\n")
+        lines = raw.decode("latin-1").split("\r\n")
+        parts = lines[0].split(" ", 2)
+        try:
+            self.status = int(parts[1])
+        except (IndexError, ValueError):
+            self.status, self.kind = None, "ambiguous"
+            return
+        cl = [v.strip() for k, _, v in (ln.partition(":") for ln in lines[1:]) if k.strip().lower() == "content-length"]
+        te = [v.strip().lower() for k, _, v in (ln.partition(":") for ln in lines[1:])
+              if k.strip().lower() == "transfer-encoding"]
+        if 100 <= self.status < 200:
+            self.kind = "ambiguous"  # 1xx в эксперименте не поддерживается
+        elif self.method == "HEAD" or self.status in (204, 304):
+            self.kind = "none"
+        elif te and cl or len(cl) > 1 or len(te) > 1:
+            self.kind = "ambiguous"
+        elif te:
+            self.kind = "chunked" if te == ["chunked"] else "ambiguous"
+        elif cl:
+            self.kind = "length" if cl[0].isdigit() else "ambiguous"
+            self.left = self.length = int(cl[0]) if self.kind == "length" else 0
+        else:
+            self.kind = "close"
+        if self.kind == "none" or self.kind == "length" and self.left == 0:
+            self.complete = True
+        self.feed_body(rest)
+
+    def feed(self, data: bytes) -> None:
+        if self.kind is None:
+            self.head += data
+            if b"\r\n\r\n" in self.head:
+                self._headers()
+            elif len(self.head) > 16384:
+                self.kind, self.error = "ambiguous", "head-too-large"
+            return
+        self.feed_body(data)
+
+    def feed_body(self, data: bytes) -> None:
+        if not data:
+            return
+        if self.complete or self.kind in ("none", "ambiguous"):
+            self.error = self.error or "extra-bytes"
+            self.complete = False
+            return
+        if self.kind == "length":
+            if len(data) > self.left:
+                self.error, self.complete = "extra-bytes", False
+                return
+            self.left -= len(data)
+            self.complete = self.left == 0
+        elif self.kind == "chunked":
+            self._chunked(data)
+
+    def _chunked(self, data: bytes) -> None:
+        i = 0
+        while i < len(data):
+            if self.cstate == "data":
+                take = min(self.left, len(data) - i)
+                self.left -= take
+                i += take
+                if self.left == 0:
+                    self.cstate, self.line = "data-crlf", b""
+                continue
+            self.line += data[i : i + 1]
+            i += 1
+            if not self.line.endswith(b"\r\n"):
+                if len(self.line) > 1024:
+                    self.kind, self.error = "ambiguous", "chunk-line"
+                    return
+                continue
+            line, self.line = self.line[:-2], b""
+            if self.cstate == "data-crlf":
+                if line:
+                    self.kind, self.error = "ambiguous", "chunk-crlf"
+                    return
+                self.cstate = "size"
+            elif self.cstate == "size":
+                try:
+                    self.left = int(line.split(b";", 1)[0], 16)
+                except ValueError:
+                    self.kind, self.error = "ambiguous", "chunk-size"
+                    return
+                self.cstate = "data" if self.left else "trailer"
+            elif self.cstate == "trailer" and not line:
+                self.complete = True
+                if i < len(data):
+                    self.error, self.complete = "extra-bytes", False
+                return
+
+
 def handle(c: socket.socket, conn: int) -> None:
     global active
     c.settimeout(5)
@@ -136,8 +249,11 @@ def handle(c: socket.socket, conn: int) -> None:
     t0 = time.monotonic()
     rec(ev="upstream-connect", conn=conn, **info)
     sent = 0
+    up = 0
     why = "?"
     u = None
+    fr = Framing(method)
+    reported = False
     try:
         u = socket.create_connection((ip, int(port)), timeout=2)
         u.sendall(("\r\n".join(out) + "\r\n\r\n").encode("latin-1"))
@@ -168,22 +284,35 @@ def handle(c: socket.socket, conn: int) -> None:
                 if not chunk:
                     why = "upstream-fin"
                     break
-                if sent + len(chunk) > MAX_BYTES:
+                if up + len(chunk) > MAX_BYTES:
                     why = "max-bytes"
                     break
+                up += len(chunk)
+                fr.feed(chunk)
+                if fr.kind is not None and not reported:
+                    reported = True
+                    rec(ev="upstream-response", conn=conn, permit=info["permit"], status=fr.status,
+                        framing=fr.kind if fr.kind != "length" else f"length:{fr.length}")
                 c.setblocking(True)
                 c.sendall(chunk)
                 c.setblocking(False)
                 sent += len(chunk)
+                if fr.error:
+                    why = "framing-error"
+                    break
+                if fr.complete:
+                    why = "complete"
+                    break
     except OSError as e:
         why = f"upstream-error:{type(e).__name__}"
     finally:
         if u is not None:
-            rst(u) if why not in ("upstream-fin",) else u.close()
+            u.close() if why in ("upstream-fin", "complete") else rst(u)
         with lock:
             active -= 1
         rec(ev="upstream-closed", conn=conn, permit=info["permit"], why=why, bytes=sent,
-            ms=int((time.monotonic() - t0) * 1000))
+            ms=int((time.monotonic() - t0) * 1000), bytes_up=up, complete=fr.complete,
+            framing=fr.kind, framing_error=fr.error)
     # Ответ ZAP: обрыв до первого байта — 502 (или зеркальный RST для проверки отклонения повторов).
     if sent == 0 and why in ("upstream-reset", "upstream-fin", "deadline") or why.startswith("upstream-error"):
         if p["on_abort"] == "mirror":
@@ -191,7 +320,8 @@ def handle(c: socket.socket, conn: int) -> None:
         else:
             c.setblocking(True)
             reply(c, 502, f"upstream-abort:{why}")
-    elif why == "upstream-fin":
+    elif why in ("upstream-fin", "complete"):
+        c.setblocking(True)
         c.close()
     else:
         rst(c)
@@ -224,17 +354,25 @@ class Ctl(BaseHTTPRequestHandler):
         self._send(obj)
 
 
-def conns() -> int:
-    """Число TCP-сокетов к GATE_STAND в /proc/net/tcp (кроме LISTEN/CLOSE), независимо от учёта шлюза."""
+TCP_STATES = {"01": "ESTABLISHED", "02": "SYN_SENT", "04": "FIN_WAIT1", "05": "FIN_WAIT2", "06": "TIME_WAIT",
+              "08": "CLOSE_WAIT", "09": "LAST_ACK", "0B": "CLOSING"}
+
+
+def conns() -> str:
+    """Сокеты к GATE_STAND в /proc/net/tcp (кроме LISTEN/CLOSE), независимо от учёта шлюза: число и состояния.
+
+    TIME_WAIT данных не передаёт; прочие состояния — возможный незавершённый обмен (exp12).
+    """
     ip, port = STAND.rsplit(":", 1)
-    want = "%08X:%04X" % (struct.unpack("<I", socket.inet_aton(ip))[0], int(port))
-    n = 0
+    want = f"{struct.unpack('<I', socket.inet_aton(ip))[0]:08X}:{int(port):04X}"
+    states: dict[str, int] = {}
     with open("/proc/net/tcp") as f:
         for ln in f.readlines()[1:]:
             x = ln.split()
             if x[2] == want and x[3] not in ("0A", "07"):
-                n += 1
-    return n
+                name = TCP_STATES.get(x[3], x[3])
+                states[name] = states.get(name, 0) + 1
+    return f"{sum(states.values())} {json.dumps(states, sort_keys=True)}"
 
 
 def ctl(argv: list[str]) -> None:

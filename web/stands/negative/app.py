@@ -78,7 +78,10 @@ class Handler(BaseHTTPRequestHandler):
         if MARKER and template in ("/", "/products"):
             self.send_header("X-Neg-Marker", MARKER.decode())
         self.end_headers()
-        if self.command != "HEAD":
+        # Пустое тело не пишется: ответ полон после заголовков, клиент (web-zap) вправе сразу
+        # закрыть соединение, и `write(b"")` дал бы ConnectionResetError без строки журнала
+        # (проверка 4a, CI 48570080365).
+        if self.command != "HEAD" and body:
             self.wfile.write(body)
         log(f"request {self.command} {template} {status}")
 
