@@ -9,6 +9,7 @@ exp12 (E24, обрыв тела шлюзом по D_gate): медленные т
 /chdrip (chunked), /closedrip (без длины, FIN); /headhold — заголовки (Content-Length 12), затем 12 с без FIN;
 обрыв тела до срока — /clfin (Content-Length 100, 10 байт, FIN), /chrst и /chfin (один блок chunked, затем RST
 или FIN без завершающего блока), /closerst и /closefin (без длины, 10 байт, RST или FIN); /chok — полный chunked.
+exp13 (E25): /size/<байт> — 200, Content-Length, тело заданного размера потоком (большие ответы).
 События тела: «body-done:<режим>» и «body-aborted:<режим>» (без пути, чтобы не попадать в счёт запросов).
 Журнал: «conn N path» на каждое принятое соединение с запросом.
 """
@@ -121,6 +122,19 @@ def handle(c: socket.socket) -> None:
         c.sendall(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n0123456789")
         time.sleep(0.2)
         rst(c) if path.endswith("/closerst") else c.close()
+    elif "/size/" in path:
+        size = int(path.rsplit("/", 1)[1])
+        block = b"x" * 65536
+        try:
+            c.sendall(f"HTTP/1.1 200 OK\r\nContent-Length: {size}\r\nConnection: close\r\n\r\n".encode())
+            left = size
+            while left:
+                c.sendall(block[: min(left, len(block))])
+                left -= min(left, len(block))
+            log("body-done:size")
+        except OSError:
+            log("body-aborted:size")
+        c.close()
     elif path.endswith("/chok"):
         c.sendall(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n2\r\nok\r\n0\r\n\r\n")
         c.close()

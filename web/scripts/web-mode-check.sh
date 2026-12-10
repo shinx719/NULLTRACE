@@ -20,8 +20,11 @@
 #         запросов и событий соединения после конечного состояния нет;
 #      d) DNS: второй участник с тем же именем стенда (неоднозначный ответ, имитация rebinding) — FAILED/AREA_CHANGED
 #         у исполнителя, запросов к стенду нет.
-#   5. Переключение режима (T-027 §8, scripts/v02dev/switch-executor.sh): при RUNNING-аудите — отказ без изменений;
+#   5. Переключение режима (T-027 §8, scripts/v02dev/switch-executor.sh): при RUNNING-аудите (тело стенда 24 с, cancel
+#      запрошен, остановка не подтверждена) — отказ без изменений;
 #      после конечного статуса — web:catalog → web:helpdesk с подтверждённой остановкой прежнего исполнителя.
+#   WMC_SWITCH_DELAY_S (по умолчанию 0) — только для регрессии раздела 5: пауза между началом запроса на стенде и
+#   вызовом переключения (детерминированная проверка гонки «аудит завершился до проверки RUNNING»).
 # Коды: 0 — все проверки пройдены; 1 — провал. Ресурсы (области, стек v02dev, временный контейнер) удаляются при выходе.
 set -uo pipefail
 cd "$(dirname "$0")/../.."
@@ -154,15 +157,26 @@ docker rm -f $(docker ps -aq --filter "label=${LABEL}") >/dev/null 2>&1
 AREA_OVERRIDES="${NEG}" "${AC[@]}" check catalog >/dev/null && ok "check после удаления временного участника" || fail "check после удаления временного участника"
 
 echo "## 5. Переключение режима (§8)"
+# Аудит удерживается в RUNNING детерминированно (не временем ответа стенда): GET /products — тело 24 с (drip:24),
+# cancel — сразу после начала запроса (до срока шага 5 с, итог CANCELLED); конечное состояние — только после записи
+# ZAP (~24 с, T-028 §19.2, D-017). Переключение вызывается в этом окне: отказ при RUNNING и при запрошенной, но не
+# подтверждённой остановке. Прежний вариант (ответ стенда 4 с) давал гонку: аудит завершался до проверки RUNNING
+# (воспроизводится WMC_SWITCH_DELAY_S=8).
+if NEG_PRODUCTS=drip:24 AREA_OVERRIDES="${NEG}" "${AC[@]}" up catalog >/dev/null \
+  && NEG_PRODUCTS=drip:24 AREA_OVERRIDES="${NEG}" "${AC[@]}" check catalog >/dev/null; then
+  ok "стенд: GET /products — тело 24 с; check подтверждён"
+else fail "стенд drip:24: up/check"; fi
 T="$(approved_target products)" || fail "approve (products)"
 A="$(new_audit "${T}")"; arm_audit "${A}"
 b0="$(stand_log catalog | grep -c '^request-begin ' || true)"
 call POST "/v1/audits/${A}/start" >/dev/null
 for _ in $(seq 1 40); do [ "$(stand_log catalog | grep -c '^request-begin ' || true)" -gt "${b0}" ] && break; sleep 0.1; done
+check "$(call POST "/v1/audits/${A}/cancel")" 202 "cancel во время запроса (до срока шага)"
+sleep "${WMC_SWITCH_DELAY_S:-0}"
 out="$(bash scripts/v02dev/switch-executor.sh web helpdesk 2>&1)"; rc=$?
 check "${rc} $(grep -c 'RUNNING-аудитов: 1' <<<"${out}")" "1 1" "переключение при RUNNING-аудите — отказ"
 check "$(docker inspect "${be}" --format '{{.State.Status}}')" running "backend и режим не изменены"
-call POST "/v1/audits/${A}/cancel" >/dev/null
+check "$(audit_state "${A}" | cut -d' ' -f1)" RUNNING "после отказа аудит ещё RUNNING (окно не истекло)"
 check "$(wait_final "${A}")" "CANCELLED None" "аудит остановлен до переключения"
 out="$(bash scripts/v02dev/switch-executor.sh web helpdesk 2>&1)"; rc=$?
 check "${rc} $(tail -n 1 <<<"${out}")" "0 OK:   режим web:helpdesk; recovery без блокировок" "переключение web:catalog → web:helpdesk"

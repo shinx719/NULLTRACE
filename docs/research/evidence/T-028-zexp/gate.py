@@ -14,6 +14,10 @@
 Учёт: JSON-строки в stdout (docker logs) и в памяти (`ctl ledger`). Значения заголовков, тела и токены
 в журнал не пишутся — только строка запроса, имена заголовков, Host, числа и причины.
 
+exp13 (E25): `admit` (допуск) отдельно от `upstream-connect` (соединение установлено, `peer_mac` — MAC соседа
+из /proc/net/arp шлюза); отказ соединения — `upstream-connect-failed` с классом (`refused`, `timeout`,
+`unreachable`); по концу сообщения соединение со стендом закрывается сбросом (без FIN_WAIT2); `GATE_TTL_S`,
+`GATE_RECV_DELAY_S`; `ctl conns` — состояния сокетов.
 exp12 (E24): строгая разметка ответа стенда (`Framing`): `length:<n>`, `chunked`, `none` (HEAD, 204, 304) —
 обмен завершается шлюзом сразу по концу сообщения (`why=complete`, FIN в обе стороны); `close` (без длины) и любые
 противоречия (несколько `Content-Length`, `Content-Length` вместе с `Transfer-Encoding`, иной `Transfer-Encoding`,
@@ -39,6 +43,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 STAND = os.environ.get("GATE_STAND", "")
 DEADLINE_S = float(os.environ.get("GATE_DEADLINE_S", "8"))
 MAX_BYTES = int(os.environ.get("GATE_MAX_BYTES", str(32 * 1024 * 1024)))
+TTL_S = float(os.environ.get("GATE_TTL_S", "0"))  # exp13: срок разрешения до расходования (0 — без срока)
+RECV_DELAY_S = float(os.environ.get("GATE_RECV_DELAY_S", "0"))  # exp13: искусственная задержка доставки запроса
 HOP = {"connection", "proxy-connection", "keep-alive", "proxy-authorization", "te", "upgrade", "x-nt-permit"}
 
 lock = threading.Lock()
@@ -192,6 +198,8 @@ class Framing:
 
 def handle(c: socket.socket, conn: int) -> None:
     global active
+    if RECV_DELAY_S:
+        time.sleep(RECV_DELAY_S)
     c.settimeout(5)
     data = b""
     try:
@@ -231,6 +239,8 @@ def handle(c: socket.socket, conn: int) -> None:
         return deny(c, conn, "no-permit", **info)
     if state != "issued":
         return deny(c, conn, "permit-used", **info)
+    if TTL_S and time.time() - p["issued"] > TTL_S:
+        return deny(c, conn, "permit-expired", age_ms=int((time.time() - p["issued"]) * 1000), **info)
     if len(parts) != 3 or parts[2] != "HTTP/1.1":
         return deny(c, conn, "bad-line", **info)
     method, url = parts[0], parts[1]
@@ -247,7 +257,7 @@ def handle(c: socket.socket, conn: int) -> None:
     with lock:
         active += 1
     t0 = time.monotonic()
-    rec(ev="upstream-connect", conn=conn, **info)
+    rec(ev="admit", conn=conn, permit=info["permit"], age_ms=int((time.time() - p["issued"]) * 1000))
     sent = 0
     up = 0
     why = "?"
@@ -255,7 +265,15 @@ def handle(c: socket.socket, conn: int) -> None:
     fr = Framing(method)
     reported = False
     try:
-        u = socket.create_connection((ip, int(port)), timeout=2)
+        try:
+            u = socket.create_connection((ip, int(port)), timeout=2)
+        except OSError as e:
+            cls = ("refused" if isinstance(e, ConnectionRefusedError) else
+                   "timeout" if isinstance(e, TimeoutError) else
+                   "unreachable" if e.errno in (113, 101) else type(e).__name__)
+            rec(ev="upstream-connect-failed", conn=conn, permit=info["permit"], cls=cls)
+            raise
+        rec(ev="upstream-connect", conn=conn, peer_mac=arp_mac(ip), **info)
         u.sendall(("\r\n".join(out) + "\r\n\r\n").encode("latin-1"))
         u.setblocking(False)
         c.setblocking(False)
@@ -307,7 +325,7 @@ def handle(c: socket.socket, conn: int) -> None:
         why = f"upstream-error:{type(e).__name__}"
     finally:
         if u is not None:
-            u.close() if why in ("upstream-fin", "complete") else rst(u)
+            u.close() if why == "upstream-fin" else rst(u)  # по концу сообщения — сброс: нет FIN_WAIT2
         with lock:
             active -= 1
         rec(ev="upstream-closed", conn=conn, permit=info["permit"], why=why, bytes=sent,
@@ -344,6 +362,7 @@ class Ctl(BaseHTTPRequestHandler):
             fresh = q["token"] not in permits
             if fresh:
                 permits[q["token"]] = {"method": q["method"], "url": q["url"], "on_abort": q.get("on_abort", "502"),
+                                       "issued": time.time(),
                                        "state": "issued"}
         rec(ev="permit", permit=tid(q["token"]), method=q["method"], url=q["url"], ok=fresh)
         self._send({"ok": fresh})
@@ -352,6 +371,16 @@ class Ctl(BaseHTTPRequestHandler):
         with lock:
             obj = {"/ledger": list(ledger), "/active": {"active": active}}.get(self.path)
         self._send(obj)
+
+
+def arp_mac(ip: str) -> str | None:
+    """MAC соседа по /proc/net/arp пространства шлюза (после соединения запись есть, если сосед ответил)."""
+    with open("/proc/net/arp") as f:
+        for ln in f.readlines()[1:]:
+            x = ln.split()
+            if x[0] == ip and x[3] != "00:00:00:00:00:00":
+                return x[3]
+    return None
 
 
 TCP_STATES = {"01": "ESTABLISHED", "02": "SYN_SENT", "04": "FIN_WAIT1", "05": "FIN_WAIT2", "06": "TIME_WAIT",
