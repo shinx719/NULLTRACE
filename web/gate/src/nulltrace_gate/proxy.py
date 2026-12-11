@@ -26,9 +26,9 @@
 
 from __future__ import annotations
 
-import contextlib
 import errno
 import json
+import re
 import select
 import socket
 import threading
@@ -65,6 +65,7 @@ HOP = frozenset(
         "x-nt-permit",
     }
 )
+_TOKEN_RE = re.compile(r"^[0-9a-f]{32}$")
 SYNTHETIC_ON = frozenset({"upstream-reset", "upstream-fin", "deadline", "upstream-error"})
 
 
@@ -84,6 +85,24 @@ class _Exchange:
     pending: bytearray = field(default_factory=bytearray)
     reported: bool = False
     stand_closed: bool = False
+
+
+def token_of(req: Request) -> tuple[str | None, str]:
+    """Однозначное извлечение токена (GATE-S03). Вызывается только для запроса, заголовок которого
+    получен
+    целиком (`\r\n\r\n` в пределах 16 КиБ) и разобран строго (`parse_request`: строка запроса из
+    трёх частей,
+    поля `имя: значение`, без `obs-fold`, голых CR/LF). Токен однозначен, если поле `X-NT-Permit`
+    ровно одно и его
+    значение — ровно 32 строчные hex-цифры. Иначе — (None, причина): `no-permit` (поля нет),
+    `bad-token` (поле
+    повторено или значение иного вида); допуск не создаётся и токен не угадывается."""
+    tokens = req.values("X-NT-Permit")
+    if not tokens:
+        return None, "no-permit"
+    if len(tokens) != 1 or not _TOKEN_RE.match(tokens[0]):
+        return None, "bad-token"
+    return tokens[0], ""
 
 
 def log(**kw: object) -> None:
@@ -109,6 +128,7 @@ class Proxy:
         *,
         mac_of: Callable[[str], str | None] = peer_mac,
         before_connect: Callable[[str], None] | None = None,
+        after_closed: Callable[[str], None] | None = None,
     ) -> None:
         self.core, self.target = core, target
         self.ip, port = target.rsplit(":", 1)
@@ -116,10 +136,14 @@ class Proxy:
         self.limits = limits or Limits()
         self.mac_of = mac_of
         self.before_connect = before_connect  # только тесты: пауза между допуском и connect()
+        self.after_closed = (
+            after_closed  # только тесты: пауза между `upstream-closed` и ответом ZAP
+        )
         self.slots = threading.BoundedSemaphore(self.limits.max_conns)
         self.conn_seq = 0
         self.overload = 0
         self.handler_errors = 0
+        self.handlers = 0  # живые обработчики соединений ZAP (GATE-S02: критерий quiesced)
         self.lock = threading.Lock()
 
     # --- приём ---
@@ -141,6 +165,7 @@ class Proxy:
                 continue
             with self.lock:
                 self.conn_seq += 1
+                self.handlers += 1
                 conn = self.conn_seq
             threading.Thread(target=self.handle, args=(c, conn), daemon=True).start()
 
@@ -155,6 +180,8 @@ class Proxy:
         finally:
             if c.fileno() != -1:
                 rst(c)
+            with self.lock:
+                self.handlers -= 1
             self.slots.release()
 
     def _deny(self, c: socket.socket, code: int, why: str) -> None:
@@ -170,15 +197,14 @@ class Proxy:
                 self.core.unbound_deny()
                 self._deny(c, 400, "bad-request")
             return
-        tokens = req.values("X-NT-Permit")
-        if len(tokens) != 1 or not tokens[0]:
+        token, why = token_of(req)
+        if token is None:
+            # токен не извлечён однозначно: допуска нет, разрешение не тронуто
             self.core.unbound_deny()
-            self._deny(c, 403, "no-permit")
+            self._deny(c, 403, why)
             return
         try:
-            pid = self.core.admit(
-                tokens[0], req.method, req.target, conn=conn, bad=self._check(req)
-            )
+            pid = self.core.admit(token, req.method, req.target, conn=conn, bad=self._check(req))
         except GateError as e:
             self._deny(c, e.code, e.reason)
             return
@@ -224,6 +250,8 @@ class Proxy:
             fr = Framing(req.method, self.limits.b_gate)
             if why is None:
                 why = self._relay(c, u, pid, fr, x, t0)
+            if why == "complete":
+                why = self._after_complete(u, fr, x)
             synthetic = 502 if x.down == 0 and why in SYNTHETIC_ON else None
             complete = why == "complete" and fr.complete and not fr.error and x.down == x.up
             self._close_upstream(u, why, x)
@@ -232,6 +260,8 @@ class Proxy:
                 pid, why, complete=complete, bytes_up=x.up, bytes_down=x.down, synthetic=synthetic
             )
             done = True
+            if self.after_closed is not None:
+                self.after_closed(pid)
             self._close_downstream(c, why, synthetic)
         finally:
             if u is not None:
@@ -321,11 +351,27 @@ class Proxy:
         x.pending.clear()
         return None
 
+    def _after_complete(self, u: socket.socket, fr: Framing, x: _Exchange) -> str:
+        """Сообщение завершено по разметке: байты стенда, уже полученные ядром после конца
+        сообщения (в том же
+        или следующем сегменте), — `framing-error` (GATE-S01); иначе — закрыл ли стенд
+        соединение."""
+        try:
+            more = u.recv(1, socket.MSG_PEEK | socket.MSG_DONTWAIT)
+        except BlockingIOError:
+            return "complete"
+        except OSError:
+            return (
+                "complete"  # сброс стендом после конца сообщения: сообщение уже доставлено целиком
+            )
+        if more:
+            fr.error, fr.complete = "extra-bytes", False
+            return "framing-error"
+        x.stand_closed = True
+        return "complete"
+
     def _close_upstream(self, u: socket.socket, why: str, x: _Exchange) -> None:
         """Стенду — FIN, если он уже закрыл соединение; иначе сброс (E24: без FIN_WAIT2)."""
-        if not x.stand_closed and why == "complete":
-            with contextlib.suppress(OSError):
-                x.stand_closed = u.recv(1, socket.MSG_PEEK | socket.MSG_DONTWAIT) == b""
         if x.stand_closed:
             u.close()
         else:

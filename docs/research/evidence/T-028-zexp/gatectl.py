@@ -8,6 +8,7 @@
 import hashlib
 import http.client
 import json
+import os
 import secrets
 import sys
 import uuid
@@ -15,7 +16,8 @@ import uuid
 sys.path[:0] = ["/src/gate/src", "/src/core/src"]
 from nulltrace_gate.verify import outcome, read_ledger, verify_ledger
 
-CTL = ("10.231.34.5", 3129)
+_h, _p = os.environ.get("GATE_CTL", "10.231.34.5:3129").rsplit(":", 1)
+CTL = (_h, int(_p))  # exp15 — по умолчанию; exp16 — GATE_CTL
 KEY = open("/run/secrets/gate_key").read().strip()  # noqa: SIM115
 
 

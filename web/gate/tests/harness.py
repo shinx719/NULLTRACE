@@ -21,7 +21,7 @@ from typing import Any
 
 from nulltrace_gate.core import GateCore
 from nulltrace_gate.ctl import Ctl
-from nulltrace_gate.netinfo import upstream_sockets
+from nulltrace_gate.netinfo import downstream_sockets, upstream_sockets
 from nulltrace_gate.proxy import Limits, Proxy
 
 OK = b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello"
@@ -166,6 +166,34 @@ SCENARIOS: dict[str, Callable[[socket.socket, str], str]] = {
     "/switch": _send(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: x\r\n\r\n"),
     "/big": _send(b"HTTP/1.1 200 OK\r\nContent-Length: 200000\r\n\r\n" + b"x" * 200000),
     "/hold": _then("hold", OK),
+    # GATE-S01: лишние байты после конца сообщения (тот же recv);
+    # ошибка разметки после начала передачи
+    "/cl0-extra": _send(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\nJUNK"),
+    "/head-extra": _send(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello"),
+    "/204-extra": _send(b"HTTP/1.1 204 No Content\r\n\r\nX"),
+    "/304-extra": _send(b"HTTP/1.1 304 Not Modified\r\n\r\nX"),
+    "/chunked-extra": _send(
+        b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\nX"
+    ),
+    "/length-extra-split": _send(
+        b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhel", b"loXX", pause=0.1
+    ),
+    "/chunked-bad-mid": _send(
+        b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n",
+        b"zz\r\nxx\r\n0\r\n\r\n",
+        pause=0.1,
+    ),
+    "/chunked-crlf-mid": _send(
+        b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n",
+        b"2\r\nokXX0\r\n\r\n",
+        pause=0.1,
+    ),
+    "/1xx-ambiguous": _send(
+        b"HTTP/1.1 100 Continue\r\n\r\n"
+        b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nContent-Length: 2\r\n\r\nok"
+    ),
+    "/big2": _send(b"HTTP/1.1 200 OK\r\nContent-Length: 2097152\r\n\r\n" + b"x" * 2097152),
+    "/drip-long": _drip,
     "/drip": _drip,
 }
 
@@ -181,6 +209,7 @@ class Gate:
         core_kw: dict[str, Any] | None = None,
         ctl_timeout_s: float = 2.0,
         before_connect: Callable[[str], None] | None = None,
+        after_closed: Callable[[str], None] | None = None,
     ) -> None:
         self.target = target
         self.key = secrets.token_hex(32)
@@ -190,9 +219,7 @@ class Gate:
             target,
             limits or Limits(d_gate_s=1.0, b_gate=64 * 1024),
             before_connect=before_connect,
-        )
-        self.ctl = Ctl(
-            self.core, self.key.encode(), lambda: upstream_sockets(target), timeout_s=ctl_timeout_s
+            after_closed=after_closed,
         )
         self.stop = threading.Event()
         self.p_sock = socket.socket()
@@ -203,6 +230,19 @@ class Gate:
         self.c_sock.listen(64)
         self.proxy_port = self.p_sock.getsockname()[1]
         self.ctl_port = self.c_sock.getsockname()[1]
+        listen_proxy = f"127.0.0.1:{self.proxy_port}"
+        self.ctl = Ctl(
+            self.core,
+            self.key.encode(),
+            lambda: (
+                upstream_sockets(target)
+                | {
+                    "downstream_sockets": downstream_sockets(listen_proxy),
+                    "proxy_handlers": self.proxy.handlers,
+                }
+            ),
+            timeout_s=ctl_timeout_s,
+        )
         for fn, s in ((self.proxy.serve, self.p_sock), (self.ctl.serve, self.c_sock)):
             threading.Thread(target=fn, args=(s, self.stop), daemon=True).start()
         self.run_id: str | None = None
@@ -315,7 +355,11 @@ class Gate:
             lines.append(f"X-NT-Permit: {token}")
         lines.append("Accept: */*")
         raw = ("\r\n".join(lines) + "\r\n" + extra + "\r\n").encode() + tail
-        with socket.create_connection(("127.0.0.1", self.proxy_port), timeout=10) as s:
+        try:
+            s = socket.create_connection(("127.0.0.1", self.proxy_port), timeout=10)
+        except ConnectionResetError:  # RST перегрузки пришёл до чтения SO_ERROR в connect()
+            return None, b"", "rst"
+        with s:
             s.sendall(raw)
             got, how = _read_all(s)
         code = int(got.split(b" ", 2)[1]) if got.startswith(b"HTTP/") else None

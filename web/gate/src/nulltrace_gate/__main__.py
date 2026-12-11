@@ -19,12 +19,14 @@ import signal
 import socket
 import sys
 import threading
+import time
+from collections.abc import Callable
 from pathlib import Path
 from types import FrameType
 
 from nulltrace_gate.core import GateCore
 from nulltrace_gate.ctl import Ctl
-from nulltrace_gate.netinfo import upstream_sockets
+from nulltrace_gate.netinfo import downstream_sockets, upstream_sockets
 from nulltrace_gate.proxy import Proxy, log
 
 _KEY = re.compile(r"^[0-9a-f]{64}$")
@@ -64,6 +66,17 @@ def read_key(path: Path) -> bytes:
     return text.encode()
 
 
+def test_connect_delay() -> Callable[[str], None] | None:
+    """Только испытания (GATE-S02: остановка gate в CONNECTING): `GATE_TEST=1` и
+    `GATE_TEST_CONNECT_DELAY_S` — пауза между допуском и connect(). Без `GATE_TEST=1` не
+    действует."""
+    raw = os.environ.get("GATE_TEST_CONNECT_DELAY_S")
+    if os.environ.get("GATE_TEST") != "1" or not raw:
+        return None
+    delay = float(raw)
+    return lambda _pid: time.sleep(delay)
+
+
 def listen(addr: tuple[str, int]) -> socket.socket:
     s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -87,8 +100,16 @@ def main() -> None:
         sys.exit(2)
     target = f"{target_ip}:{target_port}"
     core = GateCore(target)
-    proxy = Proxy(core, target)
-    ctl = Ctl(core, key, lambda: upstream_sockets(target))
+    proxy = Proxy(core, target, before_connect=test_connect_delay())
+    listen_proxy = f"{proxy_addr[0]}:{proxy_addr[1]}"
+
+    def sockets() -> dict[str, int]:
+        return upstream_sockets(target) | {
+            "downstream_sockets": downstream_sockets(listen_proxy),
+            "proxy_handlers": proxy.handlers,
+        }
+
+    ctl = Ctl(core, key, sockets)
     p_sock, c_sock = listen(proxy_addr), listen(ctl_addr)
     stop = threading.Event()
 

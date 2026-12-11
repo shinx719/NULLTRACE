@@ -40,6 +40,24 @@ _PERMIT_ID = re.compile(r"^p[1-9][0-9]{0,8}$")
 _UINT = re.compile(r"^(0|[1-9][0-9]{0,8})$")
 
 
+def quiesced(st: dict[str, Any]) -> bool:
+    """GATE-S02: gate неактивен — прогон закрыт (или его нет), допущенных операций и открытых
+    разрешений нет,
+    сокетов к стенду нет, принятых соединений web-zap нет и ни один обработчик прокси не работает
+    (в т. ч. не
+    отправляет синтетический ответ). Сокеты — по `/proc/net/tcp`, независимо от счёта обработчиков;
+    `−1`
+    (нет `/proc`) — не неактивен."""
+    return (
+        st.get("run_state") in (None, "CLOSED")
+        and st.get("active") == 0
+        and st.get("permits_open") == 0
+        and st.get("upstream_sockets") == 0
+        and st.get("downstream_sockets") == 0
+        and st.get("proxy_handlers") == 0
+    )
+
+
 class BadRequestError(Exception):
     pass
 
@@ -197,7 +215,8 @@ class Ctl:
             if req.extra or req.values("Content-Length") or req.values("Transfer-Encoding"):
                 raise BadRequestError("body")
             if url.path == "/v1/state" and not url.query:
-                return 200, core.state() | self.sockets() | {"auth_failures": self.auth_failures}
+                st = core.state() | self.sockets() | {"auth_failures": self.auth_failures}
+                return 200, st | {"quiesced": quiesced(st)}
             if url.path == "/v1/ledger":
                 q = self._query(url.query)
                 return 200, core.ledger(q["run_id"], q["after"], q["limit"], q.get("upto"))

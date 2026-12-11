@@ -56,3 +56,25 @@ def upstream_sockets(target: str, tcp: Path = TCP) -> dict[str, int]:
             states[name] = states.get(name, 0) + 1
     tw = states.pop("TIME_WAIT", 0)
     return {"upstream_sockets": sum(states.values()), "time_wait": tw}
+
+
+def _hex_addr(addr: str) -> str:
+    ip, port = addr.rsplit(":", 1)
+    return f"{struct.unpack('<I', socket.inet_aton(ip))[0]:08X}:{int(port):04X}"
+
+
+def downstream_sockets(listen: str, tcp: Path = TCP) -> int:
+    """Принятые соединения прокси (локальный адрес = `listen`) в любом состоянии, кроме LISTEN,
+    CLOSE и
+    TIME_WAIT: незавершённые обмены с web-zap независимо от счёта обработчиков (GATE-S02). Нет
+    `/proc` — −1."""
+    want = _hex_addr(listen)
+    try:
+        lines = tcp.read_text().splitlines()[1:]
+    except OSError:
+        return -1
+    return sum(
+        1
+        for ln in lines
+        if len(x := ln.split()) > 3 and x[1] == want and x[3] not in ("0A", "07", "06")
+    )
