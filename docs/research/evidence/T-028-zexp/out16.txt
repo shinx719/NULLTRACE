@@ -1,5 +1,5 @@
 ## 1. Запуск
-PASS boot: журнал = /v1/state: 7bb6b123-d644-4b29-a369-42a126d769ed
+PASS boot: журнал = /v1/state: b7abe320-9b9e-4c33-a228-b67ccf9792e7
 PASS quiesced до прогона: True
 PASS run/begin: 200 1 None
 ## 2. GATE-S01: лишние байты и ошибка разметки после начала передачи — не complete, не О1

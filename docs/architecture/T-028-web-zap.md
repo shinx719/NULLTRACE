@@ -2054,8 +2054,10 @@ LISTEN, CLOSE, TIME_WAIT) — независимо от счёта обрабо�
 **Подтверждение исполнителем** (`verify.confirm_quiesced`, `verify.await_quiesced`): прекращение доказано для
 прогона, только если в одном ответе `/v1/state` тот же `boot` и `run_id`, `run_state` = CLOSED и `quiesced` = `true`.
 Опрос до срока; ошибка чтения — повтор до срока; иной `boot` (перезапуск gate) или иной текущий прогон — сразу
-`UNPROVEN`; срок истёк — `UNPROVEN` (fail-closed). После перезапуска gate `quiesced = true` относится к новой
-загрузке без прогона (`run_id` = null) и прежний прогон не подтверждает.
+`UNPROVEN`; срок истёк — `UNPROVEN` (fail-closed). После перезапуска gate `quiesced` относится к новой загрузке без прогона
+(`run_id` = null) и прежний прогон не подтверждает; пока в пространстве сети gate остаются сокеты убитого процесса
+(FIN_WAIT и т. п.; в тестах на общем 127.0.0.1), `quiesced = false` (fail-closed), в отдельном пространстве контейнера
+(exp16) — `true`.
 
 Тесты DRAINING (`test_gate_s.py`, `DrainingTest`, `AwaitQuiescedTest`): буря соединений во время CLOSING, CLOSED и
 проверки `quiesced` (100 снимков подряд — `true`, новых обработчиков 0, все соединения бури отклонены ядром ОС,
@@ -2063,7 +2065,8 @@ LISTEN, CLOSE, TIME_WAIT) — независимо от счёта обрабо�
 `run/begin` и опрос `/v1/state` (`quiesced = true` — только у прежнего CLOSED прогона в DRAINING, у нового — никогда);
 занятый адрес прокси при `run/begin` (503, прогон не открыт, чужой слушатель → `quiesced = false`); запуск gate —
 DRAINING; восемь случаев `await_quiesced` (недоступность, нет `/proc`, перезапуск, иной прогон, срок); SIGKILL в
-CONNECTING и ACTIVE — после перезапуска `confirm_quiesced` для прежнего прогона ложно.
+CONNECTING и ACTIVE — после перезапуска `confirm_quiesced` ложно, `await_quiesced` для прежнего прогона —
+`UNPROVEN`.
 
 Негативы: зависший клиент ZAP без запроса (`quiesced = false` до срока заголовка 5 с); ZAP не читает большой ответ
 (обрыв по `D_gate`, сокеты закрыты, `quiesced`); `run/end` во время ACTIVE с потерей ответа и повтором (повтор тем же `op_id` — тесты службы,

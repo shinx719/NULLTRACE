@@ -565,9 +565,15 @@ class ProcessStopTest(unittest.TestCase):
             g2.call("GET", "/v1/ledger?run_id=r1&after=0&limit=1")[1]["error"], "run-unknown"
         )
         self.assertEqual(g2.zap(tok, path)[2], "refused")  # прогона нет — DRAINING
-        st = g2.state()  # новая загрузка: «неактивен», но не подтверждение прежнего прогона
-        self.assertEqual((st["quiesced"], st["run_id"]), (True, None))
+        # Новая загрузка без прогона. `quiesced` может быть false: сокеты убитого процесса в ядре
+        # (FIN_WAIT и т. п., общее пространство 127.0.0.1) — fail-closed. В любом случае прежний
+        # прогон не подтверждается.
+        st = g2.state()
+        self.assertEqual((st["run_id"], st["proxy_mode"]), (None, "DRAINING"))
         self.assertFalse(confirm_quiesced(st, boot=boot, run_id="r1"))
+        self.assertEqual(
+            await_quiesced(g2.state, boot=boot, run_id="r1", timeout_s=0.5), "UNPROVEN"
+        )
         g2.begin()
         self.assertEqual(g2.zap(tok, path)[0], 403)
         time.sleep(0.3)

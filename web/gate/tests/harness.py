@@ -244,15 +244,19 @@ class Gate:
             proxy=self.proxy,
             timeout_s=ctl_timeout_s,
         )
-        for fn, s in ((self.proxy.serve, self.p_sock), (self.ctl.serve, self.c_sock)):
-            threading.Thread(target=fn, args=(s, self.stop), daemon=True).start()
+        self.threads = [
+            threading.Thread(target=fn, args=(s, self.stop), daemon=True)
+            for fn, s in ((self.proxy.serve, self.p_sock), (self.ctl.serve, self.c_sock))
+        ]
+        for t in self.threads:
+            t.start()
         self.run_id: str | None = None
         self.step = 0
 
     def close(self) -> None:
         self.stop.set()
-        with self.proxy.lock:
-            self.proxy._drain_locked()
+        for t in self.threads:  # поток приёма сам переводит прокси в DRAINING и закрывает слушатели
+            t.join(5)
         self.p_sock.close()
         self.c_sock.close()
 

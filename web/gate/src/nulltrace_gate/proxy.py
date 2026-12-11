@@ -149,6 +149,7 @@ class Proxy:
         self.lock = threading.Lock()
         self.wake = threading.Condition(self.lock)
         self.listener: socket.socket | None = None
+        self.retired: list[socket.socket] = []
         self.addr: tuple[str, int] | None = None
         self.draining = True
 
@@ -167,6 +168,7 @@ class Proxy:
             self.drain_if_idle_locked()
         while not stop.is_set():
             with self.lock:
+                self._close_retired_locked()
                 lst = self.listener
                 if lst is None:
                     self.wake.wait(0.2)
@@ -175,36 +177,30 @@ class Proxy:
                 c, _ = lst.accept()
             except TimeoutError:
                 continue
-            except OSError:  # слушатель закрыт переходом в DRAINING
-                self._retire(lst)
+            except OSError:  # слушатель закрыт переходом в DRAINING; закрытие — в начале цикла
                 continue
             with self.lock:
                 if self.listener is not lst or self.drain_if_idle_locked():
                     self.drain_rejects += 1
                     rst(c)  # принят до закрытия слушателя: без чтения запроса и без допуска
-                    retire = True
-                elif not self.slots.acquire(blocking=False):
+                    continue
+                if not self.slots.acquire(blocking=False):
                     self.overload += 1
                     rst(c)  # сверх предела: без чтения запроса, без допуска
                     continue
-                else:
-                    retire = False
-                    self.conn_seq += 1
-                    self.handlers += 1
-                    conn = self.conn_seq
-            if retire:
-                self._retire(lst)
-                continue
+                self.conn_seq += 1
+                self.handlers += 1
+                conn = self.conn_seq
             threading.Thread(target=self.handle, args=(c, conn), daemon=True).start()
         with self.lock:
             self._drain_locked()
+            self._close_retired_locked()
 
-    def _retire(self, lst: socket.socket) -> None:
-        """Закрытие прежнего слушателя — только потоком приёма (он единственный ждёт на нём)."""
-        with self.lock:
-            current = self.listener is lst
-        if not current:
+    def _close_retired_locked(self) -> None:
+        """Под `self.lock`, только потоком приёма вне `accept()`: закрытие прежних слушателей."""
+        for lst in self.retired:
             lst.close()
+        self.retired.clear()
 
     def drain_if_idle_locked(self) -> bool:
         """Под `self.lock`: прогона нет или он CLOSED → DRAINING. Возвращает `draining`."""
@@ -218,6 +214,7 @@ class Proxy:
         if lst is not None:
             with contextlib.suppress(OSError):
                 lst.shutdown(socket.SHUT_RDWR)  # Linux: LISTEN → CLOSE, очередь сброшена
+            self.retired.append(lst)  # закроет поток приёма (он может ждать в accept() на нём)
 
     def resume_locked(self) -> None:
         """Под `self.lock`, из `run/begin`: новый слушатель на прежнем адресе. Ошибка —
