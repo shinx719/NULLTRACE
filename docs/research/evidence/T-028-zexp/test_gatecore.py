@@ -12,6 +12,7 @@ import threading
 import tracemalloc
 import unittest
 from pathlib import Path
+from typing import ClassVar
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import gatecore
@@ -19,8 +20,10 @@ from gatecore import (
     GateCore,
     GateError,
     LedgerFullError,
+    LedgerRead,
     outcome,
     read_ledger,
+    snapshot,
     verify_ledger,
 )
 
@@ -177,8 +180,8 @@ class RunEndRaceTest(unittest.TestCase):
             self.assertTrue(all(s < run_closed for s in seqs(core, "upstream-closed")))
             late = [e["ev"] for e in core.events if e["seq"] > run_closed]
             self.assertTrue(set(late) <= {"deny", "deny-aggregate"}, late)  # после CLOSED — только отказы
-            evs, boots, final = read_ledger(lambda after, c=core: c.ledger("r1", after, 3))
-            self.assertEqual(verify_ledger(evs, boots=boots, boot=core.boot, final=final), [])  # GATE-04
+            got = read_ledger(lambda after, c=core: c.ledger("r1", after, 3))
+            self.assertEqual(verify_ledger(got, boot=core.boot), [])  # GATE-04
 
 
 class IdempotencyTest(unittest.TestCase):
@@ -366,7 +369,7 @@ class GcTest(unittest.TestCase):
             core.permit("px", "r1", 999, "GET", "/p", sha("tx"))
         self.assertEqual(cm.exception.reason, "steps-limit")
         core.run_end("e", "r1")
-        self.assertEqual(verify_ledger(core.events, boots={core.boot}, boot=core.boot, final=True), [])
+        self.assertEqual(verify_ledger(snapshot(core.events, core.boot), boot=core.boot), [])
         # предел хранимых прогонов: досрочно кэш не стирается, run/begin отклоняется
         core2 = GateCore(T, clock=clock, max_runs=4)
         for n in range(4):
@@ -452,8 +455,8 @@ class LedgerTest(unittest.TestCase):
         self.core.run_begin("b", "r1", T)
 
     def full(self, run_id: str = "r1", limit: int = 200) -> tuple[list[dict], list[str]]:
-        events, boots, final = read_ledger(lambda after: self.core.ledger(run_id, after, limit))
-        return events, verify_ledger(events, boots=boots, boot=self.core.boot, final=final)
+        got = read_ledger(lambda after: self.core.ledger(run_id, after, limit))
+        return got.events, verify_ledger(got, boot=self.core.boot)
 
     def step(self, k: int) -> str:
         tok = f"t{k}"
@@ -547,9 +550,10 @@ class LedgerTest(unittest.TestCase):
         self.assertEqual(problems, [])
         b = self.core.boot
 
-        def bad(evs: list[dict], **kw: object) -> list[str]:
-            args = {"boots": {b}, "boot": b, "final": True} | kw
-            return verify_ledger(evs, **args)  # type: ignore[arg-type]
+        rc = good[-1]["rseq"] if good[-1]["ev"] == "run-closed" else None
+
+        def bad(evs: list[dict], boots: set[str] | None = None, final: bool = True) -> list[str]:
+            return verify_ledger(LedgerRead(evs, boots or {b}, final, rc, [], False), boot=b)
 
         i_admit = next(i for i, e in enumerate(good) if e["ev"] == "admit")
         i_closed_ex = next(i for i, e in enumerate(good) if e["ev"] == "upstream-closed")
@@ -590,14 +594,16 @@ class LedgerTest(unittest.TestCase):
         self.assertEqual(exchange(core, self.stand, "c2"), "no-permit")
         self.assertEqual(self.stand.connects, connects)
         core.run_end("e", "r9")  # резерв run-end/run-closed сохранён
-        events, boots, final = read_ledger(lambda after: core.ledger("r9", after, 200))
-        self.assertEqual(verify_ledger(events, boots=boots, boot=core.boot, final=final), [])
+        self.assertEqual(verify_ledger(read_ledger(lambda after: core.ledger("r9", after, 200)), boot=core.boot), [])
 
     def test_mandatory_event_without_reserve_is_error_not_gap(self) -> None:
         run = self.core.runs["r1"]
         run["m_used"] = run["m_reserved"]  # дефект резерва: запись обязательного события невозможна
         with self.assertRaises(LedgerFullError):
             self.core.run_end("e", "r1")
+        problems = verify_ledger(read_ledger(lambda after: self.core.ledger("r1", after, 200)), boot=self.core.boot)
+        self.assertIn("ledger-broken", problems)  # сбой учёта после изменения состояния исключает успех
+        self.assertEqual(outcome(problems, sent_with_permit=True), "UNPROVEN")
 
     def test_recovery_after_gc_and_restart(self) -> None:
         exchange(self.core, self.stand, self.step(0))
@@ -613,7 +619,338 @@ class LedgerTest(unittest.TestCase):
         with self.assertRaises(GateError) as cm:
             restarted.ledger("r1", 0, 200)
         self.assertEqual(cm.exception.reason, "run-unknown")
-        self.assertNotEqual(verify_ledger(events, boots={restarted.boot}, boot=self.core.boot, final=True), [])
+        moved = snapshot(events, self.core.boot)._replace(boots={restarted.boot})
+        self.assertIn("boot", verify_ledger(moved, boot=self.core.boot))
+
+def run_one(core: GateCore, run_id: str, tok: str, path: list[str]) -> str:
+    """Шаг с заданной ветвью пути данных: допуск и события `path` (имена методов модели)."""
+    core.permit(f"o-{tok}", run_id, len(core.runs[run_id]["steps"]), "GET", "/p", sha(tok))
+    pid = core.admit(tok, "GET", URL)
+    for step in path:
+        {"connect": lambda: core.connected(pid), "failed": lambda: core.connect_failed(pid, "refused"),
+         "sent": lambda: core.request_sent(pid), "response": lambda: core.response(pid, 200),
+         "closed": lambda: core.closed(pid, "complete")}[step]()
+    return pid
+
+
+class ChainTest(unittest.TestCase):
+    """GATE-04a: строгий автомат цепочки по permit_id; целостность отделена от классификации О1–О6."""
+
+    BRANCHES: ClassVar[dict[str, list[str]]] = {
+        "полный обмен": ["connect", "sent", "response", "closed"],
+        "отказ соединения (без response)": ["failed"],
+        "обрыв после соединения до отправки": ["connect", "closed"],
+        "обрыв после отправки без ответа": ["connect", "sent", "closed"],
+    }
+
+    def ledger_for(self, path: list[str]) -> tuple[GateCore, list[dict]]:
+        core = GateCore(T, clock=Clock())
+        core.run_begin("b", "r1", T)
+        run_one(core, "r1", "tok", path)
+        core.run_end("e", "r1")
+        got = read_ledger(lambda after: core.ledger("r1", after, 200))
+        self.assertEqual(verify_ledger(got, boot=core.boot), [])
+        return core, got.events
+
+    def test_valid_branches(self) -> None:
+        for name, path in self.BRANCHES.items():
+            with self.subTest(name):
+                self.ledger_for(path)
+
+    def test_model_rejects_impossible_transitions(self) -> None:
+        core = GateCore(T, clock=Clock())
+        core.run_begin("b", "r1", T)
+        core.permit("o", "r1", 0, "GET", "/p", sha("tok"))
+        pid = core.admit("tok", "GET", URL)
+        before = len(core.events)
+        for call in (lambda: core.response(pid, 200), lambda: core.request_sent(pid), lambda: core.closed(pid, "x")):
+            with self.assertRaises(GateError) as cm:
+                call()
+            self.assertEqual(cm.exception.reason, "bad-transition")
+        core.connected(pid)
+        for call in (lambda: core.connected(pid), lambda: core.connect_failed(pid, "refused"),
+                     lambda: core.response(pid, 200)):
+            with self.assertRaises(GateError):
+                call()
+        core.closed(pid, "complete")
+        with self.assertRaises(GateError):
+            core.closed(pid, "complete")
+        self.assertEqual(len(core.events), before + 2)  # только connect и closed
+        self.assertEqual(core.state()["run_state"], "OPEN")
+        self.assertEqual(core.runs["r1"]["inflight"], 0)
+
+    def test_tampered_chains_rejected(self) -> None:
+        core, good = self.ledger_for(self.BRANCHES["полный обмен"])
+        b = core.boot
+        idx = {e["ev"]: i for i, e in enumerate(good)}
+
+        def renum(evs: list[dict]) -> list[dict]:  # перенумерация: rseq/seq сами по себе корректны
+            return [dict(e, rseq=i + 1, seq=i + 1) for i, e in enumerate(evs)]
+
+        def check(evs: list[dict]) -> list[str]:
+            evs = renum(evs)
+            rc = next((e["rseq"] for e in evs if e["ev"] == "run-closed"), None)
+            return verify_ledger(LedgerRead(evs, {b}, True, rc, [], False), boot=b)
+
+        def swap(i: int, j: int) -> list[dict]:
+            evs = list(good)
+            evs[i], evs[j] = evs[j], evs[i]
+            return evs
+
+        def dup(i: int) -> list[dict]:
+            return good[: i + 1] + [good[i]] + good[i + 1:]
+
+        def drop(i: int) -> list[dict]:
+            return good[:i] + good[i + 1:]
+
+        cases = {
+            "response раньше request-sent": swap(idx["upstream-request-sent"], idx["upstream-response"]),
+            "connect раньше admit": swap(idx["admit"], idx["upstream-connect"]),
+            "повтор upstream-connect": dup(idx["upstream-connect"]),
+            "повтор upstream-closed": dup(idx["upstream-closed"]),
+            "повтор admit": dup(idx["admit"]),
+            "повтор permit": dup(idx["permit"]),
+            "пропуск upstream-connect": drop(idx["upstream-connect"]),
+            "пропуск upstream-closed (цепочка открыта)": drop(idx["upstream-closed"]),
+            "connect-failed после connect": good[: idx["upstream-connect"] + 1]
+            + [dict(good[idx["upstream-connect"]], ev="upstream-connect-failed", cls="refused")]
+            + good[idx["upstream-connect"] + 1:],
+            "событие чужого разрешения": [dict(e, permit_id="p99") if e["ev"] == "upstream-response" else e
+                                          for e in good],
+            "событие без permit_id": [{k: v for k, v in e.items() if k != "permit_id"}
+                                      if e["ev"] == "upstream-request-sent" else e for e in good],
+        }
+        for name, evs in cases.items():
+            with self.subTest(name):
+                self.assertNotEqual(check(evs), [])
+
+    def test_repeat_deny_reason_must_match_phase(self) -> None:
+        core = GateCore(T, clock=Clock())
+        core.run_begin("b", "r1", T)
+        run_one(core, "r1", "tok", ["connect", "sent", "response", "closed"])
+        exchange(core, Stand(), "tok")  # permit-used
+        core.run_end("e", "r1")
+        got = read_ledger(lambda after: core.ledger("r1", after, 200))
+        self.assertEqual(verify_ledger(got, boot=core.boot), [])
+        wrong = [dict(e, why="permit-expired") if e["ev"] == "deny" else e for e in got.events]
+        self.assertTrue(any(p.startswith("deny-repeat") for p in verify_ledger(got._replace(events=wrong),
+                                                                                boot=core.boot)))
+
+
+class PagesTailTest(unittest.TestCase):
+    """GATE-04b/c: согласованность страниц, `closed_by` агрегатов, хвост после CLOSED."""
+
+    def setUp(self) -> None:
+        self.core = GateCore(T, clock=Clock(), max_deny_events=2)
+        self.core.run_begin("b", "r1", T)
+        tok = "tok"
+        run_one(self.core, "r1", tok, ["connect", "sent", "response", "closed"])
+        for _ in range(10):
+            exchange(self.core, Stand(), tok)
+        run_one(self.core, "r1", "tok2", ["failed"])
+        self.core.run_end("e", "r1")
+        for _ in range(5):
+            exchange(self.core, Stand(), tok)  # хвост: отказы после CLOSED
+
+    def read(self, fetch=None, limit: int = 4) -> LedgerRead:
+        return read_ledger(fetch or (lambda after: self.core.ledger("r1", after, limit)))
+
+    def test_good_and_repeatable(self) -> None:
+        a, b = self.read(limit=3), self.read(limit=3)
+        self.assertEqual(verify_ledger(a, boot=self.core.boot), [])
+        self.assertEqual(a, b)  # повтор полного чтения после CLOSED — те же данные
+        page = self.core.ledger("r1", 4, 4)
+        self.assertEqual(self.core.ledger("r1", 4, 4)["events"], page["events"])
+        self.assertEqual(page["rseq_closed"], a.rseq_closed)
+        self.assertEqual(a.events[a.rseq_closed - 1]["ev"], "run-closed")
+
+    def test_inconsistent_pages_rejected(self) -> None:
+        def tamper(mut):
+            def fetch(after: int) -> dict:
+                page = self.core.ledger("r1", after, 4)
+                return mut(after, page) or page
+            return verify_ledger(self.read(fetch), boot=self.core.boot)
+
+        cases = {
+            "next неверен": lambda a, p: dict(p, next=p["next"] + 1) if a == 0 else None,
+            "total меньше next": lambda a, p: dict(p, total=p["next"] - 1) if a == 4 else None,
+            "rseq_closed различается": lambda a, p: dict(p, rseq_closed=(p["rseq_closed"] or 0) + 1) if a == 8 else None,
+            "final снят": lambda a, p: dict(p, final=False) if a == 8 else None,
+            "страница с пропуском rseq": lambda a, p: dict(p, events=p["events"][1:]) if a == 4 else None,
+            "страница повторяет предыдущую": lambda a, p: dict(p, events=self.core.ledger("r1", 0, 4)["events"])
+            if a == 4 else None,
+            "сбой учёта": lambda a, p: dict(p, broken=True) if a == 0 else None,
+        }
+        for name, mut in cases.items():
+            with self.subTest(name):
+                self.assertNotEqual(tamper(mut), [])
+
+    def test_aggregate_closed_by(self) -> None:
+        got = self.read()
+        i = next(i for i, e in enumerate(got.events) if e["ev"] == "deny-aggregate")
+        agg = got.events[i]
+        self.assertEqual(agg["closed_by"], agg["rseq"] + 1)
+        self.assertEqual(got.events[agg["closed_by"] - 1]["ev"], "permit")  # закрыт следующим событием иного вида
+
+        def with_agg(**kw: object) -> list[str]:
+            evs = [dict(e, **kw) if j == i else e for j, e in enumerate(got.events)]
+            return verify_ledger(got._replace(events=evs), boot=self.core.boot)
+
+        self.assertNotEqual(with_agg(closed_by=agg["rseq"] + 2), [])  # не следующее событие
+        self.assertNotEqual(with_agg(closed_by=10_000), [])  # несуществующее событие
+        self.assertNotEqual(with_agg(open=True, closed_by=None), [])
+        # закрывающее событие — повторяемый отказ: агрегат им не закрывается
+        evs = list(got.events)
+        evs[i + 1] = dict(evs[i + 1], ev="deny", transition=False, why="permit-used")
+        self.assertNotEqual(verify_ledger(got._replace(events=evs), boot=self.core.boot), [])
+
+    def test_tail_only_repeatable(self) -> None:
+        got = self.read()
+        n = got.rseq_closed
+        tail = got.events[n:]
+        self.assertTrue(tail and all(e["ev"] in ("deny", "deny-aggregate") for e in tail))
+        last = got.events[-1]
+        extra = dict(got.events[1], rseq=last["rseq"] + 1, seq=last["seq"] + 1)  # permit после run-closed
+        for ev in ("permit", "admit", "upstream-connect", "revoke", "run-end"):
+            with self.subTest(ev):
+                bad = got.events + [dict(extra, ev=ev)]
+                problems = verify_ledger(got._replace(events=bad), boot=self.core.boot)
+                want = "run-end/closed" if ev == "run-end" else "tail-event"  # второй run-end — раньше
+                self.assertTrue(any(p.startswith(want) for p in problems), problems)
+        # хвостовой агрегат — только последний и открытый
+        agg = next(e for e in tail if e["ev"] == "deny-aggregate")
+        closed_agg = [dict(e, open=False, closed_by=e["rseq"] + 1) if e is agg else e for e in got.events]
+        self.assertNotEqual(verify_ledger(got._replace(events=closed_agg), boot=self.core.boot), [])
+        # диапазон доказательства неизменен при росте хвоста
+        for _ in range(100):
+            exchange(self.core, Stand(), "tok")
+        again = self.read()
+        self.assertEqual(again.events[:n], got.events[:n])
+        self.assertEqual(verify_ledger(again, boot=self.core.boot), [])
+
+
+class ReachabilityTest(unittest.TestCase):
+    """Резерв STEP_EVENTS: перебор всех достижимых последовательностей операций над одним разрешением и
+    конкурентные гонки revoke/expire/run-end/admit."""
+
+    OPS = ("admit", "admit_bad", "revoke", "end", "tick", "connect", "failed", "sent", "response", "closed")
+
+    @staticmethod
+    def replay(seq: tuple[str, ...]) -> GateCore | None:
+        clock = Clock()
+        core = GateCore(T, clock=clock)
+        core.run_begin("b", "r1", T)
+        core.permit("o", "r1", 0, "GET", "/p", sha("tok"))
+        for n, op in enumerate(seq):
+            try:
+                if op == "admit":
+                    core.admit("tok", "GET", URL)
+                elif op == "admit_bad":
+                    core.admit("tok", "GET", URL + "x")
+                elif op == "revoke":
+                    core.revoke(f"v{n}", "r1", "p1")
+                elif op == "end":
+                    core.run_end(f"e{n}", "r1")
+                elif op == "tick":
+                    clock.t += gatecore.TTL_PERMIT_S + 1
+                    with core.lock:
+                        core._expire()
+                else:
+                    {"connect": core.connected, "sent": core.request_sent, "closed": lambda p: core.closed(p, "x"),
+                     "failed": lambda p: core.connect_failed(p, "refused"),
+                     "response": lambda p: core.response(p, 200)}[op]("p1")
+            except GateError:
+                if op in ("admit", "admit_bad"):
+                    continue  # отказ допуска — допустимое наблюдаемое событие (повторяемый или переход)
+                return None  # недопустимый вызов: модель его отклонила, ветвь не порождает состояний
+        return core
+
+    @staticmethod
+    def chain(core: GateCore) -> tuple[str, ...]:
+        return tuple(e["ev"] + ("" if e["ev"] != "deny" else ("!" if e["transition"] else "~"))
+                     for e in core.events if e.get("permit_id") == "p1")
+
+    def test_exhaustive_step_reserve(self) -> None:
+        seen: dict[tuple, tuple[str, ...]] = {}
+        frontier: list[tuple[str, ...]] = [()]
+        worst = 0
+        while frontier:
+            nxt = []
+            for seq in frontier:
+                for op in self.OPS:
+                    cand = (*seq, op)
+                    core = self.replay(cand)
+                    if core is None:
+                        continue
+                    mand = [k for k in self.chain(core) if k != "deny~"]
+                    key = (tuple(mand), "deny~" in self.chain(core), core.runs["r1"]["state"],
+                           core.permits["p1"]["phase"])
+                    if key in seen:
+                        continue
+                    seen[key] = cand
+                    worst = max(worst, len(mand))
+                    self.assertLessEqual(len(mand), gatecore.STEP_EVENTS, cand)
+                    self.assertFalse(core.runs["r1"]["broken"], cand)
+                    nxt.append(cand)
+            frontier = nxt
+        # Каждое достижимое состояние, доведённое до CLOSED, даёт полный учёт.
+        for cand in seen.values():
+            core = self.replay(cand)
+            assert core is not None
+            ph = core.permits["p1"]["phase"]
+            if ph == "admitted":
+                core.connect_failed("p1", "refused")
+            elif ph in ("connected", "sent", "responded"):
+                core.closed("p1", "x")
+            core.run_end("fin", "r1")
+            got = read_ledger(lambda after, c=core: c.ledger("r1", after, 5))
+            self.assertEqual(verify_ledger(got, boot=core.boot), [], cand)
+        self.assertEqual(worst, 6)  # permit, admit, connect, request-sent, response, closed
+        print(f"\n  достижимых состояний: {len(seen)}; наибольшая цепочка: {worst} ≤ STEP_EVENTS = "
+              f"{gatecore.STEP_EVENTS}", file=sys.stderr)
+
+    def test_concurrent_revoke_expire_end_admit(self) -> None:
+        rnd = random.Random(7)
+        for it in range(300):
+            clock, stand = Clock(), Stand()
+            core = GateCore(T, clock=clock)
+            core.run_begin("b", "r1", T)
+            core.permit("o", "r1", 0, "GET", "/p", sha("tok"))
+            barrier = threading.Barrier(4)
+
+            def data(core: GateCore = core, stand: Stand = stand, barrier: threading.Barrier = barrier) -> None:
+                barrier.wait()
+                exchange(core, stand, "tok")
+                exchange(core, stand, "tok")
+
+            def rev(core: GateCore = core, barrier: threading.Barrier = barrier) -> None:
+                barrier.wait()
+                core.revoke("v", "r1", "p1")
+
+            def end(core: GateCore = core, barrier: threading.Barrier = barrier) -> None:
+                barrier.wait()
+                core.run_end("e", "r1")
+
+            def tick(core: GateCore = core, clock: Clock = clock, barrier: threading.Barrier = barrier) -> None:
+                barrier.wait()
+                with core.lock:
+                    clock.t += gatecore.TTL_PERMIT_S + 1
+                    core._expire()
+
+            ths = [threading.Thread(target=f) for f in (data, rev, end, tick)]
+            rnd.shuffle(ths)
+            for th in ths:
+                th.start()
+            for th in ths:
+                th.join(5)
+            core.run_end("e2", "r1")
+            self.assertEqual(core.state()["run_state"], "CLOSED", it)
+            mand = [k for k in self.chain(core) if k != "deny~"]
+            self.assertLessEqual(len(mand), 6, mand)
+            self.assertLessEqual(stand.connects, 1)
+            got = read_ledger(lambda after, c=core: c.ledger("r1", after, 4))
+            self.assertEqual(verify_ledger(got, boot=core.boot), [], it)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

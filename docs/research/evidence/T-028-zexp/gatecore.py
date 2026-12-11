@@ -44,8 +44,8 @@ import json
 import threading
 import time
 import uuid
-from collections.abc import Callable, Iterable
-from typing import Any
+from collections.abc import Callable
+from typing import Any, NamedTuple
 
 TTL_PERMIT_S = 5.0  # checkpoint E25: 5 с, монотонные часы gate
 OP_TTL_S = 900.0  # ≥ T_end: кэш op_id живёт всё окно аудита и восстановления
@@ -63,6 +63,17 @@ LEDGER_PAGE = 200
 MANDATORY = frozenset({"run-begin", "permit", "revoke", "expire", "admit", "deny-transition", "upstream-connect",
                        "upstream-connect-failed", "upstream-request-sent", "upstream-response", "upstream-closed",
                        "run-end", "run-closed"})
+
+
+# Допустимые переходы пути данных (GATE-04a): фаза разрешения → событие → новая фаза. Иной вызов — 409
+# `bad-transition` без события и без изменения состояния.
+DATA_STEPS = {
+    "upstream-connect": ({"admitted"}, "connected", "ACTIVE"),
+    "upstream-connect-failed": ({"admitted"}, "closed", "CLOSED"),
+    "upstream-request-sent": ({"connected"}, "sent", None),
+    "upstream-response": ({"sent"}, "responded", None),
+    "upstream-closed": ({"connected", "sent", "responded"}, "closed", "CLOSED"),
+}
 
 
 class GateError(Exception):
@@ -128,6 +139,7 @@ class GateCore:
         """Обязательное событие: только в пределах резерва, иначе исключение (не пропуск)."""
         assert (kind or ev) in MANDATORY
         if run["m_used"] >= run["m_reserved"]:
+            run["broken"] = True  # состояние уже могло измениться: успешный результат по прогону исключён
             raise LedgerFullError(f"{run['run_id']}: {ev} без резерва")
         run["m_used"] += 1
         return self._append(run, ev, **kw)["rseq"]
@@ -225,7 +237,7 @@ class GateCore:
                 raise GateError(409, "boot-exhausted")
             run = {"run_id": run_id, "state": "OPEN", "inflight": 0, "ops": {}, "steps": {}, "closed_at": 0.0,
                    "events": [], "m_reserved": 0, "m_used": 0, "deny_total": 0, "deny_events": 0,
-                   "aggregates": 0, "open_agg": None, "admits": 0}
+                   "aggregates": 0, "open_agg": None, "admits": 0, "broken": False}
             self._reserve(run, RUN_EVENTS)
             self.runs[run_id], self.current = run, run_id
             self.used_run_ids.add(run_id)
@@ -260,7 +272,7 @@ class GateCore:
             pid = f"p{self.permit_seq}"
             self.permits[pid] = {"run_id": run_id, "step": step, "method": method, "token_sha256": token_sha256,
                                  "url": f"http://{self.target}{path}", "state": "ISSUED",
-                                 "issued_at": self.clock()}
+                                 "issued_at": self.clock(), "phase": "issued"}
             self.by_token[token_sha256] = pid
             run["steps"][step] = pid
             self.retained_steps += 1
@@ -324,7 +336,8 @@ class GateCore:
                     for e in run["events"][after:after + limit]]
             return {"boot": self.boot, "run_state": run["state"], "events": page,
                     "next": after + len(page), "total": len(run["events"]),
-                    "rseq_closed": run.get("rseq_closed"), "final": run["state"] == "CLOSED"}
+                    "rseq_closed": run.get("rseq_closed"), "final": run["state"] == "CLOSED",
+                    "broken": run["broken"]}
 
     # --- путь данных (запрос web-zap) ---
     def admit(self, token: str, method: str, url: str) -> str:
@@ -347,25 +360,29 @@ class GateCore:
                 p["state"] = "DENIED"  # расходование до соединения — fail-closed
                 self._mandatory(run, "deny", kind="deny-transition", permit_id=pid, why=why, transition=True)
                 raise GateError(403, why)
-            p["state"] = "CONNECTING"
+            p["state"], p["phase"] = "CONNECTING", "admitted"
             run["inflight"] += 1
             run["admits"] += 1
             self._mandatory(run, "admit", permit_id=pid)
             return pid
 
-    def _data(self, pid: str, ev: str, state: str | None = None, **kw: Any) -> None:
+    def _data(self, pid: str, ev: str, **kw: Any) -> None:
         p = self.permits[pid]
         run = self.runs[p["run_id"]]
+        allowed, phase, state = DATA_STEPS[ev]
+        if p["phase"] not in allowed:
+            raise GateError(409, "bad-transition")
+        p["phase"] = phase
         if state:
             p["state"] = state
         self._mandatory(run, ev, permit_id=pid, **kw)
-        if ev in ("upstream-closed", "upstream-connect-failed"):
+        if phase == "closed":
             run["inflight"] -= 1
             self._maybe_closed(run)
 
     def connected(self, pid: str) -> None:
         with self.lock:
-            self._data(pid, "upstream-connect", "ACTIVE")
+            self._data(pid, "upstream-connect")
 
     def request_sent(self, pid: str) -> None:
         with self.lock:
@@ -377,89 +394,178 @@ class GateCore:
 
     def connect_failed(self, pid: str, cls: str) -> None:
         with self.lock:
-            self._data(pid, "upstream-connect-failed", "CLOSED", cls=cls)
+            self._data(pid, "upstream-connect-failed", cls=cls)
 
     def closed(self, pid: str, why: str) -> None:
         with self.lock:
-            self._data(pid, "upstream-closed", "CLOSED", why=why)
+            self._data(pid, "upstream-closed", why=why)
 
 
 # --- проверка исполнителем ---
-def read_ledger(fetch: Callable[[int], dict[str, Any]]) -> tuple[list[dict[str, Any]], set[str], bool]:
-    """Полное чтение по страницам: `fetch(after)` → страница. Возвращает события, множество `boot`, `final`."""
+class LedgerRead(NamedTuple):
+    events: list[dict[str, Any]]
+    boots: set[str]
+    final: bool
+    rseq_closed: int | None
+    page_problems: list[str]
+    broken: bool
+
+
+def read_ledger(fetch: Callable[[int], dict[str, Any]], max_pages: int = 10_000) -> LedgerRead:
+    """Полное чтение страницами: `fetch(after)` → страница. Согласованность страниц (GATE-04b): события страницы —
+    `rseq` = after + 1 … без пропусков; `next` = after + число событий; `total` ≥ `next`; `final` не снимается;
+    `rseq_closed` одинаков на всех страницах с `final`."""
     events: list[dict[str, Any]] = []
     boots: set[str] = set()
-    final = False
+    problems: list[str] = []
+    final_seen = False
+    closed: set[int | None] = set()
+    broken = False
     after = 0
-    for _ in range(10_000):
+    for _ in range(max_pages):
         page = fetch(after)
         boots.add(page["boot"])
-        final = page["final"]
-        events.extend(page["events"])
-        if not page["events"]:
+        broken = broken or bool(page.get("broken"))
+        evs = page["events"]
+        if [e.get("rseq") for e in evs] != list(range(after + 1, after + len(evs) + 1)):
+            problems.append(f"page-rseq:{after}")
+        if page["next"] != after + len(evs):
+            problems.append(f"page-next:{after}")
+        if not isinstance(page["total"], int) or page["total"] < page["next"]:
+            problems.append(f"page-total:{after}")
+        if final_seen and not page["final"]:
+            problems.append(f"page-final:{after}")
+        if page["final"]:
+            final_seen = True
+            closed.add(page["rseq_closed"])
+        events.extend(evs)
+        if not evs:
             break
         after = page["next"]
-    return events, boots, final
+    else:
+        problems.append("pages-unbounded")
+    if len(closed) > 1 or None in closed:
+        problems.append("page-rseq-closed")
+    rseq_closed = next(iter(closed)) if len(closed) == 1 else None
+    return LedgerRead(events, boots, final_seen, rseq_closed, problems, broken)
 
 
-def verify_ledger(events: Iterable[dict[str, Any]], *, boots: set[str], boot: str, final: bool) -> list[str]:
-    """Критерии полноты учёта прогона (§28.7.3). Пустой список — учёт полон; иначе — нарушения."""
-    ev = list(events)
-    problems: list[str] = []
-    if boots != {boot}:
+def snapshot(events: list[dict[str, Any]], boot: str) -> LedgerRead:
+    """Учёт, полученный не страницами (тесты): одна загрузка, прогон закрыт, `rseq_closed` — по событию."""
+    rc = next((e["rseq"] for e in events if e.get("ev") == "run-closed"), None)
+    return LedgerRead(list(events), {boot}, True, rc, [], False)
+
+
+REPEATABLE = ("permit-used", "permit-expired", "run-closed")
+# Автомат цепочки разрешения (GATE-04a): фаза → событие → фаза. Конечные: revoked, expired, denied, failed, closed.
+CHAIN = {
+    None: {"permit": "issued"},
+    "issued": {"revoke": "revoked", "expire": "expired", "admit": "admitted", "deny-transition": "denied"},
+    "admitted": {"upstream-connect": "connected", "upstream-connect-failed": "failed"},
+    "connected": {"upstream-request-sent": "sent", "upstream-closed": "closed"},
+    "sent": {"upstream-response": "responded", "upstream-closed": "closed"},
+    "responded": {"upstream-closed": "closed"},
+}
+TERMINAL = {"revoked", "expired", "denied", "failed", "closed"}
+# Причина повторяемого отказа однозначно следует из фазы разрешения.
+REPEAT_WHY = {"revoked": "run-closed", "expired": "permit-expired"}
+
+
+def _repeatable(e: dict[str, Any]) -> bool:
+    return e.get("ev") == "deny-aggregate" or (e.get("ev") == "deny" and e.get("transition") is False)
+
+
+def verify_ledger(r: LedgerRead, *, boot: str) -> list[str]:
+    """Целостность учёта прогона (§28.7.3, критерии 1–9). Пустой список — учёт полон. Классификация исходов
+    О1–О6 (§28.7.5) — отдельно и только по полному учёту."""
+    ev = r.events
+    problems = list(r.page_problems)
+    if r.boots != {boot}:
         problems.append("boot")
-    if not final:
+    if not r.final:
         problems.append("not-closed")
+    if r.broken:
+        problems.append("ledger-broken")
     if [e.get("rseq") for e in ev] != list(range(1, len(ev) + 1)):
         problems.append("rseq-gap")
-    seqs = [e.get("seq", 0) for e in ev]
-    if any(not isinstance(s, int) or s <= 0 for s in seqs) or seqs != sorted(set(seqs)):
+    seqs = [e.get("seq") for e in ev]
+    if any(not isinstance(x, int) or x <= 0 for x in seqs) or seqs != sorted(set(seqs)):
         problems.append("seq-order")
     kinds = [e.get("ev") for e in ev]
-    if not kinds or kinds[0] != "run-begin":
-        problems.append("no-run-begin")
+    if not kinds or kinds[0] != "run-begin" or kinds.count("run-begin") != 1:
+        problems.append("run-begin")
     if kinds.count("run-end") != 1 or kinds.count("run-closed") != 1:
         problems.append("run-end/closed")
         return problems
     i_end, i_closed = kinds.index("run-end"), kinds.index("run-closed")
     if i_end > i_closed:
         problems.append("closed-before-end")
-    proof = ev[: i_closed + 1]
-    admits: dict[str, int] = {}
-    terminal: dict[str, list[str]] = {}
-    deny_sum = 0
-    for i, e in enumerate(proof):
-        k = e.get("ev")
-        if k == "admit":
+    if r.rseq_closed != i_closed + 1:
+        problems.append("rseq-closed")
+    # GATE-04c: после run-closed — только повторяемые отказы и их агрегаты.
+    tail = ev[i_closed + 1:]
+    for e in tail:
+        if not _repeatable(e):
+            problems.append(f"tail-event:{e.get('rseq')}")
+    # Агрегаты: диапазон и закрывающее событие (GATE-04b).
+    seen_agg = False
+    for i, e in enumerate(ev):
+        if e.get("ev") == "deny" and e.get("transition") is False and seen_agg:
+            problems.append(f"deny-after-aggregate:{e.get('rseq')}")
+        if e.get("ev") != "deny-aggregate":
+            continue
+        seen_agg = True
+        n, why = e.get("count"), e.get("why")
+        if (not isinstance(n, int) or n < 1 or not isinstance(why, dict) or set(why) - set(REPEATABLE)
+                or sum(why.values()) != n):
+            problems.append(f"aggregate-count:{e.get('rseq')}")
+        if i < i_closed:
+            cb = e.get("closed_by")
+            if e.get("open") is not False or cb != e.get("rseq", 0) + 1 or cb > len(ev) or _repeatable(ev[cb - 1]):
+                problems.append(f"aggregate-range:{e.get('rseq')}")
+        elif not (e.get("open") is True and e.get("closed_by") is None and i == len(ev) - 1):
+            problems.append(f"aggregate-tail:{e.get('rseq')}")  # хвостовой агрегат — только последний и открытый
+    # GATE-04a: автомат цепочки каждого разрешения в диапазоне доказательства.
+    phase: dict[str, str] = {}
+    steps: set[Any] = set()
+    admits = deny_sum = 0
+    for i, e in enumerate(ev[: i_closed + 1]):
+        k, pid = e.get("ev"), e.get("permit_id")
+        if k in ("run-begin", "run-end", "run-closed", "deny-aggregate"):
+            if k == "deny-aggregate" and isinstance(e.get("count"), int):
+                deny_sum += e["count"]
+            continue
+        if k == "deny" and e.get("transition") is False:
+            deny_sum += 1
+            want = REPEAT_WHY.get(phase.get(pid, ""), "permit-used")
+            if pid not in phase or phase[pid] == "issued" or e.get("why") != want:
+                problems.append(f"deny-repeat:{e.get('rseq')}")
+            continue
+        if k == "deny" and e.get("transition") is not True:
+            problems.append(f"deny-kind:{e.get('rseq')}")
+            continue
+        key = "deny-transition" if k == "deny" else k
+        cur = phase.get(pid) if pid is not None else "?"
+        nxt = CHAIN.get(cur, {}).get(key)
+        if nxt is None:
+            problems.append(f"chain:{pid}:{key}@{cur}:{e.get('rseq')}")
+            continue
+        if key == "permit":
+            if e.get("step") in steps:
+                problems.append(f"step-twice:{e.get('rseq')}")
+            steps.add(e.get("step"))
+            if i > i_end:
+                problems.append(f"permit-after-end:{e.get('rseq')}")
+        if key == "admit":
+            admits += 1
             if i > i_end:
                 problems.append(f"admit-after-end:{e.get('rseq')}")
-            admits[e["permit_id"]] = i
-        elif k in ("upstream-connect", "upstream-request-sent", "upstream-response", "upstream-closed",
-                   "upstream-connect-failed"):
-            pid = e.get("permit_id")
-            if pid not in admits:
-                problems.append(f"{k}-without-admit:{e.get('rseq')}")
-            terminal.setdefault(pid, []).append(k)
-        elif k == "deny":
-            if e.get("transition") is False:
-                deny_sum += 1
-            elif e.get("transition") is not True:
-                problems.append(f"deny-kind:{e.get('rseq')}")
-        elif k == "deny-aggregate":
-            if e.get("open") or not isinstance(e.get("closed_by"), int) or e["closed_by"] != e["rseq"] + 1:
-                problems.append(f"aggregate-range:{e.get('rseq')}")
-            if not isinstance(e.get("count"), int) or e["count"] < 1 or sum(e.get("why", {}).values()) != e["count"]:
-                problems.append(f"aggregate-count:{e.get('rseq')}")
-            deny_sum += e.get("count", 0) if isinstance(e.get("count"), int) else 0
-    for pid in admits:
-        seq = terminal.get(pid, [])
-        ends = [k for k in seq if k in ("upstream-closed", "upstream-connect-failed")]
-        if len(ends) != 1 or seq[-1] not in ("upstream-closed", "upstream-connect-failed"):
-            problems.append(f"exchange-not-closed:{pid}")
-        elif "upstream-closed" in seq and seq[0] != "upstream-connect":
-            problems.append(f"closed-without-connect:{pid}")
-    closed = proof[-1]
-    if closed.get("admits") != len(admits):
+        phase[pid] = nxt
+    for pid, ph in phase.items():
+        if ph not in TERMINAL:
+            problems.append(f"chain-open:{pid}:{ph}")
+    closed = ev[i_closed]
+    if closed.get("admits") != admits:
         problems.append("admits-count")
     if closed.get("deny_total") != deny_sum:
         problems.append("deny-total")
