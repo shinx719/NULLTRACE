@@ -257,6 +257,7 @@ jobs:
           python3 web/scripts/test_area_inspect.py
           python3 web/stands/negative/test_app.py
           python3 docs/research/evidence/T-028-zexp/test_gatecore.py
+          python3 docs/research/evidence/T-028-zexp/test_gate.py
           for m in web/stands/*/manifest.json; do python3 -I web/tools/stand_manifest.py check "$m"; done
       # Отрицательные интеграционные тесты обёрток (временные синтетические ресурсы) и сквозной положительный
       # сценарий проекта nulltrace-v02dev: сборка, запуск на 127.0.0.1:28000/28080, резервная копия и откат.

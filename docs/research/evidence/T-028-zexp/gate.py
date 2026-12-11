@@ -18,6 +18,9 @@ exp13 (E25): `admit` (допуск) отдельно от `upstream-connect` (с
 из /proc/net/arp шлюза); отказ соединения — `upstream-connect-failed` с классом (`refused`, `timeout`,
 `unreachable`); по концу сообщения соединение со стендом закрывается сбросом (без FIN_WAIT2); `GATE_TTL_S`,
 `GATE_RECV_DELAY_S`; `ctl conns` — состояния сокетов.
+GATE-02: оба сокета закрываются на всех путях — `handle` оборачивает обработку и в `finally` сбрасывает
+незакрытый сокет ZAP (в т. ч. при исключении не из `OSError`); отправка ZAP — со сроком `D_gate` (остановка ZAP
+не удерживает поток дольше срока), ответ шлюза — со сроком 2 с. Тест: `test_gate.py` (Linux).
 exp12 (E24): строгая разметка ответа стенда (`Framing`): `length:<n>`, `chunked`, `none` (HEAD, 204, 304) —
 обмен завершается шлюзом сразу по концу сообщения (`why=complete`, FIN в обе стороны); `close` (без длины) и любые
 противоречия (несколько `Content-Length`, `Content-Length` вместе с `Transfer-Encoding`, иной `Transfer-Encoding`,
@@ -78,6 +81,7 @@ def reply(c: socket.socket, code: int, why: str) -> None:
     head = (f"HTTP/1.1 {code} Gate\r\nX-NT-Gate: {why}\r\nContent-Length: {len(body)}\r\n"
             "Connection: close\r\n\r\n")
     try:
+        c.settimeout(2)
         c.sendall(head.encode() + body)
     except OSError:
         pass
@@ -197,6 +201,17 @@ class Framing:
 
 
 def handle(c: socket.socket, conn: int) -> None:
+    """Обработка входящего соединения; оба сокета закрыты на любом пути (GATE-02)."""
+    try:
+        _handle(c, conn)
+    except Exception as e:  # noqa: BLE001 - любой сбой обработки: учёт и закрытие, не утечка сокета
+        rec(ev="handler-error", conn=conn, err=type(e).__name__)
+    finally:
+        if c.fileno() != -1:
+            rst(c)
+
+
+def _handle(c: socket.socket, conn: int) -> None:
     global active
     if RECV_DELAY_S:
         time.sleep(RECV_DELAY_S)
@@ -239,8 +254,8 @@ def handle(c: socket.socket, conn: int) -> None:
         return deny(c, conn, "no-permit", **info)
     if state != "issued":
         return deny(c, conn, "permit-used", **info)
-    if TTL_S and time.time() - p["issued"] > TTL_S:
-        return deny(c, conn, "permit-expired", age_ms=int((time.time() - p["issued"]) * 1000), **info)
+    if TTL_S and time.monotonic() - p["issued"] > TTL_S:
+        return deny(c, conn, "permit-expired", age_ms=int((time.monotonic() - p["issued"]) * 1000), **info)
     if len(parts) != 3 or parts[2] != "HTTP/1.1":
         return deny(c, conn, "bad-line", **info)
     method, url = parts[0], parts[1]
@@ -257,7 +272,7 @@ def handle(c: socket.socket, conn: int) -> None:
     with lock:
         active += 1
     t0 = time.monotonic()
-    rec(ev="admit", conn=conn, permit=info["permit"], age_ms=int((time.time() - p["issued"]) * 1000))
+    rec(ev="admit", conn=conn, permit=info["permit"], age_ms=int((time.monotonic() - p["issued"]) * 1000))
     sent = 0
     up = 0
     why = "?"
@@ -311,8 +326,15 @@ def handle(c: socket.socket, conn: int) -> None:
                     reported = True
                     rec(ev="upstream-response", conn=conn, permit=info["permit"], status=fr.status,
                         framing=fr.kind if fr.kind != "length" else f"length:{fr.length}")
-                c.setblocking(True)
-                c.sendall(chunk)
+                c.settimeout(max(DEADLINE_S - (time.monotonic() - t0), 0.001))  # ZAP не читает — срок D_gate
+                try:
+                    c.sendall(chunk)
+                except TimeoutError:
+                    why = "deadline"
+                    break
+                except OSError:
+                    why = "downstream-error"
+                    break
                 c.setblocking(False)
                 sent += len(chunk)
                 if fr.error:
@@ -362,7 +384,7 @@ class Ctl(BaseHTTPRequestHandler):
             fresh = q["token"] not in permits
             if fresh:
                 permits[q["token"]] = {"method": q["method"], "url": q["url"], "on_abort": q.get("on_abort", "502"),
-                                       "issued": time.time(),
+                                       "issued": time.monotonic(),
                                        "state": "issued"}
         rec(ev="permit", permit=tid(q["token"]), method=q["method"], url=q["url"], ok=fresh)
         self._send({"ok": fresh})

@@ -1,4 +1,4 @@
-"""Тесты модели шлюза `gatecore.py` (AG-03, AG-05, TTL_permit). Только стандартная библиотека; сети нет.
+"""Тесты модели шлюза `gatecore.py` (AG-03, AG-05, GATE-01, TTL_permit = 5 с). Только стандартная библиотека; сети нет.
 
 Запуск: python3 docs/research/evidence/T-028-zexp/test_gatecore.py
 """
@@ -9,10 +9,12 @@ import hashlib
 import random
 import sys
 import threading
+import tracemalloc
 import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import gatecore
 from gatecore import GateCore, GateError
 
 T = "172.21.0.2:8080"
@@ -243,7 +245,8 @@ class IdempotencyTest(unittest.TestCase):
         with self.assertRaises(GateError) as cm:
             self.core.permit("o1", "r1", 0, "GET", "/p", sha("tok"))
         self.assertEqual(cm.exception.reason, "run-unknown")  # после OP_TTL_S — 404, не новое разрешение
-        self.assertEqual(len(seqs(self.core, "permit")), 1)
+        self.assertEqual(seqs(self.core, "permit"), [])  # учёт r1 собран вместе с прогоном (GATE-01)
+        self.assertEqual([p for p in self.core.permits.values() if p["run_id"] == "r1"], [])
 
     def test_run_begin_requires_closed_and_exact_target(self) -> None:
         with self.assertRaises(GateError) as cm:
@@ -264,16 +267,112 @@ class TtlTest(unittest.TestCase):
         self.core.permit("o1", "r1", 0, "GET", "/p", sha("tok"))
 
     def test_consume_before_ttl(self) -> None:
-        self.clock.t += 1.9
+        self.clock.t += 4.9
         self.assertEqual(exchange(self.core, self.stand, "tok"), "ok")
 
     def test_expired_before_consume(self) -> None:
-        self.clock.t += 2.1
+        self.clock.t += 5.1
         self.assertEqual(exchange(self.core, self.stand, "tok"), "permit-expired")
         self.assertEqual(self.stand.connects, 0)
         with self.assertRaises(GateError) as cm:
             self.core.permit("o2", "r1", 0, "GET", "/p", sha("tok3"))
         self.assertEqual(cm.exception.reason, "step-exists")  # истёкшее разрешение не заменяется вторым
+
+
+class GcTest(unittest.TestCase):
+    """GATE-01: сборка завершённых прогонов удаляет всё их состояние; объём памяти не растёт."""
+
+    def one_run(self, core: GateCore, clock: Clock, stand: Stand, n: int, steps: int = 3) -> None:
+        rid = f"r{n}"
+        core.run_begin(f"b{n}", rid, T)
+        for k in range(steps):
+            tok = f"t{n}-{k}"
+            core.permit(f"p{n}-{k}", rid, k, "GET", "/p", sha(tok))
+            self.assertEqual(exchange(core, stand, tok), "ok")
+            exchange(core, stand, tok)  # повтор токена — отказ, событие deny
+            exchange(core, stand, f"x{n}-{k}")  # токен без разрешения — отказ вне прогона
+        core.run_end(f"e{n}", rid)
+        clock.t += gatecore.OP_TTL_S + 1  # следующий прогон — после истечения OP_TTL
+
+    def test_gc_removes_permits_tokens_ops_events(self) -> None:
+        clock, stand = Clock(), Stand()
+        core = GateCore(T, clock=clock)
+        self.one_run(core, clock, stand, 1)
+        old = set(core.permits)
+        self.one_run(core, clock, stand, 2)
+        core.state()
+        core.run_begin("b3", "r3", T)  # сборка r1, r2 (CLOSED дольше OP_TTL)
+        self.assertEqual(set(core.runs), {"r3"})
+        self.assertEqual(core.permits, {})
+        self.assertEqual(core.by_token, {})
+        self.assertFalse(old & set(core.permits))
+        self.assertEqual([e for e in core.events if e.get("run_id") in ("r1", "r2")], [])
+        with self.assertRaises(GateError) as cm:
+            core.permit("p1-0", "r1", 0, "GET", "/p", sha("t1-0"))
+        self.assertEqual(cm.exception.reason, "run-unknown")  # не новое разрешение
+        self.assertEqual(exchange(core, stand, "t1-0"), "no-permit")  # токен собранного прогона не допускается
+
+    def test_permit_ids_and_seq_not_reused(self) -> None:
+        clock, stand = Clock(), Stand()
+        core = GateCore(T, clock=clock)
+        ids: set[str] = set()
+        last = 0
+        for n in range(1, 6):
+            self.one_run(core, clock, stand, n)
+            ids |= set(core.permits)
+            seq = core.state()["seq"]
+            self.assertGreater(seq, last)
+            last = seq
+        self.assertEqual(len(ids), 5 * 3)
+
+    def test_sequential_runs_bounded_memory(self) -> None:
+        clock, stand = Clock(), Stand()
+        core = GateCore(T, clock=clock)
+        for n in range(1, 51):  # прогрев
+            self.one_run(core, clock, stand, n)
+        tracemalloc.start()
+        base = tracemalloc.take_snapshot()
+        peak = core.sizes()
+        for n in range(51, 551):
+            self.one_run(core, clock, stand, n)
+            peak = {k: max(v, core.sizes()[k]) for k, v in peak.items()}
+        grown = sum(st.size_diff for st in tracemalloc.take_snapshot().compare_to(base, "filename"))
+        tracemalloc.stop()
+        self.assertLessEqual(peak["runs"], 2)
+        self.assertLessEqual(peak["permits"], 6)
+        self.assertLessEqual(peak["tokens"], 6)
+        self.assertLessEqual(peak["events"], 2 * 40 + gatecore.MAX_UNBOUND)
+        self.assertLess(grown, 256 * 1024, f"рост памяти за 500 прогонов: {grown} Б")
+
+    def test_limits_fail_closed(self) -> None:
+        clock = Clock()
+        core = GateCore(T, clock=clock)
+        core.run_begin("b", "r1", T)
+        for k in range(gatecore.MAX_STEPS):
+            core.permit(f"p{k}", "r1", k, "GET", "/p", sha(f"t{k}"))
+            core.revoke(f"v{k}", "r1", f"p{k + 1}")
+        with self.assertRaises(GateError) as cm:
+            core.permit("px", "r1", 999, "GET", "/p", sha("tx"))
+        self.assertIn(cm.exception.reason, ("steps-limit", "op-limit"))
+        for _ in range(gatecore.MAX_DENY_EVENTS + 50):  # повтор израсходованного/отозванного токена
+            exchange(core, Stand(), "t0")
+        st = core.state()
+        self.assertEqual(st["deny_suppressed"], 50)
+        before = len(core.events)
+        for _ in range(gatecore.MAX_UNBOUND * 3):
+            exchange(core, Stand(), "nope")
+        self.assertLessEqual(len(core.events) - before, gatecore.MAX_UNBOUND)
+        self.assertEqual(core.state()["unbound_denies"], gatecore.MAX_UNBOUND * 3)
+        # предел хранимых прогонов: досрочно кэш не стирается, run/begin отклоняется
+        core2 = GateCore(T, clock=clock)
+        for n in range(gatecore.MAX_RUNS):
+            core2.run_begin(f"b{n}", f"q{n}", T)
+            core2.run_end(f"e{n}", f"q{n}")
+        with self.assertRaises(GateError) as cm:
+            core2.run_begin("bx", "qx", T)
+        self.assertEqual(cm.exception.reason, "runs-limit")
+        clock.t += gatecore.OP_TTL_S + 1
+        core2.run_begin("bx", "qx", T)
 
 
 if __name__ == "__main__":
