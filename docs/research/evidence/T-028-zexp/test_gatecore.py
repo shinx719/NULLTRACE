@@ -180,7 +180,7 @@ class RunEndRaceTest(unittest.TestCase):
             self.assertTrue(all(s < run_closed for s in seqs(core, "upstream-closed")))
             late = [e["ev"] for e in core.events if e["seq"] > run_closed]
             self.assertTrue(set(late) <= {"deny", "deny-aggregate"}, late)  # после CLOSED — только отказы
-            got = read_ledger(lambda after, c=core: c.ledger("r1", after, 3))
+            got = read_ledger(lambda after, upto, c=core: c.ledger("r1", after, 3, upto))
             self.assertEqual(verify_ledger(got, boot=core.boot), [])  # GATE-04
 
 
@@ -455,7 +455,7 @@ class LedgerTest(unittest.TestCase):
         self.core.run_begin("b", "r1", T)
 
     def full(self, run_id: str = "r1", limit: int = 200) -> tuple[list[dict], list[str]]:
-        got = read_ledger(lambda after: self.core.ledger(run_id, after, limit))
+        got = read_ledger(lambda after, upto: self.core.ledger(run_id, after, limit, upto))
         return got.events, verify_ledger(got, boot=self.core.boot)
 
     def step(self, k: int) -> str:
@@ -594,14 +594,14 @@ class LedgerTest(unittest.TestCase):
         self.assertEqual(exchange(core, self.stand, "c2"), "no-permit")
         self.assertEqual(self.stand.connects, connects)
         core.run_end("e", "r9")  # резерв run-end/run-closed сохранён
-        self.assertEqual(verify_ledger(read_ledger(lambda after: core.ledger("r9", after, 200)), boot=core.boot), [])
+        self.assertEqual(verify_ledger(read_ledger(lambda after, upto: core.ledger("r9", after, 200, upto)), boot=core.boot), [])
 
     def test_mandatory_event_without_reserve_is_error_not_gap(self) -> None:
         run = self.core.runs["r1"]
         run["m_used"] = run["m_reserved"]  # дефект резерва: запись обязательного события невозможна
         with self.assertRaises(LedgerFullError):
             self.core.run_end("e", "r1")
-        problems = verify_ledger(read_ledger(lambda after: self.core.ledger("r1", after, 200)), boot=self.core.boot)
+        problems = verify_ledger(read_ledger(lambda after, upto: self.core.ledger("r1", after, 200, upto)), boot=self.core.boot)
         self.assertIn("ledger-broken", problems)  # сбой учёта после изменения состояния исключает успех
         self.assertEqual(outcome(problems, sent_with_permit=True), "UNPROVEN")
 
@@ -648,7 +648,7 @@ class ChainTest(unittest.TestCase):
         core.run_begin("b", "r1", T)
         run_one(core, "r1", "tok", path)
         core.run_end("e", "r1")
-        got = read_ledger(lambda after: core.ledger("r1", after, 200))
+        got = read_ledger(lambda after, upto: core.ledger("r1", after, 200, upto))
         self.assertEqual(verify_ledger(got, boot=core.boot), [])
         return core, got.events
 
@@ -730,7 +730,7 @@ class ChainTest(unittest.TestCase):
         run_one(core, "r1", "tok", ["connect", "sent", "response", "closed"])
         exchange(core, Stand(), "tok")  # permit-used
         core.run_end("e", "r1")
-        got = read_ledger(lambda after: core.ledger("r1", after, 200))
+        got = read_ledger(lambda after, upto: core.ledger("r1", after, 200, upto))
         self.assertEqual(verify_ledger(got, boot=core.boot), [])
         wrong = [dict(e, why="permit-expired") if e["ev"] == "deny" else e for e in got.events]
         self.assertTrue(any(p.startswith("deny-repeat") for p in verify_ledger(got._replace(events=wrong),
@@ -753,7 +753,7 @@ class PagesTailTest(unittest.TestCase):
             exchange(self.core, Stand(), tok)  # хвост: отказы после CLOSED
 
     def read(self, fetch=None, limit: int = 4) -> LedgerRead:
-        return read_ledger(fetch or (lambda after: self.core.ledger("r1", after, limit)))
+        return read_ledger(fetch or (lambda after, upto: self.core.ledger("r1", after, limit, upto)))
 
     def test_good_and_repeatable(self) -> None:
         a, b = self.read(limit=3), self.read(limit=3)
@@ -766,8 +766,8 @@ class PagesTailTest(unittest.TestCase):
 
     def test_inconsistent_pages_rejected(self) -> None:
         def tamper(mut):
-            def fetch(after: int) -> dict:
-                page = self.core.ledger("r1", after, 4)
+            def fetch(after: int, upto: int | None) -> dict:
+                page = self.core.ledger("r1", after, 4, upto)
                 return mut(after, page) or page
             return verify_ledger(self.read(fetch), boot=self.core.boot)
 
@@ -903,7 +903,7 @@ class ReachabilityTest(unittest.TestCase):
             elif ph in ("connected", "sent", "responded"):
                 core.closed("p1", "x")
             core.run_end("fin", "r1")
-            got = read_ledger(lambda after, c=core: c.ledger("r1", after, 5))
+            got = read_ledger(lambda after, upto, c=core: c.ledger("r1", after, 5, upto))
             self.assertEqual(verify_ledger(got, boot=core.boot), [], cand)
         self.assertEqual(worst, 6)  # permit, admit, connect, request-sent, response, closed
         print(f"\n  достижимых состояний: {len(seen)}; наибольшая цепочка: {worst} ≤ STEP_EVENTS = "
@@ -948,8 +948,127 @@ class ReachabilityTest(unittest.TestCase):
             mand = [k for k in self.chain(core) if k != "deny~"]
             self.assertLessEqual(len(mand), 6, mand)
             self.assertLessEqual(stand.connects, 1)
-            got = read_ledger(lambda after, c=core: c.ledger("r1", after, 4))
+            got = read_ledger(lambda after, upto, c=core: c.ledger("r1", after, 4, upto))
             self.assertEqual(verify_ledger(got, boot=core.boot), [], it)
+
+
+class PaginationTest(unittest.TestCase):
+    """GATE-04d: конец чтения только при `next == bound`; фиксированная граница; рост хвоста; негативы.
+    GATE-04e: неизменность диапазона доказательства при конкурентных отказах и чтении."""
+
+    def setUp(self) -> None:
+        self.core = GateCore(T, clock=Clock(), max_deny_events=2)
+        self.core.run_begin("b", "r1", T)
+        run_one(self.core, "r1", "tok", ["connect", "sent", "response", "closed"])
+        for _ in range(10):
+            exchange(self.core, Stand(), "tok")  # 2 отдельных отказа + агрегат в диапазоне доказательства
+        run_one(self.core, "r1", "tok2", ["failed"])
+        self.core.run_end("e", "r1")
+        for _ in range(5):
+            exchange(self.core, Stand(), "tok")  # хвост: открытый агрегат
+        self.ref = read_ledger(self.fetch(3))
+        self.assertEqual(verify_ledger(self.ref, boot=self.core.boot), [])
+        self.n = self.ref.rseq_closed
+
+    def fetch(self, limit: int, mut=None):
+        def f(after: int, upto: int | None) -> dict:
+            page = self.core.ledger("r1", after, limit, upto)
+            return (mut(after, upto, page) if mut else None) or page
+        return f
+
+    def judge(self, mut, limit: int = 3) -> list[str]:
+        problems = verify_ledger(read_ledger(self.fetch(limit, mut)), boot=self.core.boot)
+        self.assertEqual(outcome(problems, sent_with_permit=True), "UNPROVEN" if problems else "COMPLETED")
+        return problems
+
+    def test_bounded_read_ignores_tail_growth(self) -> None:
+        def grow(after: int, upto: int | None, page: dict) -> None:
+            for _ in range(7):
+                exchange(self.core, Stand(), "tok")  # хвост растёт между страницами
+        got = read_ledger(self.fetch(2, grow))
+        self.assertEqual(verify_ledger(got, boot=self.core.boot), [])
+        self.assertEqual(got.events[: self.n], self.ref.events[: self.n])
+        a = self.core.ledger("r1", 3, 2, self.n)
+        tail_a = self.core.ledger("r1", self.n, 200)["events"][-1]
+        for _ in range(20):
+            exchange(self.core, Stand(), "tok")
+        b = self.core.ledger("r1", 3, 2, self.n)
+        self.assertEqual(a["events"], b["events"])  # повтор страницы с той же границей идентичен
+        self.assertEqual((a["next"], a["bound"]), (b["next"], b["bound"]))
+        tail_b = self.core.ledger("r1", self.n, 200)["events"][-1]
+        self.assertEqual(tail_b["ev"], "deny-aggregate")
+        self.assertEqual(tail_b["count"], tail_a["count"] + 20)  # хвостовой агрегат изменяем и вне диапазона
+        self.assertTrue(tail_b["open"])
+
+    def test_premature_empty_page(self) -> None:
+        def empty(after: int, upto: int | None, page: dict) -> dict | None:
+            return dict(page, events=[], next=after) if after == 3 and upto == self.n else None
+        self.assertTrue(any(p.startswith("page-empty") for p in self.judge(empty)))
+
+    def test_total_or_bound_changes(self) -> None:
+        def bound_shift(after: int, upto: int | None, page: dict) -> dict | None:
+            return dict(page, bound=page["bound"] + 1) if after == 3 and upto == self.n else None
+        self.assertTrue(any(p.startswith("page-bound") for p in self.judge(bound_shift)))
+
+        def total_drop(after: int, upto: int | None, page: dict) -> dict | None:
+            return dict(page, total=self.n - 1) if after == 3 and upto == self.n else None
+        self.assertTrue(any(p.startswith("page-total") for p in self.judge(total_drop)))
+
+        def unbounded(after: int, upto: int | None, page: dict) -> dict:  # граница проигнорирована
+            for _ in range(3):
+                exchange(self.core, Stand(), "tok")
+            return self.core.ledger("r1", after, 3)
+        self.assertNotEqual(self.judge(unbounded), [])
+
+    def test_lost_page(self) -> None:
+        def skip(after: int, upto: int | None, page: dict) -> dict | None:
+            return self.core.ledger("r1", after + 3, 3, upto) if after == 3 and upto == self.n else None
+        self.assertTrue(any(p.startswith("page-") for p in self.judge(skip)))
+
+    def test_run_closed_correct_but_tail_unread(self) -> None:
+        def tail_empty(after: int, upto: int | None, page: dict) -> dict | None:
+            return dict(page, events=[], next=after) if after >= self.n and upto is not None else None
+        problems = self.judge(tail_empty)
+        self.assertTrue(any(p.startswith("tail-page-empty") for p in problems), problems)
+
+        def tail_short(after: int, upto: int | None, page: dict) -> dict | None:
+            return dict(page, bound=self.n - 1) if after == self.n and upto is None else None
+        self.assertIn("tail-bound", self.judge(tail_short))
+
+    def test_proof_range_immutable_under_concurrent_denies(self) -> None:
+        ref_proof = self.ref.events[: self.n]
+        aggs = [e for e in ref_proof if e["ev"] == "deny-aggregate"]
+        self.assertTrue(aggs and all(a["open"] is False for a in aggs))
+        stop = threading.Event()
+
+        def spam() -> None:
+            while not stop.is_set():
+                exchange(self.core, Stand(), "tok")
+                exchange(self.core, Stand(), "tok2")
+
+        ths = [threading.Thread(target=spam) for _ in range(4)]
+        for t in ths:
+            t.start()
+        try:
+            for k in range(60):
+                got = read_ledger(self.fetch(1 + k % 5))
+                self.assertEqual(verify_ledger(got, boot=self.core.boot), [], k)
+                self.assertEqual(got.rseq_closed, self.n)
+                self.assertEqual(got.events[: self.n], ref_proof, k)  # count/why/open/closed_by не меняются
+                tail = got.events[self.n:]
+                open_aggs = [e for e in tail if e["ev"] == "deny-aggregate"]
+                self.assertTrue(all(e["rseq"] > self.n for e in open_aggs))
+                self.assertTrue(all(e["open"] for e in open_aggs))
+                # неоднозначная пагинация в тех же условиях — не COMPLETED
+                bad = read_ledger(lambda after, upto: self.core.ledger("r1", after, 2))
+                problems = verify_ledger(bad, boot=self.core.boot)  # граница не соблюдена сервером
+                self.assertNotEqual(problems, [])
+                self.assertEqual(outcome(problems, sent_with_permit=True), "UNPROVEN")
+        finally:
+            stop.set()
+            for t in ths:
+                t.join()
+        self.assertGreater(self.core.state()["deny_total"], self.ref.events[self.n - 1]["deny_total"])
 
 
 if __name__ == "__main__":

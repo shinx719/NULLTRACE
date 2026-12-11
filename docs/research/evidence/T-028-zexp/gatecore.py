@@ -325,17 +325,25 @@ class GateCore:
                     "rseq": len(run["events"]) if run else 0, "deny_total": run["deny_total"] if run else 0,
                     "unbound_denies": self.unbound["total"]}
 
-    def ledger(self, run_id: str, after: int = 0, limit: int = LEDGER_PAGE) -> dict[str, Any]:
-        """Страница учёта прогона: события с `rseq > after` (копии). `final` — прогон CLOSED: диапазон
-        [1, `rseq_closed`] неизменен (агрегаты в нём закрыты), повторное чтение страницы даёт те же события."""
+    def ledger(self, run_id: str, after: int = 0, limit: int = LEDGER_PAGE, upto: int | None = None) -> dict[str, Any]:
+        """Страница учёта прогона (GATE-04d): события с `after < rseq ≤ min(after + limit, bound)` (копии).
+        `bound` — граница чтения: `upto`, если задан (1 ≤ `upto` ≤ `total`), иначе текущее число событий. Чтение с
+        фиксированной границей не зависит от роста хвоста; `total` — текущее число событий (справочно). После CLOSED
+        события с `rseq ≤ rseq_closed` неизменны: повтор страницы с той же границей идентичен."""
         if not 1 <= limit <= LEDGER_PAGE:
             raise GateError(400, "bad-limit")
         with self.lock:
             run = self._run(run_id)
+            total = len(run["events"])
+            if upto is not None and not 0 <= upto <= total:
+                raise GateError(400, "bad-upto")
+            bound = total if upto is None else upto
+            if not 0 <= after <= bound:
+                raise GateError(400, "bad-after")
             page = [dict(e, why=dict(e["why"])) if e["ev"] == "deny-aggregate" else dict(e)
-                    for e in run["events"][after:after + limit]]
+                    for e in run["events"][after:min(after + limit, bound)]]
             return {"boot": self.boot, "run_state": run["state"], "events": page,
-                    "next": after + len(page), "total": len(run["events"]),
+                    "next": after + len(page), "bound": bound, "total": total,
                     "rseq_closed": run.get("rseq_closed"), "final": run["state"] == "CLOSED",
                     "broken": run["broken"]}
 
@@ -411,43 +419,80 @@ class LedgerRead(NamedTuple):
     broken: bool
 
 
-def read_ledger(fetch: Callable[[int], dict[str, Any]], max_pages: int = 10_000) -> LedgerRead:
-    """Полное чтение страницами: `fetch(after)` → страница. Согласованность страниц (GATE-04b): события страницы —
-    `rseq` = after + 1 … без пропусков; `next` = after + число событий; `total` ≥ `next`; `final` не снимается;
-    `rseq_closed` одинаков на всех страницах с `final`."""
-    events: list[dict[str, Any]] = []
-    boots: set[str] = set()
-    problems: list[str] = []
-    final_seen = False
-    closed: set[int | None] = set()
-    broken = False
-    after = 0
+Fetch = Callable[[int, int | None], dict[str, Any]]
+
+
+def _read_range(fetch: Fetch, start: int, bound: int, tag: str, st: dict[str, Any], max_pages: int) -> list[dict]:
+    """Чтение `(start, bound]` с фиксированной границей. Конец — только `next == bound`; пустая страница раньше
+    границы, иная граница в ответе, `total < bound`, пропуск или повтор `rseq` — нарушение (учёт неполон)."""
+    out: list[dict[str, Any]] = []
+    after = start
     for _ in range(max_pages):
-        page = fetch(after)
-        boots.add(page["boot"])
-        broken = broken or bool(page.get("broken"))
+        if after == bound:
+            return out
+        page = fetch(after, bound)
+        st["boots"].add(page["boot"])
+        st["broken"] = st["broken"] or bool(page.get("broken"))
         evs = page["events"]
+        problems = st["problems"]
+        if page.get("bound") != bound:
+            problems.append(f"{tag}page-bound:{after}")
+        if not isinstance(page.get("total"), int) or page["total"] < bound:
+            problems.append(f"{tag}page-total:{after}")
         if [e.get("rseq") for e in evs] != list(range(after + 1, after + len(evs) + 1)):
-            problems.append(f"page-rseq:{after}")
-        if page["next"] != after + len(evs):
-            problems.append(f"page-next:{after}")
-        if not isinstance(page["total"], int) or page["total"] < page["next"]:
-            problems.append(f"page-total:{after}")
-        if final_seen and not page["final"]:
-            problems.append(f"page-final:{after}")
+            problems.append(f"{tag}page-rseq:{after}")
+        if page.get("next") != after + len(evs) or page["next"] > bound:
+            problems.append(f"{tag}page-next:{after}")
+        if st["final"] and not page["final"]:
+            problems.append(f"{tag}page-final:{after}")
         if page["final"]:
-            final_seen = True
-            closed.add(page["rseq_closed"])
-        events.extend(evs)
+            st["final"] = True
+            st["closed"].add(page["rseq_closed"])
+        out.extend(evs)
         if not evs:
-            break
+            problems.append(f"{tag}page-empty:{after}")  # преждевременная пустая страница: next < bound
+            return out
+        if problems:
+            return out
         after = page["next"]
-    else:
-        problems.append("pages-unbounded")
-    if len(closed) > 1 or None in closed:
-        problems.append("page-rseq-closed")
-    rseq_closed = next(iter(closed)) if len(closed) == 1 else None
-    return LedgerRead(events, boots, final_seen, rseq_closed, problems, broken)
+    st["problems"].append(f"{tag}pages-unbounded")
+    return out
+
+
+def read_ledger(fetch: Fetch, max_pages: int = 10_000) -> LedgerRead:
+    """Полное чтение учёта (GATE-04b, GATE-04d): `fetch(after, upto)` → страница.
+
+    1. Граница доказательства: первый запрос без границы даёт `rseq_closed` (прогон CLOSED) — он и есть
+       граница; до CLOSED граница — текущее число событий (справочное чтение, учёт не `final`).
+    2. Диапазон доказательства `(0, rseq_closed]` читается с `upto = rseq_closed`: неизменен, рост хвоста на чтение
+       не влияет, повтор страницы идентичен.
+    3. Хвост `(rseq_closed, T]` — с границей `T` = `bound` одного запроса без границы (снимок длины хвоста). Хвост
+       содержит только повторяемые отказы; открытый агрегат хвоста изменяем и в неизменяемый диапазон не входит.
+    Конец каждого диапазона — только `next == bound`; иначе учёт неполон."""
+    st: dict[str, Any] = {"boots": set(), "problems": [], "final": False, "closed": set(), "broken": False}
+    head = fetch(0, None)
+    st["boots"].add(head["boot"])
+    st["broken"] = bool(head.get("broken"))
+    final = bool(head["final"])
+    bound = head["rseq_closed"] if final else head["bound"]
+    if final and not isinstance(bound, int):
+        st["problems"].append("page-rseq-closed")
+        bound = head["bound"]
+    events = _read_range(fetch, 0, bound, "", st, max_pages)
+    st["final"] = st["final"] or final
+    if final and not st["problems"]:
+        meta = fetch(bound, None)
+        st["boots"].add(meta["boot"])
+        tail_bound = meta["bound"]
+        if not isinstance(tail_bound, int) or tail_bound < bound:
+            st["problems"].append("tail-bound")
+        else:
+            events += _read_range(fetch, bound, tail_bound, "tail-", st, max_pages)
+    closed = st["closed"] | ({head["rseq_closed"]} if final else set())
+    if final and (len(closed) != 1 or None in closed):
+        st["problems"].append("page-rseq-closed")
+    rseq_closed = next(iter(closed)) if final and len(closed) == 1 else None
+    return LedgerRead(events, st["boots"], st["final"], rseq_closed, st["problems"], st["broken"])
 
 
 def snapshot(events: list[dict[str, Any]], boot: str) -> LedgerRead:

@@ -1458,7 +1458,7 @@ Docker Id/StartedAt и подтверждению области. **Непрер
 | `POST /v1/permit` | `{op_id, run_id, step, method: GET\|HEAD, path, token_sha256}` | `{boot, permit_id, state, expires_in_ms}` | 409 `run-closed`, `step-exists` (шаг уже имеет разрешение с иным `op_id`), `permit-open` (предыдущее не в конечном состоянии), `steps-limit`, `retained-limit`, `op-limit`; 507 `ledger-full`; 410 `run-gone` |
 | `POST /v1/revoke` | `{op_id, run_id, permit_id}` | `{boot, state}` — конечное состояние разрешения (REVOKED, если было ISSUED; иначе фактическое) | 404 |
 | `POST /v1/run/end` | `{op_id, run_id}` | `{boot, rseq_end, active}` | 404, 410 `run-gone` |
-| `GET /v1/ledger?run_id=&after=<rseq>&limit=<1..200>` | — | `{boot, run_state, events: [...], next, total, rseq_closed, final}` | 404 `run-unknown`, 410 `run-gone`, 400 `bad-limit` |
+| `GET /v1/ledger?run_id=&after=<rseq>&limit=<1..200>[&upto=<rseq>]` | — | `{boot, run_state, events: [...], next, bound, total, rseq_closed, final, broken}` | 404 `run-unknown`, 410 `run-gone`, 400 `bad-limit`, `bad-upto`, `bad-after` |
 | `GET /v1/state` | — | `{boot, run_id\|null, run_state, active, permits_open, upstream_sockets, auth_failures, seq}` | — |
 
 Повтор после потери ответа — таблица восстановления в §28.7.4.
@@ -1505,14 +1505,24 @@ URL разрешения: `http://<GATE_TARGET><path>` — `path` без query, 
 | `upstream-response` | `permit_id`, `status`, `framing` (`length:<n>` \| `chunked` \| `none` \| `ambiguous:<причина>`) |
 | `upstream-closed` | `permit_id`, `why` (`complete`, `upstream-reset`, `upstream-fin`, `downstream-closed`, `downstream-reset`, `downstream-error`, `deadline`, `max-bytes`, `framing-error`, `upstream-error`), `complete`, `bytes_up`, `bytes_down`, `synthetic` (код ответа gate web-zap при обрыве до первого байта или `null`) |
 
-**Чтение страницами.** `GET /v1/ledger?run_id=&after=<rseq>&limit=<1..200>` → события с `rseq > after` (копии),
-`next`, `total`, `rseq_closed`, `final` (прогон CLOSED), `broken` (сбой учёта, ниже). После CLOSED диапазон
-[1, `rseq_closed`] **неизменен** (допусков нет, агрегаты диапазона закрыты `run-closed`): повтор страницы и повтор
-полного чтения после потери ответа возвращают те же данные. Отказы после CLOSED дописываются только за
-`rseq_closed` и в доказательство не входят. Решающее чтение — полное, от `after = 0`, после подтверждённого CLOSED;
-чтения до CLOSED — справочные. **Согласованность страниц** (`read_ledger`, GATE-04b): события страницы —
-`rseq` = `after + 1`, … без пропусков; `next` = `after` + число событий; `total ≥ next`; признак `final`, раз
-появившись, не снимается; `rseq_closed` одинаков на всех страницах с `final` и указывает на событие `run-closed`.
+**Чтение страницами (GATE-04b, GATE-04d).** `GET /v1/ledger?run_id=&after=<rseq>&limit=<1..200>[&upto=<rseq>]` →
+события с `after < rseq ≤ min(after + limit, bound)` (копии), `next`, `bound` (граница чтения: `upto`, если задан,
+иначе текущее число событий), `total` (текущее число событий, справочно), `rseq_closed`, `final` (прогон CLOSED),
+`broken` (сбой учёта, ниже); `upto > total` или `after > bound` — 400. Решающее чтение — после подтверждённого
+CLOSED, два диапазона с **фиксированной границей** (`read_ledger`):
+1. **диапазон доказательства** `(0, rseq_closed]`: граница — `rseq_closed` из первого ответа; все запросы — с
+   `upto = rseq_closed`. Диапазон неизменен (допусков нет, агрегаты закрыты `run-closed`): рост хвоста на чтение не
+   влияет, повтор страницы с той же границей идентичен;
+2. **хвост** `(rseq_closed, T]`: `T` = `bound` одного запроса без границы (снимок длины хвоста), далее запросы с
+   `upto = T`. Хвост — только повторяемые отказы; последний открытый агрегат хвоста изменяем (`count` растёт с
+   отказами) и в неизменяемый диапазон не входит. Хвост читается до конца: недочитанный хвост при корректном
+   `run-closed` — учёт неполон.
+
+**Конец чтения диапазона — только `next == bound`.** Нарушение (учёт неполон): пустая страница при `next < bound`;
+`bound` ответа ≠ запрошенной границе; `total < bound`; пропуск или повтор `rseq` (потерянная или повторённая
+страница); `next ≠ after +` число событий; снятие `final`; разные `rseq_closed`; граница хвоста < `rseq_closed`.
+Чтение до CLOSED — справочное (граница — текущее число событий, учёт не `final`). Неоднозначная пагинация не даёт
+`COMPLETED`: по правилу исхода — `Unproven` после отправки запроса с разрешением.
 
 **Сбой учёта.** Запись обязательного события без резерва (дефект) помечает прогон `broken = true` до исключения:
 состояние могло уже измениться, поэтому `broken` передаётся в каждой странице и исключает успешный результат.
@@ -1520,7 +1530,8 @@ URL разрешения: `http://<GATE_TARGET><path>` — `path` без query, 
 **Критерии целостности** (`verify_ledger`; любое нарушение — учёт неполон). Целостность записи отделена от
 классификации О1–О6 (§28.7.5): критерии не требуют `upstream-response` и не судят о полноте ответа — корректно
 записанный транспортный отказ или обрыв — целостная цепочка, её исход определяет §28.7.5.
-1. все страницы — с одним `boot` = `gate_boot` билета; прогон `final`; `broken = false`; страницы согласованы;
+1. все страницы — с одним `boot` = `gate_boot` билета; прогон `final`; `broken = false`; оба диапазона прочитаны
+   до `next == bound`, страницы согласованы (выше);
 2. `rseq` = 1…n без пропусков и повторов; `seq` строго возрастает и > 0;
 3. ровно один `run-begin` (первое событие), ровно один `run-end` и ровно один `run-closed`, `run-end` раньше;
    `rseq_closed` страниц = `rseq` события `run-closed`;
@@ -1909,5 +1920,7 @@ research E24; ZAP 2.17.1, T_z = 4 с, `D_gate` = 6 с; исполнитель э
   `MAX_RUNS_PER_BOOT` = 4096). Checkpoint GATE-04: CONDITIONALLY ACCEPTED (`rseq`, агрегирование, `outcome`, 410/409,
   `MAX_STEPS` приняты); GATE-04a–c (автомат цепочек, страницы и агрегаты, хвост), доказательство резерва и
   квоты `MAX_OPS`/`MAX_RETAINED_STEPS`/`MAX_RUNS` (fail-closed, недостижимость не утверждается) — к checkpoint.
+  Финальная доработка: GATE-04a, GATE-04c, резерв и квоты — ACCEPTED для модели; GATE-04d (конец чтения
+  `next == bound`, фиксированная граница, хвост) и GATE-04e (неизменность диапазона при конкурентных отказах) — к checkpoint.
 
 До согласования шаг 7, T-029, интеграция шлюза и merge PR #21 не начинаются; v0.1.0 не меняется.
