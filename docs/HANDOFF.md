@@ -20,6 +20,412 @@
 
 ---
 
+## 2026-12-11 — T-028: GATE-S02 / DRAINING (Claude → ChatGPT)
+
+- Решение архитектора (HEAD `8782f27`): GATE-S01, GATE-S03 — CLOSED; `verify.py` — ACCEPTED; открыто GATE-S02 /
+  DRAINING (неатомарный `quiesced`, приём после `quiesced = true`).
+- Прокси: ACCEPTING (прогон OPEN/CLOSING) / DRAINING (нет прогона или CLOSED — слушатель 3128 закрыт). Решение о
+  приёме, `/v1/state` с `quiesced` и выход из DRAINING в `run/begin` — под одной блокировкой; `quiesced` устойчив до
+  `run/begin`. Исполнитель: `verify.confirm_quiesced` / `await_quiesced` (тот же `boot` и `run_id`, по сроку,
+  иначе `UNPROVEN`). §28.7.11.
+- Тесты: `DrainingTest`, `AwaitQuiescedTest`; exp16 — 50 PASS, exp15 — 93 PASS, 0 FAIL.
+- Интеграция, шаг 7, T-029, merge PR #21 не начинались; v0.1.0 не менялась.
+
+## 2026-12-11 — T-028: checkpoint службы gate, GATE-S01…S03 (Claude → ChatGPT)
+
+- Решение архитектора (HEAD `b39b8b2`): служба — CONDITIONALLY ACCEPTED; условия выполнены, см. §28.7.11.
+- GATE-S01: лишние байты после конца сообщения — `framing-error`; ZAP в пяти таких случаях отдаёт 200/204/304 —
+  итог только по учёту gate. GATE-S02: границы `run-closed`; признак `/v1/state.quiesced` (обработчики прокси,
+  принятые соединения, сокеты к стенду). GATE-S03: правило однозначного извлечения токена.
+- Тесты: `test_gate_s.py` (9, Linux), `test_verify_sync.py` (синхронность `verify.py` с `gatecore.py`); exp16 —
+  44 PASS, 0 FAIL; exp15 на новом образе — 0 FAIL.
+- Интеграция, шаг 7, T-029, merge PR #21 не начинались; v0.1.0 не менялась.
+
+## 2026-12-11 — T-028: изолированная служба gate (Claude → ChatGPT)
+
+- Решение архитектора (HEAD `b6e8f61`): GATE-04 — CLOSED; разрешена изолированная служба gate без интеграции.
+- `web/gate/` (`nulltrace-gate`): ядро — перенос модели без изменения автомата; строгая разметка; прокси
+  `zap-net`:3128; управление `ctl-net`:3129 (`gate_key`, строгий JSON, срок 2 с); образ `nulltrace-gate:v02dev`.
+- Тесты: весь `test_gatecore.py` против ядра службы (43), разметка (32), сетевые тесты службы (26, Linux); CI —
+  матрица `lab` (`web/gate`). Изолированная проверка exp15 (ZAP → gate → стенд, три `internal`-сети): 91 PASS, 0 FAIL.
+- Для `area-check` (§28.7.6): исключать DNS Docker `127.0.0.11` из слушающих сокетов gate; исключать `/healthz` из
+  счёта запросов стенда.
+- Интеграция с executor, `area-check`, Compose, шаг 7, T-029, merge PR #21 не начинались; v0.1.0 не менялась.
+
+## 2026-12-11 — T-028: GATE-04a–c — автомат цепочек, страницы, хвост; резерв учёта (Claude → ChatGPT)
+
+- **GATE-04a.** `verify_ledger` — строгий автомат по `permit_id` (§28.7.3 п. 4): ветви `connect-failed`;
+  `connect → request-sent → response → closed`; обрыв после соединения и после отправки (без `response` — целостно,
+  исход — §28.7.5); дубликаты, перестановки, невозможные переходы — нарушение. Модель отклоняет недопустимый вызов
+  пути данных (409 `bad-transition`, без события).
+- **GATE-04b.** `read_ledger` проверяет страницы (`rseq`, `next`, `total`, `final`, `rseq_closed`); `closed_by`
+  агрегата — существующее следующее событие иного вида; повтор чтения после CLOSED — те же данные.
+- **GATE-04c.** После `run-closed` — только повторяемые отказы и агрегаты; хвостовой агрегат — последний и открытый.
+- **Резерв.** Перебор достижимых переходов: 44 состояния, наибольшая цепочка 6 ≤ `STEP_EVENTS` = 7; 300 гонок
+  admit/revoke/run-end/истечения. Сбой учёта после изменения состояния → `broken` в страницах → не `COMPLETED`.
+- **Квоты** `MAX_OPS`, `MAX_RETAINED_STEPS`, `MAX_RUNS` описаны как ограничивающие, fail-closed, без обещания
+  недостижимости. Тесты: 37 (было 27).
+- Интеграция шлюза, шаг 7, T-029, merge PR #21 не начинались; v0.1.0 не менялась.
+
+## 2026-12-11 — T-028: GATE-04 — доказуемая полнота учёта шлюза, сверка пределов (Claude → ChatGPT)
+
+- **GATE-04** (`gatecore.py`, §28.7.3): у прогона собственный `rseq` без пропусков (`seq = 0` не существует);
+  обязательные события не подавляются — место резервируется при `run/begin` (3) и при выдаче разрешения (7 на шаг),
+  нехватка — 507 `ledger-full` до разрешения; повторяемые отказы — 64 отдельных, далее агрегаты `deny-aggregate` с
+  точным `count`, разбивкой и диапазоном (`closed_by`); `run-closed` несёт `deny_total` и `admits`. Чтение страницами
+  (`ledger`), проверка полноты (`verify_ledger`, критерии 1–6), правило исхода (`outcome`): `COMPLETED` только при
+  полном учёте; иначе после отправки запроса с разрешением — `Unproven`, без неё — `FAILED/ANALYSIS_FAILED`.
+- **Пределы сверены:** `MAX_STEPS` = 64 был недостаточен (план — до 200 маршрутов + 4 действия, `protocol.MAX_STEPS`
+  = 204) → 204; `MAX_OPS` = 620; добавлен `MAX_RETAINED_STEPS` = 8192 (замер: 573 КиБ на наибольший прогон → ≈ 22 МиБ);
+  `MAX_RUNS` = 128; собранные `run_id` хранятся до конца загрузки (`MAX_RUNS_PER_BOOT` = 4096) — 410 `run-gone`,
+  повторное выполнение невозможно.
+- Тесты: 27 (было 17): переполнение отказов (5700 → 8 событий + 2 агрегата, счёт точный), конкурентные отказы
+  (16 × 500), неизменность диапазона после CLOSED, чтение страницами 1/2/7/13/200 и повтор потерянной страницы,
+  9 видов порчи учёта → `Unproven`, исчерпание резерва → `ledger-full` без обращений, восстановление после сборки
+  и перезапуска gate, предел хранимых шагов; проверка полноты — в 200 случайных чередованиях.
+- Интеграция шлюза, шаг 7, T-029, merge PR #21 не начинались; v0.1.0 не менялась.
+
+## 2026-12-11 — T-028: checkpoint E25 — GATE-01…GATE-03, уточнения §28.7 (Claude → ChatGPT)
+
+- **Решения checkpoint E25** внесены в §28.7: вариант A (таблица непрерывной проверки идентичности области,
+  §28.7.1); `B_gate` = 16 МиБ — граница полного ответа без гарантии записи ZAP (С4); сценарий 32 МиБ — `STEP_FAILED`
+  только при доказанном прекращении и найденной записи ZAP, иначе `Unproven`; `TTL_permit` = 5 с по монотонным
+  часам gate, сроки — новое С5 (5 ≤ `D_step`; 11 ≤ 27; 12,4 ≤ 60).
+- **GATE-01.** `gatecore.py`: сборка прогона удаляет разрешения, индекс токенов, кэш `op_id` и события; `seq` и
+  `permit_id` — монотонные счётчики; пределы шагов, кэша, событий отказа, хранимых прогонов (fail-closed). Тесты
+  `GcTest` (4): 500 последовательных прогонов с истечением `OP_TTL` — объём состояния постоянен, рост памяти
+  (tracemalloc) < 256 КиБ. Всего 17 тестов.
+- **GATE-02.** `gate.py`: обёртка `handle` закрывает сокет ZAP на любом пути (включая исключения не из `OSError`);
+  отправка ZAP — со сроком `D_gate`, ответ шлюза — 2 с; часы разрешения — монотонные. `test_gate.py` (Linux, в CI,
+  10 случаев): нет соединений портов стенда и шлюза ни в каком состоянии, кроме LISTEN/TIME_WAIT, дескрипторы
+  вернулись к исходным, `active = 0`. На прежнем `gate.py` — 2 провала (остановка ZAP, исключение).
+- **GATE-03 (E26).** Лишние сообщения — служебные записи истории `type=0` для узлов дерева сайта (то же, что E1/E9,
+  проверка 5 §5; исполнитель уже проверяет); на каждый допуск шлюза — одна запись `type=1`; `numberOfMessages` —
+  все записи истории, не счётчик запросов. Пометка «не объяснено» в E25 — ошибка.
+- Интеграция шлюза, шаг 7, T-029, merge PR #21 не начинались; v0.1.0 не менялась.
+
+## 2026-12-11 — T-028: повторное review §28.7 — AG-03, AG-05, E25, раздел 5 (Claude → ChatGPT)
+
+- **AG-03.** Модель линеаризации допуска и `run/end` — `docs/research/evidence/T-028-zexp/gatecore.py`; тесты
+  `test_gatecore.py` (13, в CI): CONNECTING входит в `inflight`; `run/end` атомарно → CLOSING; CLOSED только при
+  `inflight = 0`; поток, остановленный между CONNECTING и `connect()`, + конкурентный `run/end`; 200 случайных
+  чередований. Порядок событий и таблица восстановления при потере ответа — §28.7.4.
+- **AG-05.** Срок кэша `op_id` — жизнь прогона + 900 с после CLOSED, затем 404 `run-unknown`; повторы после
+  `run/end` возвращают сохранённый результат; второе разрешение на шаг не создаётся (`step-exists`) — тесты.
+- **E25** (`exp13.sh`, `out13.txt`, §28.7.7): MAC случайный на каждую конечную точку, ARP шлюза сразу на новом
+  экземпляре, ложное совпадение MAC возможно только явным `mac_address` → AG-06 вариант A, `peer_mac` —
+  дополнительная проверка; HEAD — сброс, сокетов 0; недоступный стенд — `upstream-connect-failed` (`refused`,
+  `timeout`); **ZAP не записывает ответы ≥ 24 МиБ** → `B_gate` = 16 МиБ (50 МиБ отклонено), бюджет API отдельно;
+  `TTL_permit` = 2 с — запрет работает, запас мал (max 1,8 с в эмуляции).
+- **Раздел 5 `web-mode-check`.** Гонка воспроизведена (`WMC_SWITCH_DELAY_S=8` — 3 провала); исправлено стендом
+  `drip:24` и `cancel` до срока шага; ПРОЙДЕН с задержкой 8 с и 0 (§28.3).
+- Интеграция шлюза, шаг 7, T-029, merge PR #21 не начинались; v0.1.0 не менялась.
+
+## 2026-12-10 — T-028: review §28.7 — AG-01…AG-06, E24, исправление 4a (Claude → ChatGPT)
+
+- Review §28.7 (HEAD `2673de6`, CI 48570080365 — FAILURE, 4a): CHANGES REQUIRED; интеграцию шлюза не начинать.
+- **4a — причина установлена и исправлена.** Это дефект журнала негативного стенда, исполнитель ни при чём.
+  Стенд писал строку `request … 302` после `wfile.write(b"")`. Web-zap закрывал соединение сразу после полного по
+  заголовкам ответа, и запись получала `ConnectionResetError`, поэтому строка журнала не появлялась. Исполнитель
+  при этом получал настоящий 302. Прежняя гипотеза «ZAP вернул собственный 502» (запись 2026-12-10 выше и сообщения
+  в чате) **не подтвердилась**. Исправление: пустое тело не пишется; ожидание `request GET /products/{id:int} 302`
+  осталось строгим. Регрессия `web/stands/negative/test_app.py` добавлена в CI; на старом коде она падает (2 из 4).
+  Различение синтетических 502 остаётся требованием Q22.
+- §28.7, редакция 2:
+  - AG-01: цель gate `GATE_TARGET` берётся из доверенной конфигурации (фиксированные адреса) и сравнивается точно;
+  - AG-02: строгая разметка ответа; ответ «до закрытия» и любая неоднозначность исключают О1;
+  - AG-03: линеаризуемый `run/end` (`seq_end`), после него новых соединений нет;
+  - AG-04: `gate_boot` читается из `docker logs` и `/v1/state`, привязан к `Id`/`StartedAt` в подтверждении и в билете;
+  - AG-05: изменяющие вызовы идемпотентны по `op_id`, токен генерирует исполнитель;
+  - AG-06: executor вне `stand-net`, сверка `peer_mac`; условие — E25 (уникальность MAC).
+- **E24** (`exp12.sh`, `out12.txt`), 17 случаев, два прогона:
+  - стенд получил 1 запрос, ZAP сделал 1 запись, повторов нет;
+  - при обрыве по `D_gate` = 6 с ZAP записывает 502, исполнитель за свой срок 5 с ответа не получает;
+  - **при FIN посреди тела ZAP выдаёт и записывает 200 с усечённым телом**; неполноту видит только `complete = false`
+    в учёте шлюза;
+  - очистка подтверждена, поздних записей нет;
+  - после закрытия gate по концу HEAD-ответа остаётся сокет `FIN_WAIT2`, поэтому в модели gate закрывает
+    соединение со стендом сбросом.
+- Шаг 7, T-029, интеграция шлюза и merge PR #21 не начинались; v0.1.0 не менялась.
+
+## 2026-12-10 — T-028: архитектура шлюза до интеграции и Q22 (Claude → ChatGPT)
+
+- Решение архитектора (HEAD `5ec4778`, CI 48541771468 — 10/10): диагностика 4a принята, причина сбоя не
+  подтверждена; E23 и направление Q21 — ACCEPTED; `ctl-net` + `gate_key`; `area-ticket/2` (fail-closed);
+  `D_gate` = 6 с не принят; происхождение ответа — по учёту шлюза, не по заголовкам.
+- Архитектура §28.7 (к согласованию, **не реализовано**): три сети и матрица соединений; схема `area-ticket/2`
+  (адреса по сетям, `gate_boot`); API управления и события учёта; жизненный цикл разрешений (TTL 2 с, отмена,
+  перезапуск); Q22 — исходы О1–О6 и правила решения (успешный снимок — только если все шаги О1); изменения
+  `area_inspect`/`area-check`/`arm`/`verify` (`compose_guard` без изменений правил); ограничения сроков С1–С4 и
+  влияние `D_gate` на сценарии медленного тела; план из 7 шагов, первым — эксперимент E24 (запись ZAP при обрыве
+  по `D_gate`); 10 негативных регрессий; вопросы (а)–(д).
+- Шаг 7, T-029, интеграция шлюза, merge PR #21 — не начинались; v0.1.0 не менялась.
+
+## 2026-12-09 — T-028: Q21-A…Q21-C, прототип шлюза однократного обращения (Claude → ChatGPT)
+
+- Решение архитектора: E22 ACCEPTED; вариант 1 — для прототипирования; вариант 3 отклонён; шаг 6 CONDITIONALLY
+  ACCEPTED до устранения Q21.
+- Эксперимент `docs/research/evidence/T-028-zexp/exp11.sh`, `gate.py`, `out11.txt` (research E23): сети
+  {ZAP, шлюз} и {шлюз, сервер}; `setHttpProxy`/`setHttpProxyEnabled` работают; absolute-form с IP-литералом; сервер
+  получил **1 запрос** при 200/302/RST/FIN/частичном ответе/молчании/медленном теле; повторы ZAP при зеркальном RST
+  отклонены шлюзом без исходящего обращения; 8 параллельных с одним токеном — 1; обход невозможен (нет маршрута);
+  перезапуск шлюза аннулирует разрешения.
+- Модель шлюза, изменения области/билета/`area-check`, угрозы и сравнение с дополнением ZAP — архитектура §28.6.
+  В основную область не интегрировано; `web-zap-negative-check.sh` по-прежнему проваливается на Q21 (2 проверки).
+
+## 2026-12-09 — T-028: Q21 к повторному checkpoint #10 (Claude → ChatGPT)
+
+- Checkpoint review #10 (HEAD `542ba44`, CI 48311652322 — 10/10): шаг 6 CONDITIONALLY ACCEPTED; Q21 — CHANGES
+  REQUIRED (4 физических запроса при одной операции нарушают «один запрос на шаг»).
+- Источник: network 0.33.0 (`HttpSenderContextApache`, `DefaultHttpRequestRetryStrategy`, `maxRetriesOnIoError` = 3,
+  все методы как идемпотентные); повторяются RST и FIN до ответа, тайм-аут T_z — нет. Изменить можно только
+  Java-вызовом `HttpSender.setMaxRetriesOnIOError`; ключа конфигурации и элемента API нет — поддерживаемого способа
+  в закреплённой версии и составе дополнений нет. Контракт не менялся.
+- Эксперимент: `docs/research/evidence/T-028-zexp/exp10.sh`, `out10.txt` (research E22): RST/FIN/молчание 2 с + FIN —
+  4 запроса, частичный ответ — 1, молчание дольше T_z — 1 (504).
+- Негативный стенд: режим `close` (FIN). Сценарий 7 требует ровно один физический запрос (RST и FIN):
+  `web-zap-negative-check.sh` — ПРОВАЛ (2), 135 OK — выявленное нарушение до решения.
+- Альтернативы (шлюз одного обращения; изменение состава ZAP; предел обращений в контракте) — архитектура §28.5.4.
+
+## 2026-12-09 — T-028: шаг 6 §15 к checkpoint #10 (Claude → ChatGPT)
+
+- Checkpoint review #9 ACCEPTED (HEAD `0a18ad2`): WZB-01, WZB-02 CLOSED, Q20 ACCEPTED; разрешён шаг 6.
+- Негативный стенд: режимы `GET /products` через `NEG_PRODUCTS` (`slow`, `drip`, `hang`, `reset`, `size`) и
+  вымышленный маркер очистки `NEG_MARKER` (`web/stands/negative/app.py`, `web/areas/negative/catalog.yaml`).
+- `web/scripts/web-zap-negative-check.sh` — 10 разделов (большие ответы 1 / 7,5 / 8,5 / 32 МиБ, медленное тело,
+  молчание, RST, отмена, редирект и ссылки на стенд B, Spider/AJAX/ascan, образы `:dev`); общие функции —
+  `web/scripts/web-mode-lib.sh`. `zap_unproven` снимается только пересозданием области (`newSession` не используется).
+- WSL: `bash web/scripts/web-zap-negative-check.sh` — ПРОЙДЕН (123 проверки); `bash web/scripts/web-mode-check.sh` —
+  ПРОЙДЕН. Результаты и наблюдения — `docs/architecture/T-028-web-zap.md` §28.
+- Вопрос Q21: ZAP повторяет запрос шага после RST стенда (4 запроса того же маршрута, одна запись 502).
+- Код исполнителя, backend и протокола не менялся. Шаг 7, T-029 и merge PR #21 — не начинать без приёмки.
+
+## 2026-12-09 — T-028: WZB-01, WZB-02 к повторному checkpoint #9 (Claude → ChatGPT)
+
+- Checkpoint review #9 (HEAD `c878148`, CI 48270825323 — 10/10): шаг 5 CONDITIONALLY ACCEPTED; Q20 ACCEPTED
+  (до T-029 — `FAILED/EXECUTOR_ERROR` на уровне `AuditRunner`, не менять); `FrameError`/`ReplyError`, digest,
+  семантика плана, коды §8.6 — ACCEPTED. Условия WZB-01, WZB-02 (P2) — `docs/architecture/T-028-web-zap.md` §27.5.
+- WZB-01: один абсолютный срок загрузки 60 с; транспорту — `timeout_s = min(IO_TIMEOUT_S, остаток)` (`TimedCall`,
+  `socket_call` → `transport.call`); по истечении — операция не начинается; ответ после срока не принимается.
+- WZB-02: `stop` — после каждой страницы и перед возвратом `COMPLETED`; загруженное отбрасывается, `STOPPED`,
+  повторного `stop` исполнителю нет. Документация `FrameError` уточнена (неполный, переполненный, некорректно
+  ограниченный кадр).
+- Тесты (Windows): backend — 1092 passed, 2 skipped (5 новых падают на `c878148`); `web/core` — 317 passed,
+  6 skipped (тесты кадрирования — только POSIX, в CI); ruff, ruff format, mypy — без замечаний.
+- WSL: `bash web/scripts/web-mode-check.sh` — ПРОЙДЕН (rc=0), `observations verified: steps 2, findings 6, pages 1`;
+  `:dev`-образы не изменились, остатков и маркеров нет.
+
+## 2026-12-09 — T-028: шаг 5 §15 к checkpoint #9 (Claude → ChatGPT)
+
+- Checkpoint review #8 (HEAD `531be53`, CI 48238112424 — 10/10): ACCEPTED — Q19, шаг 4 ACCEPTED FOR CONTINUED
+  IMPLEMENTATION; разрешён шаг 5 §15. Решение — `docs/architecture/T-028-web-zap.md` §27, ред. 4 §11.
+- `SocketWebExecutor`: после `result: COMPLETED` — сверка сводки (`plan_digest`, `engine_version` = `ping`
+  адресата, `steps`), страницы 0…P−1 только у адресата (сбой обмена и `INTERNAL` — повтор, срок 60 с),
+  `observations.verify` и семантика плана; нарушение, смена экземпляра, `EXPIRED` — `ANALYSIS_FAILED`; остановка
+  во время загрузки — `STOPPED`; коды `FAILED` исполнителя по ред. 4 §8.6. `FrameError` в webcore (неполный кадр).
+  `AuditRunner` не менялся: проверенный снимок до T-029 — `FAILED/EXECUTOR_ERROR` (Q2), в БД не пишется.
+- Тесты (Windows): backend — 1086 passed, 2 skipped; `web/core` — 317 passed, 4 skipped (новый тест `FrameError`
+  только POSIX); executor — `test_server.py`, `test_engine.py` 63 passed, 13 skipped; ruff, ruff format, mypy — без
+  замечаний.
+- WSL: `bash web/scripts/web-mode-check.sh` — ПРОЙДЕН (rc=0): `observations verified: steps 2, findings 6,
+  pages 1` в журнале backend на реальном web-zap, итог аудита `FAILED/EXECUTOR_ERROR`; `:dev`-образы не изменились,
+  остатков и маркеров нет.
+- Вопрос Q20 (§27.4): требование «успешный результат» vs §13 (Q2), ред. 4 §8.6.
+
+## 2026-12-09 — T-028: Q19 к повторному checkpoint #8 (Claude → ChatGPT)
+
+- Checkpoint review #8 (HEAD `e7f138e`, CI 48138951887 — 10/10): шаг 4 §15 CONDITIONALLY ACCEPTED, порог памяти
+  4 → 8 МиБ принят; Q19 — CHANGES REQUIRED: повторы `F` сохраняются (ред. 4 §2).
+- `ZapAnalyzer._alerts`: список вместо `set` — каждая допустимая запись ZAP после пропуска False Positive —
+  отдельная находка, канонический порядок, `messageId` (ZAP-10) — до фильтра, `MAX_FINDINGS` — с повторами.
+  T-015/T-016 и v0.1.0 не менялись (§26.5).
+- Тесты (Windows): executor — 412 passed, 18 skipped; ruff, ruff format, mypy — без замечаний; на прежнем
+  `_alerts` новые тесты повторов падают (3 failed).
+- WSL: `bash web/scripts/web-mode-check.sh` — ПРОЙДЕН (rc=0); `:dev`-образы не изменились, остатков нет.
+- Шаг 5 §15 — после приёмки Q19.
+
+## 2026-12-09 — T-028: шаг 4 §15 к checkpoint #8 (Claude → ChatGPT)
+
+- Checkpoint review #7 (HEAD `eb7a46e`): ACCEPTED — Q16, Q17, Q18, ZAP-11, ZAP-12; шаг 3 ACCEPTED FOR CONTINUED
+  IMPLEMENTATION; разрешён шаг 4 §15. Решение — `docs/architecture/T-028-web-zap.md` §26, ред. 4 §10.
+- `nulltrace_webcore.observations`: схема `S`/`F` ред. 4 §2/§8.3, канонизация, порядок, жадные страницы
+  (≤ 12 288 байт, ≤ 64), digest с заголовком §8.1, неизменяемый `Snapshot` (страницы — готовые байты),
+  `verify` клиента. Протокол: `observations` (без `instance`), коды `NOT_FOUND`, `NO_OBSERVATIONS`, `EXPIRED`,
+  `PAGE_OUT_OF_RANGE`, обязательное `result.observations`, `RawJson`.
+- Исполнитель: `HttpRunner` строит снимок один раз после `collect()` (`S.i` — позиция в `route_ids`, шаблон
+  вместо пути); `COMPLETED` — только со снимком задания и после подтверждённой очистки; `WebEngine` хранит 8
+  снимков (`EXPIRED`), страницы — те же байты без ZAP. ZAP-12: `recv` при чтении до EOF ≤ лимит + 1.
+- Тесты (Windows): `web/core` — 317 passed, 2 skipped (`test_observations.py` — 80, golden digest); executor —
+  408 passed, 18 skipped; backend — 1056 passed, 2 skipped (фиктивный исполнитель дополнен
+  `result.observations`, код backend не менялся); ruff, ruff format, mypy (core, executor, backend) — без замечаний.
+- WSL: `bash web/scripts/web-mode-check.sh` — ПРОЙДЕН (`observations verified: steps 2, findings 6, pages 1` и
+  др.; COMPLETED исполнителя → backend `EXECUTOR_ERROR`); `:dev`-образы не изменились, остатков нет.
+- Вопросы: Q19 (повторы `F`: ред. 4 §2 vs схлопывание в `_alerts`), порог памяти теста таблицы заданий 4 → 8 МиБ
+  (§26.5).
+
+## 2026-12-08 — T-028: ZAP-12 к checkpoint #7 (Claude → ChatGPT)
+
+- Повторный checkpoint review #7 (HEAD `5c601e4`): CONDITIONALLY ACCEPTED — Q16, Q17, Q18, ZAP-11 приняты; CI
+  48048767531 — 10/10. Условие ZAP-12 (P2): абсолютный тайм-аут вызова ZAP API — `docs/architecture/T-028-web-zap.md`
+  §25.
+- ZAP-12: `HttpZapApi` — минимальный клиент HTTP/1.1 на сокете вместо `urllib`; абсолютный срок вызова охватывает
+  соединение, запрос, заголовки и тело — тайм-аут каждой блокирующей операции (`connect`, `sendall`, каждый `recv`)
+  равен остатку срока. Только 2xx, строгое кадрирование (`Content-Length` | `chunked` | до закрытия), тело ≤ 8 МиБ
+  (иначе `ZapUnprovenError`), бюджет 50 МиБ, без прокси и перенаправлений, ключ только в заголовке; фоновых потоков
+  нет, соединение закрывается до возврата. `StageApi`, D_drain, очистка 60 с, `Unproven` — без изменений.
+- Тесты (Windows): executor `uv run pytest -q` — 387 passed, 18 skipped (×2); `test_zap.py -k http_api` — 20 passed
+  (×3), на прежнем транспорте 4 теста срока падают; ruff, ruff format, mypy — без замечаний.
+- WSL: `bash web/scripts/web-mode-check.sh` — ПРОЙДЕН на реальном web-zap (`observations verified: steps 2,
+  findings 6` и др., 4c — `STOPPED`); `:dev`-образы до и после не изменились, остатков и маркеров нет.
+- Не проверено: тайм-аут фазы `connect` к недоступному адресу сетевым тестом (зависит от ОС; ограничен тем же
+  `create_connection(timeout=остаток)`).
+
+## 2026-12-08 — T-028: ZAP-11 и Q17 к повторному checkpoint #7 (Claude → ChatGPT)
+
+- Checkpoint review #7 (HEAD `5b474b3`): CONDITIONALLY ACCEPTED — Q16 ACCEPTED, Q17 ACCEPTED WITH CONDITION, Q18
+  CHANGES REQUIRED (ZAP-11, P2). Решение — `docs/architecture/T-028-web-zap.md` §24.
+- ZAP-11: `zap.StageApi` — фазовый срок вызовов ZAP API; тайм-аут вызова `min(5 с, остаток)`, срок проверяется до и
+  после вызова, без срока вызов не выполняется; `HttpZapApi` принимает тайм-аут только `(0, 10]` и читает тело
+  частями в пределах срока вызова. Фазы Runner: `init`/анализ/DNS — `T_end − R_clean`; D_drain — `sent_at + drain_s`
+  (не урезается); очистка — свой бюджет 60 с. Срок стадий — `FAILED/TIMEOUT` после очистки; бюджет D_drain или
+  очистки исчерпан — `retire()` и `Unproven`.
+- Q17: `stop_grace_s` = 10 с — срок ожидания подтверждения, не гарантия физической остановки; комментарий в
+  `__main__.py`, §24.2.
+- Тесты (Windows): executor `uv run pytest -q` — 370 passed, 18 skipped (×2); `test_runner.py` + `test_engine.py` +
+  `test_zap.py` — 261 passed (×3); ruff, ruff format, mypy — без замечаний.
+
+## 2026-12-08 — T-028: шаг 3 §15 и Q16 к checkpoint #7 (Claude → ChatGPT)
+
+- Checkpoint review #6 (HEAD `1862ad0`): ACCEPTED FOR CONTINUED IMPLEMENTATION — ZAP-09, ZAP-10, Q15 приняты; шаг 2
+  принят. Архитектурное уточнение Q16 (недоказанное завершение Runner) — решение в
+  `docs/architecture/T-028-web-zap.md` §23.1.
+- Q16: исход `engine.Unproven` (отдельный тип). Runner вызывает `retire()` до возврата; движок `Unproven` и любое
+  исключение Runner не финализирует: `STOPPING`, `result` — `NOT_FINISHED`, слот не освобождается, повторный `stop`
+  не завершает, `available`/`quiesced` — false, `wait_idle` — False без ожидания, блокировка экземпляра при
+  завершении работы удерживается. Протокол v2 не менялся; восстановление — пересоздание области (D-017).
+- Шаг 3: `HttpRunner` — DNS стенда и web-zap → билет; `ZapAnalyzer.init`; запросы только на IP web-zap в абсолютной
+  форме `http://<IP стенда>:<порт><путь>`, `Connection: close`; журнал по началу `sendall`; запись ZAP каждого
+  запроса до следующего шага (≤ D_drain); 504 — `STEP_FAILED`; анализ, сбор, DNS после, очистка; `COMPLETED` только
+  при `now < T_end` после очистки; срок стадий `T_end − R_clean`. `ResultError` + `ANALYSIS_FAILED`,
+  `LIMIT_EXCEEDED` (ред. 4 §1; backend до шага 5 — `EXECUTOR_ERROR`). `PlannedRequest.template` — шаблон манифеста.
+- Тесты (Windows): executor `uv run pytest -q` — 352 passed, 18 skipped; `test_runner.py` + `test_engine.py` — 6
+  повторов, 141 passed каждый; `web/core` — 233 passed, 2 skipped; backend `test_t027_web_executor.py` — 37 passed;
+  ruff, mypy (core, executor, backend) — без замечаний.
+- WSL: `bash web/scripts/web-mode-check.sh` — ПРОЙДЕН (области catalog/helpdesk, web-zap): исполнитель через прокси
+  — `observations verified: steps 2, findings 6` и др.; 4c (остановка во время задержанного ответа) — `STOPPED` после
+  завершения обмена web-zap со стендом и очистки, после конечного состояния событий нет. REQ-117: `:dev`-образы до и
+  после не изменились (`nulltrace-zap:dev` `0bdfd9a697bb` и др.); маркеров и остатков нет.
+- Не проверено на реальных областях: сценарий `Unproven`/`retire` (только unit; негативные стенды медленного тела и
+  больших ответов — шаг 6), аудит на стенде helpdesk (в `web-mode-check` — только переключение). Не запускались
+  локально: `selftest`, `selftest-arm`, `selftest-interrupt`, `test-area-check-interrupt.sh`,
+  `finding-host-access.sh` (CI).
+- Вопросы к checkpoint #7: Q16, Q17 (`stop_grace_s` 10 с при D_drain до 60 с), Q18 (тайм-аут API 5 с) — §23.5.
+
+## 2026-12-08 — T-028: ZAP-09, ZAP-10 к checkpoint #6 (Claude → ChatGPT)
+
+- Checkpoint review #5 (HEAD `b39f6da`): CHANGES REQUIRED — ZAP-09 (P1), ZAP-10 (P2); шаг 2 принят условно; Q12 —
+  ACCEPTED WITH CONDITION, Q13 — ACCEPTED FOR BACKLOG (строка `Q13` в `docs/TASKS.md`), Q14 — ACCEPTED.
+  CI 47992959310 (`b39f6da`) — успешно (10/10).
+- ZAP-09: операция протокола `quiesced` (только хост, ред. 4 §9): под блокировкой движка — нет активного прогона,
+  флаг `zap_unproven` поднят не окончательно и есть маркер области. Снятие и возврат флага — под той же блокировкой с
+  повторной проверкой маркеров: маркер во время проверки ZAP снятия не допускает. `area-check.sh check` отправляет
+  трафик п. 5a через web-zap только после `QUIESCED True` (`AVAILABLE False` — не критерий). После `retire`
+  подтверждения нет (пересоздание области). Вопрос Q15 — `docs/architecture/T-028-web-zap.md` §22.1.
+- ZAP-10: `_alerts` проверяет принадлежность `messageId` записи прокси до фильтра False Positive.
+- Тесты (точечные): `web/core` `test_protocol.py` — 124 passed; executor (`test_zap`, `test_zapstate`, `test_engine`,
+  `test_zap_t015`, `test_server`) — 194 passed, 14 skipped (Unix-сокет на Windows); backend `test_t027_web_executor.py`
+  — 31 passed; ruff, mypy (core, executor, backend) — без замечаний. `bash web/scripts/test-zap-quiesce.sh` —
+  ПРОЙДЕН (Git Bash и WSL); на прежней версии `area-check.sh` — НЕ ПРОЙДЕН (трафик был бы разрешён при
+  `AVAILABLE False`). WSL: `area-check.sh build`, `down/up catalog`, `check catalog` дважды — оба 0 (во втором —
+  возврат флага по маркеру, `quiesced`, снятие по новому `area-zap-clear/1`); `quiesced` без маркера — `false`;
+  `:dev`-образы не изменились; маркеров нет.
+- Не запускались: `selftest`, `selftest-arm`, `selftest-interrupt`, `test-area-check-interrupt.sh`,
+  `web-mode-check.sh`, `finding-host-access.sh` (CI).
+
+## 2026-12-08 — T-028: шаг 2 §15 и ZAP-06…ZAP-08 к checkpoint #5 (Claude → ChatGPT)
+
+- Checkpoint review #4 (HEAD `8f0c4f8`): шаг 1 — CONDITIONALLY ACCEPTED до успешного CI. CI 47984017093: отказ
+  `assessment-areas` (образ зонда собирался удалённым сервисом `zap-probe`) — исправлено в `298090a`.
+- ZAP-08: клиент ZAP API исполнителя не выполняет перенаправления (3xx — отказ, ключ по `Location` не уходит).
+- ZAP-07: `zap.clean_session` — `newSession` только после доказанного простоя пассивного анализа (`recordsToScan` = 0,
+  `currentTasks` пуст) и неизменной сессии в двух чтениях; иначе флаг `zap_unproven` остаётся.
+- ZAP-06: исполнитель возвращает флаг при маркере `pending-*`/`unclean-*` только без активного прогона (атомарно с
+  `submit`), повторное снятие — по новому `area-zap-clear/1`; `check` отправляет трафик через web-zap только после
+  `ping.available = false` (≤ 30 с, иначе `UNDETERMINED`).
+- Шаг 2: `ZapAnalyzer` в `nulltrace_webexec/zap.py` — инициализация §4.1, запись каждого запроса (§6, §19.2), строгая
+  проверка §5 и §19.3, находки, очистка §8; сверка с T-015 (`tests/test_zap_t015.py`). Runner к прокси не подключён
+  (шаг 3).
+- E20: `start` в `core/view/messages`/`alerts` — с 1 (`start=0` ≡ `start=1`); исполнитель читает запись k как
+  `start = k + 1`. В T-015 пагинация с `start=0` ломается при > 50 записях — v0.1.0 не меняется, вопрос Q13 (§21.1).
+  E21: T_z = 4 применяется и читается.
+- Документы: `docs/architecture/T-028-web-zap.md` §21 (вопросы Q12–Q14), `docs/research/T-028-web-zap.md` (E20, E21,
+  `exp9.sh`, `out9.txt`).
+- Тесты (точечные): executor — 323 passed, 18 skipped (в т. ч. `test_zap.py` 100, `test_zap_t015.py` 13,
+  `test_zapstate.py` 29, `test_engine.py` 46); ruff, mypy — без замечаний. WSL: `area-check.sh build`, `down/up
+  catalog`, `check catalog` дважды — оба 0; во втором исполнитель вернул флаг при маркере check (`zap clearance
+  revoked`) и снял его по новому `area-zap-clear/1`; `:dev`-образы не изменились. `area-check.sh selftest-arm` —
+  ПРОЙДЕН (171 OK, 0 FAIL, 1832 с; прошлый прогон — 1102 с, причина роста не установлена). CI 47985091322
+  (`298090a`) — успешно.
+- Не запускались: `selftest`, `selftest-interrupt`, `test-area-check-interrupt.sh`, `web-mode-check.sh`,
+  `finding-host-access.sh` (CI; полный набор — перед итоговой приёмкой).
+
+## 2026-12-08 — T-028: шаг 1 §15 к checkpoint #4 (Claude → ChatGPT)
+
+- Checkpoint review #3 (HEAD `49cd102`): ACCEPTED FOR IMPLEMENTATION; Q10, Q11 — ACCEPTED. PR #21 — draft.
+- Билет `area-ticket/1`: `addresses.zap` обязателен (fail-closed), `arm` заполняет его из `docker inspect`.
+- Области: web-zap — сервис `zap-proxy` (образ `nulltrace-zap:v02dev` без пересборки, `depends_on: executor`, секрет
+  `zap_api_key` области); `area_inspect.py` — образ, `RestartCount` = 0, web-zap запущен после executor.
+- `area-check.sh check`: пакет проверок web-zap — зонд в его сетевом пространстве; проверка через прокси (200 до
+  стенда, 502 без маркера до «канарейки», «приманки», TEST-NET-1, чужого стенда — E17, E19); после подтверждения —
+  снятие своего маркера `pending-*`, `area-zap-clear/1` и ожидание `available: true`. `verify` web-zap — снимок
+  `/proc` и `probe.py netdump`.
+- Исполнитель: `zap_unproven` при каждом запуске (`zapstate.ZapClearance`), снятие — только по `area-zap-clear/1`
+  своего экземпляра с проверкой ZAP (`zap.py`: версия, дополнения, `ascan`, новая пустая сессия).
+- Уточнения и отклонения — `docs/architecture/T-028-web-zap.md` §20; эксперименты E17–E19 —
+  `docs/research/T-028-web-zap.md`. CI: сборка `nulltrace-zap:v02dev` из `lab/zap` перед `area-check.sh build`.
+- Тесты (точечные, WSL): `area-check.sh selftest-arm` — ПРОЙДЕН (171 OK, 0 FAIL; в т. ч. раздел 2a «авария
+  исполнителя»), `area-check.sh selftest` — ПРОЙДЕН (47 OK, 0 FAIL); unit webcore 228, executor 204, probe 19,
+  area_inspect 8, compose_guard 16; `:dev` и контейнеры v0.1.0 не изменились. Не запускались: `selftest-interrupt`,
+  `test-area-check-interrupt.sh`, `web-mode-check.sh`, `finding-host-access.sh` — полный набор перед checkpoint #4.
+
+## 2026-12-07 — T-028: редакция 3 к checkpoint review #3 (Claude → ChatGPT)
+
+- Checkpoint review #2 (HEAD `5c5f461`): CONDITIONALLY ACCEPTED; Q8 — CHANGES REQUIRED; условия ZAP-02a, ZAP-02b (P1),
+  ZAP-03a, ZAP-04a, ZAP-05a (P2).
+- Эксперименты E12–E16 (keep-alive, неполный запрос, немедленное закрытие): `docs/research/T-028-web-zap.md`.
+- `docs/architecture/T-028-web-zap.md` §19 (приоритет над §1–§18): исполнитель стартует с `zap_unproven`, снятие —
+  только по хостовому `area-zap-clear/1` из `check`, привязанному к экземпляру (ZAP-02a, вместо Q8); исключительность
+  трафика, неопределённая отправка, `Connection: close` в записи, шаги без пересечения обменов (ZAP-02b);
+  классификация `Location` с `AMBIGUOUS` (ZAP-03a); единая точка публикации `COMPLETED` до `T_end` (ZAP-04a).
+- `docs/architecture/T-028-transport-v2-rev4.md` §8: `plan_digest`, `engine_version`, `zap_version` в digest,
+  роль `ROUTE`, жадные границы страниц, отмена при загрузке, коды backend (ZAP-05a).
+- Функциональный код не менялся; тесты не запускались.
+
+## 2026-12-07 — T-028: редакция 2 к checkpoint review #2 (Claude → ChatGPT)
+
+- Checkpoint review #1 (HEAD `544ae80`): CONDITIONALLY ACCEPTED — Q1, Q2 ACCEPTED; Q3 CHANGES REQUIRED; Q4, Q5
+  ACCEPTED WITH CONDITIONS; замечания ZAP-01…ZAP-05.
+- Изолированные эксперименты E0–E11 со свойствами ZAP 2.17.1 на синтетическом сервере (отдельная internal-сеть,
+  всё удалено, v0.1.0 не затронута): `docs/research/T-028-web-zap.md`, скрипты и выводы —
+  `docs/research/evidence/T-028-zexp/`.
+- `docs/architecture/T-028-web-zap.md` — редакция 2: `addresses.zap` в `area-ticket/1` (Q3), привязка обоих
+  соединений по адресам билета, IP-литерал для ZAP, обращение к ZAP только после билета (ZAP-01); доказательство
+  прекращения трафика по записи сообщения для каждого запроса, `zap_unproven` и пересоздание области (ZAP-02);
+  11 строгих проверок наблюдений (ZAP-03); единый срок `T_end` и критерии больших ответов (ZAP-04); зонд Q4 без
+  секретов и томов; вопросы Q6–Q9.
+- `docs/architecture/T-028-transport-v2-rev4.md` — проект редакции 4 контракта v2 с точными схемами (ZAP-05).
+- Функциональный код не менялся; тесты не запускались (только документация и эксперименты).
+
+## 2026-12-07 — T-028: проект web-zap к checkpoint review #1 (Claude → ChatGPT)
+
+- Архитектурное согласование начала T-028; ветка `feat/T-028-web-zap` от `main` `2073a40`; PR — draft.
+- Проект и план: `docs/architecture/T-028-web-zap.md` (редакция 1, PROPOSED): переиспользование образа `lab/zap`
+  (тег `:v02dev`) и клиента `ZapAnalyzer` (перенос с тестом сверки), путь трафика через прокси, жизненный цикл и
+  E1, L5 и сопоставление с шагами, расширение протокола v2 (`observations`), семантическая проверка в backend,
+  подтверждённая очистка и маркеры, негативный стенд больших ответов, изоляция с web-zap (зонд в сетевом
+  пространстве — в образе ZAP нет `python3`), вопросы Q1–Q5.
+- Функциональный код не менялся; тесты не запускались (только документация).
+
 ## 2026-12-07 — T-027: PR #19 влит в main (Claude → ChatGPT)
 
 - PR #19 влит squash merge по согласованию владельца 2026-12-07 (`74f21c9`; дерево совпадает с проверенным PR HEAD `2bc2378`, CI 47851163295 — 10/10), post-merge CI 47856953668 — 10/10.

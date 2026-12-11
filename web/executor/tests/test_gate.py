@@ -84,6 +84,7 @@ class Area:
             "fingerprint_digest": FINGERPRINT,
             "stand_address": "172.30.0.2",
             "executor_address": EXECUTOR_IP,
+            "zap_address": "172.30.0.4",
             "issued_at": int(self.clock.t),
             "subject": (str(audit_id), plan),
         }
@@ -391,11 +392,12 @@ def test_runner_gets_verified_plan_and_ticket_stand_address(area: Area) -> None:
     job = make_job()
     area.arm(job.audit_id, job.plan_digest)
     assert submit(engine, job).ok
-    area.arm(uuid.uuid4(), stand_address="172.30.0.9")
+    area.arm(uuid.uuid4(), stand_address="172.30.0.9", zap_address="172.30.0.8")
     finish(engine, runner)
     (ticket,) = runner.tickets
     assert ticket.plan == fake_plan(job)
     assert ticket.stand_address == "172.30.0.2"
+    assert ticket.zap_address == "172.30.0.4"  # T-028 §3: адрес web-zap — из того же снимка
 
 
 def test_commit_refuses_snapshot_without_plan(area: Area) -> None:

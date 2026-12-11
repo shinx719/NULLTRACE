@@ -11,7 +11,14 @@
 - `WEB_EXECUTOR_STAND_ID` — идентификатор стенда области (обязателен, совпадает с манифестом);
 - `WEB_EXECUTOR_AREA` — имя области (обязательно; билеты `<область>.ticket.json`);
 - `WEB_EXECUTOR_MANIFEST` — доверенный манифест (по умолчанию `/etc/nulltrace-web/manifest.json`);
-- `WEB_EXECUTOR_ATTEST_DIR` — каталог подтверждений (по умолчанию `/run/nulltrace-attest`).
+- `WEB_EXECUTOR_ATTEST_DIR` — каталог подтверждений (по умолчанию `/run/nulltrace-attest`);
+- `WEB_EXECUTOR_ZAP_HOST` — имя web-zap в сети области (по умолчанию `zap-proxy`; T-028);
+- `WEB_EXECUTOR_ZAP_KEY_FILE` — ключ API ZAP области (по умолчанию `/run/secrets/zap_api_key`).
+
+T-028 §19.1: экземпляр стартует в состоянии «ZAP не доказан» (`ping.available: false`); снятие —
+только по `area-zap-clear/1` этого экземпляра (`zapstate.ZapClearance`, фоновый опрос). Шаг 3 §15:
+шаги исполняются через web-zap по адресу из билета; недоказанное прекращение обмена или очистки —
+`retire` и задание `STOPPING` до пересоздания области (Q16).
 """
 
 from __future__ import annotations
@@ -28,19 +35,25 @@ from types import FrameType
 from nulltrace_webcore.manifest import ManifestError
 from nulltrace_webcore.protocol import ID_RE
 
+from nulltrace_webexec import zap
 from nulltrace_webexec.engine import EngineConfig, WebEngine
 from nulltrace_webexec.gate import AreaGate, TicketVerifier, netns_isolated, own_ipv4
 from nulltrace_webexec.instance_lock import InstanceLock, InstanceLockError
 from nulltrace_webexec.lifecycle import finish_shutdown
-from nulltrace_webexec.runner import HttpRunner
+from nulltrace_webexec.runner import HttpRunner, resolve_a
 from nulltrace_webexec.server import WebSocketServer
 from nulltrace_webexec.stand import TrustedStand
+from nulltrace_webexec.zapstate import ZapClearance
 
 DEFAULT_SOCKET = "/run/nulltrace-web/executor.sock"
 DEFAULT_MANIFEST = "/etc/nulltrace-web/manifest.json"
 DEFAULT_ATTEST_DIR = "/run/nulltrace-attest"
+DEFAULT_ZAP_HOST = "zap-proxy"
+DEFAULT_ZAP_KEY_FILE = "/run/secrets/zap_api_key"
 ENGINE_VERSION = "web-executor-0.2.0"
 POLICY_VERSIONS = ("web-policy/1",)
+# Q17 (T-028 §24.2): срок ожидания подтверждения остановки, не гарантия физической остановки;
+# не подтверждено в срок — backend сохраняет неопределённое состояние (D-017).
 STOP_GRACE_S = 10
 
 log = logging.getLogger("nulltrace_webexec")
@@ -68,6 +81,12 @@ def main() -> int:
     if stand.stand_id != stand_id:
         log.error("trusted manifest is for another stand")
         return 2
+    zap_host = os.environ.get("WEB_EXECUTOR_ZAP_HOST", DEFAULT_ZAP_HOST)
+    try:
+        zap_key = zap.load_key(os.environ.get("WEB_EXECUTOR_ZAP_KEY_FILE", DEFAULT_ZAP_KEY_FILE))
+    except (OSError, ValueError) as exc:
+        log.error("zap api key not loaded: %s", type(exc).__name__)
+        return 2
 
     lock = InstanceLock(socket_path.parent)
     try:
@@ -76,10 +95,28 @@ def main() -> int:
         log.error("another web-executor instance holds the lock; exiting")
         return 1
 
-    config = EngineConfig(stand_id, POLICY_VERSIONS, ENGINE_VERSION, STOP_GRACE_S)
     instance = uuid.uuid4()  # новый при каждом запуске (C1); билеты привязаны к нему
+    attest_dir = Path(os.environ.get("WEB_EXECUTOR_ATTEST_DIR", DEFAULT_ATTEST_DIR))
+    clearance = ZapClearance(
+        attest_dir,
+        area=area,
+        stand_id=stand_id,
+        instance=instance,
+        zap_host=zap_host,
+        api_for=lambda address: zap.HttpZapApi(address, zap_key),
+        resolve=resolve_a,
+    )
+    config = EngineConfig(
+        stand_id,
+        POLICY_VERSIONS,
+        ENGINE_VERSION,
+        STOP_GRACE_S,
+        available=clearance.available,
+        quiesced=clearance.quiesced,  # ZAP-09
+        retire=clearance.retire,  # Q16
+    )
     verifier = TicketVerifier(
-        Path(os.environ.get("WEB_EXECUTOR_ATTEST_DIR", DEFAULT_ATTEST_DIR)),
+        attest_dir,
         area=area,
         stand_id=stand_id,
         manifest_digest=stand.manifest_digest,
@@ -87,12 +124,24 @@ def main() -> int:
         own_address=own_ipv4,  # актуальный адрес при каждой проверке (V2-08)
         netns_ok=netns_isolated,
     )
-    engine = WebEngine(config, AreaGate(verifier, stand), HttpRunner(), instance=instance)
+    # T-028 шаг 3: шаги — через web-zap по адресу из билета; не доказано — `retire` (Q16)
+    runner = HttpRunner(
+        zap_host=zap_host,
+        zap_api=lambda address: zap.HttpZapApi(address, zap_key),
+        retire=clearance.retire,
+        engine_version=ENGINE_VERSION,  # заголовок снимка наблюдений = `ping.engine_version`
+    )
+    engine = WebEngine(config, AreaGate(verifier, stand), runner, instance=instance)
     server = WebSocketServer(socket_path, engine, lock)
+    # ZAP-06, ZAP-09: возврат и снятие флага — под блокировкой движка (атомарно с submit и quiesced)
+    clearance.when_idle = engine.when_idle
+    clearance_stop = threading.Event()
+    clearance.start(clearance_stop)  # до подтверждения `ping.available: false` (T-028 §19.1)
     log.info("web-executor started (area gate, http runner), instance %s", engine.instance)
 
     def graceful_stop() -> None:
         # Прекратить приём заданий и дождаться прогона, продолжая отвечать на status/stop/result.
+        clearance_stop.set()
         engine.begin_shutdown()
         log.info("shutdown: active job confirmed stopped: %s", engine.wait_idle(STOP_GRACE_S))
         server.shutdown()

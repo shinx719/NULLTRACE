@@ -151,7 +151,7 @@ jobs:
     timeout-minutes: 15
     strategy:
       matrix:
-        project: [lab/training-app, lab/runner, web/core, web/executor]
+        project: [lab/training-app, lab/runner, web/core, web/executor, web/gate]
     defaults:
       run:
         working-directory: ${{ matrix.project }}
@@ -248,17 +248,24 @@ jobs:
           set -euo pipefail
           uv run --locked --project backend ruff check --config web/ruff.toml web scripts/v02dev
           uv run --locked --project backend ruff format --config web/ruff.toml --check web scripts/v02dev
-      - name: Unit tests (manifest web-stand/1, compose guard v02dev)
+      - name: Unit tests (manifest web-stand/1, compose guard v02dev, negative stand, gate model)
         run: |
           set -euo pipefail
           python3 web/tools/test_stand_manifest.py
           python3 scripts/v02dev/test_compose_guard.py
           python3 web/probe/test_probe.py
+          python3 web/scripts/test_area_inspect.py
+          python3 web/stands/negative/test_app.py
+          python3 docs/research/evidence/T-028-zexp/test_gatecore.py
+          python3 docs/research/evidence/T-028-zexp/test_gate.py
           for m in web/stands/*/manifest.json; do python3 -I web/tools/stand_manifest.py check "$m"; done
       # Отрицательные интеграционные тесты обёрток (временные синтетические ресурсы) и сквозной положительный
       # сценарий проекта nulltrace-v02dev: сборка, запуск на 127.0.0.1:28000/28080, резервная копия и откат.
       - name: v02dev wrappers — negative integration tests + e2e (dc.sh, db-backup/restore)
         run: bash scripts/v02dev/wrappers-selftest.sh --e2e
+      # web-zap областей (T-028): area-check его не собирает (apk upgrade — сборка невоспроизводима), локально образ
+      # даёт поток лаборатории; на эфемерном раннере — сборка из lab/zap (базовый образ закреплён digest).
+      - run: docker build --quiet -t nulltrace-zap:v02dev lab/zap
       - run: bash web/scripts/area-check.sh build
       - name: Assessment areas — boundaries, weakenings, attestation lifecycle, refusals (selftest)
         run: bash web/scripts/area-check.sh selftest
@@ -268,6 +275,9 @@ jobs:
       # демон завершает создание позже) — детерминированно, через подмену CLI docker.
       - name: Assessment areas — interrupt during unfinished Docker operation leaves no resources (L4a regression)
         run: bash web/scripts/test-area-check-interrupt.sh
+      # T-028 ZAP-09: трафик check через web-zap — только после quiesced = true исполнителя (не по available=false).
+      - name: Assessment areas — check sends web-zap traffic only after executor quiesced (ZAP-09 regression)
+        run: bash web/scripts/test-zap-quiesce.sh
       # T-027: билет области area-ticket/1 — выпуск (arm), приём исполнителем, отказы.
       - name: Assessment areas — area ticket issue, executor acceptance and refusals (selftest-arm)
         run: bash web/scripts/area-check.sh selftest-arm

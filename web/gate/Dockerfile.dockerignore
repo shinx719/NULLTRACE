@@ -1,0 +1,10 @@
+# Контекст сборки gate — каталог web/: только исходники web/core и web/gate.
+*
+!core/pyproject.toml
+!core/README.md
+!core/src
+!gate/pyproject.toml
+!gate/uv.lock
+!gate/README.md
+!gate/src
+**/__pycache__

@@ -15,9 +15,9 @@ from nulltrace_webcore.protocol import (
     IO_TIMEOUT_S,
     MAX_FRAME_BYTES,
     ErrorCode,
+    FrameError,
     ProtocolError,
     Reply,
-    ReplyError,
     Request,
     decode_reply,
     encode_request,
@@ -87,7 +87,7 @@ def call(
             sock.sendall(data)
             raw = read_frame(sock, deadline=deadline)
     except ProtocolError as exc:
-        raise ReplyError(f"frame: {exc.code.value}") from None
+        raise FrameError(f"frame: {exc.code.value}") from None
     except OSError as exc:
         raise TransportError(type(exc).__name__) from None
     return decode_reply(request.op, raw, audit_id)

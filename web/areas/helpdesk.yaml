@@ -1,5 +1,5 @@
 # Область оценки «helpdesk» (T-024; D-025, архитектура v0.2.0 §6.2): ровно три участника в одной сети —
-# стенд, web-executor (T-027) и временный синтетический зонд на месте web-zap (до T-028).
+# стенд, web-executor (T-027) и web-zap (T-028: ZAP 2.17.1, только пассивный анализ).
 # Сеть: bridge, internal, режим шлюза isolated (IPv4 и IPv6), IPv6 выключен, портов на хосте нет.
 # Управление и проверка — web/scripts/area-check.sh (up|check|verify|down helpdesk).
 name: nulltrace-v02dev-area-helpdesk
@@ -11,16 +11,6 @@ x-hardening: &hardening
   restart: "no"
   tmpfs:
     - /tmp:size=8m,mode=1777
-
-x-probe: &probe
-  <<: *hardening
-  build:
-    context: ../probe
-  image: nulltrace-area-probe:v02dev
-  networks: [area]
-  cpus: 0.25
-  mem_limit: 64m
-  pids_limit: 32
 
 services:
   stand:
@@ -60,6 +50,7 @@ services:
     environment:
       WEB_EXECUTOR_STAND_ID: helpdesk
       WEB_EXECUTOR_AREA: helpdesk
+      WEB_EXECUTOR_ZAP_HOST: zap-proxy
     volumes:
       - web-socket:/run/nulltrace-web
       - ../probe/probe.py:/opt/nt-probe/probe.py:ro
@@ -67,15 +58,44 @@ services:
       - ../stands/helpdesk/manifest.json:/etc/nulltrace-web/manifest.json:ro
       # Каталог подтверждений и билетов (контракт §7 п. 3) — только чтение; путь задаёт area-check.sh.
       - ${NT_ATTEST_DIR:?запуск через web/scripts/area-check.sh}:/run/nulltrace-attest:ro
+    secrets: [zap_api_key]  # ключ API web-zap (T-028): подтверждение чистоты ZAP, далее — пассивный анализ
     cpus: 0.5
     mem_limit: 128m
     pids_limit: 64
 
-  zap-probe:
-    <<: *probe
+  # web-zap (T-028 §2): образ лаборатории nulltrace-zap:v02dev (lab/zap, ZAP 2.17.1 по закреплённому digest) без
+  # пересборки — область его не собирает (pull_policy: never; образ — scripts/v02dev/dc.sh build с V02DEV_LAB=1).
+  # Имя сервиса не «zap»/«web-zap»: имена служб NULLTRACE не должны разрешаться в области (area-check п. 4).
+  # Запускается ПОСЛЕ исполнителя (depends_on): area-check проверяет порядок и отсутствие перезапусков перед
+  # выпуском area-zap-clear/1 (T-028 §19.1). Ключ API — секрет области (только web-zap и executor).
+  zap-proxy:
+    <<: *hardening
+    image: nulltrace-zap:v02dev
+    pull_policy: never
     labels:
       org.nulltrace.area: helpdesk
       org.nulltrace.area.role: zap
+    networks: [area]
+    environment:
+      ZAP_HEAP: 1024m
+      ZAP_PORT: "8090"
+    secrets: [zap_api_key]
+    tmpfs:
+      - /home/zap:size=256m,uid=1000,gid=1000,mode=0700
+      - /tmp:size=64m,mode=1777
+    healthcheck:
+      test: ["CMD-SHELL", "curl --silent --output /dev/null --fail http://localhost:8090/ || exit 1"]
+      interval: 5s
+      timeout: 3s
+      start_period: 90s
+      retries: 5
+    depends_on:
+      executor:
+        condition: service_started
+    stop_grace_period: 20s
+    cpus: 2.0
+    mem_limit: 2g
+    pids_limit: 256
 
 volumes:
   web-socket:  # сокет web-executor (контракт v2 §1); подключение backend — следующий этап T-027
@@ -97,3 +117,6 @@ secrets:
   stand_credentials:
     # Локальный файл вне Git: bash web/scripts/generate-stand-secrets.sh (каталог web/.secrets-v02dev).
     file: ../.secrets-v02dev/helpdesk/stand_credentials.json
+  zap_api_key:
+    # Локальный файл вне Git: bash web/scripts/generate-stand-secrets.sh (каталог web/.secrets-v02dev).
+    file: ../.secrets-v02dev/helpdesk/zap_api_key

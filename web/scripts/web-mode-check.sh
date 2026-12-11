@@ -9,17 +9,22 @@
 #   1. Транспорт: backend (без Docker socket, группа 10020) отвечает исполнителю области через UDS; ping.
 #   2. Допуск: без билета — 409 ADMISSION_REJECTED; с билетом arm admit — ревизия APPROVED.
 #   3. Исполнение: без билета execute — FAILED/EXECUTOR_START_FAILED и ни одного запроса к стенду; с билетом —
-#      исполнитель выполнил план (COMPLETED 2/2 в журнале backend), стенд получил ровно запросы плана; итог аудита
-#      до T-028/T-029 — FAILED/EXECUTOR_ERROR (контракт §9).
+#      исполнитель выполнил план (COMPLETED 2/2 в журнале backend), стенд получил ровно запросы плана; backend
+#      загрузил и проверил снимок наблюдений web-zap (T-028 шаг 5: страницы, digest, семантика плана — сводка
+#      «observations verified» в журнале, отказов нет); итог аудита до T-029 — FAILED/EXECUTOR_ERROR (ред. 4 §8.6).
 #   4. Негативный стенд (web/areas/negative/catalog.yaml) после нового check:
 #      a) редирект 302 на стенд B (маршрут product) не выполняется: запросов к стенду B (helpdesk) нет;
 #      b) страница со ссылками и ресурсами на стенд B и внешний адрес: запрашивается только маршрут плана;
-#      c) V2-07: остановка во время уже начатого HTTP-запроса — аудит CANCELLED, стенд видит закрытие соединения
-#         клиентом, ответа и новых запросов после конечного состояния нет;
+#      c) V2-07, T-028 §4.3, §19.2: остановка во время уже начатого HTTP-запроса — аудит CANCELLED только после
+#         завершения обмена web-zap со стендом (ответ стенда или тайм-аут ZAP T_z, запись ZAP) и очистки; новых
+#         запросов и событий соединения после конечного состояния нет;
 #      d) DNS: второй участник с тем же именем стенда (неоднозначный ответ, имитация rebinding) — FAILED/AREA_CHANGED
 #         у исполнителя, запросов к стенду нет.
-#   5. Переключение режима (T-027 §8, scripts/v02dev/switch-executor.sh): при RUNNING-аудите — отказ без изменений;
+#   5. Переключение режима (T-027 §8, scripts/v02dev/switch-executor.sh): при RUNNING-аудите (тело стенда 24 с, cancel
+#      запрошен, остановка не подтверждена) — отказ без изменений;
 #      после конечного статуса — web:catalog → web:helpdesk с подтверждённой остановкой прежнего исполнителя.
+#   WMC_SWITCH_DELAY_S (по умолчанию 0) — только для регрессии раздела 5: пауза между началом запроса на стенде и
+#   вызовом переключения (детерминированная проверка гонки «аудит завершился до проверки RUNNING»).
 # Коды: 0 — все проверки пройдены; 1 — провал. Ресурсы (области, стек v02dev, временный контейнер) удаляются при выходе.
 set -uo pipefail
 cd "$(dirname "$0")/../.."
@@ -31,9 +36,8 @@ LABEL="org.nulltrace.test=web-mode-check"
 FAILS=0
 TMPD="$(mktemp -d)"
 
-ok() { echo "OK:   $*"; }
-fail() { echo "FAIL: $*"; FAILS=$((FAILS + 1)); }
-check() { if [ "$1" = "$2" ]; then ok "$3 (${1})"; else fail "$3: ожидалось «$2», получено «$1»"; fi; }
+# Общие функции (ok/fail/check, API, журналы) — web/scripts/web-mode-lib.sh.
+source web/scripts/web-mode-lib.sh
 
 cleanup() {
   docker rm -f $(docker ps -aq --filter "label=${LABEL}") >/dev/null 2>&1
@@ -43,52 +47,6 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# --- API --------------------------------------------------------------------------------------------------------------
-call() {  # метод, путь, [тело JSON] → код HTTP; тело ответа — ${TMPD}/body
-  local args=(-sS -o "${TMPD}/body" -w '%{http_code}' -X "$1" -H 'Content-Type: application/json')
-  [ $# -lt 3 ] || args+=(-d "$3")
-  curl "${args[@]}" "${API}$2"
-}
-field() { python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); print(eval(sys.argv[2], {"d": d}))' "${TMPD}/body" "$1"; }
-audit_state() { call GET "/v1/audits/$1" >/dev/null; echo "$(field 'd["status"]') $(field 'd["error_code"]')"; }
-wait_final() {  # аудит → «СТАТУС КОД» после выхода из RUNNING (≤ 60 с)
-  local i s; for i in $(seq 1 120); do s="$(audit_state "$1")"; [[ "${s}" == RUNNING* ]] || { echo "${s}"; return; }; sleep 0.5; done
-  echo "TIMEOUT"
-}
-core_digest() {  # route_set|plan, route_id... — digest по ядру (web/core) для манифеста catalog
-  python3 -I - "$@" <<'PY'
-import sys
-sys.path.insert(0, "web/core/src")
-from nulltrace_webcore.manifest import load_file
-from nulltrace_webcore.plan import resolve_routes, route_set_digest
-m = load_file("web/stands/catalog/manifest.json")
-print(route_set_digest(resolve_routes(m, sys.argv[2:])))
-PY
-}
-approved_target() {  # маршруты... → id цели с утверждённой ревизией (через arm admit)
-  local routes target rev code
-  routes="$(printf '"%s",' "$@")"; routes="[${routes%,}]"
-  code="$(call POST /v1/targets "{\"name\":\"web-mode-$(date +%s%N)\",\"target_type\":\"WEB_APPLICATION\",\"stand_id\":\"catalog\",\"route_ids\":${routes},\"declaration\":true}")"
-  [ "${code}" = 201 ] || { echo "register ${code}" >&2; return 1; }
-  target="$(field 'd["id"]')"
-  call GET "/v1/targets/${target}/revisions" >/dev/null; rev="$(field 'd[0]["id"]')"
-  "${AC[@]}" arm catalog admit "${rev}" "$(core_digest route_set "$@")" >/dev/null || { echo "arm admit" >&2; return 1; }
-  code="$(call POST "/v1/targets/${target}/revisions/${rev}/approve")"
-  [ "${code}" = 200 ] || { echo "approve ${code}" >&2; return 1; }
-  echo "${target}"
-}
-new_audit() { call POST /v1/audits "{\"target_id\":\"$1\",\"mode\":\"BLACK_BOX\"}" >/dev/null; field 'd["id"]'; }
-arm_audit() {  # аудит → билет execute по plan_digest плана аудита
-  call GET "/v1/audits/$1/plan" >/dev/null
-  "${AC[@]}" arm catalog execute "$1" "$(field 'd["plan_digest"]')" >/dev/null
-}
-
-# --- журналы ---------------------------------------------------------------------------------------------------------
-stand_id() { docker ps -q --filter "label=org.nulltrace.area=$1" --filter label=org.nulltrace.area.role=stand | head -n 1; }
-stand_log() { docker logs "$(stand_id "$1")" 2>&1 \
-  | grep -E '^(request|request-begin|closed-by-client) ' | grep -v ' /healthz '; }
-hits() { stand_log "$1" | grep -c '^request ' || true; }
-backend_result() { docker logs nulltrace-v02dev-backend-1 2>&1 | sed -n "s/.*audit $1: executor result \([^,]*\), steps \(.*\)$/\1 \2/p" | tail -n 1; }
 
 # --- подготовка ------------------------------------------------------------------------------------------------------
 echo "## 0. Области и стек v02dev в режиме web"
@@ -125,8 +83,11 @@ check "$(wait_final "${A}")" "FAILED EXECUTOR_START_FAILED" "исполните�
 check "$(hits catalog)" "${h0}" "без билета — ни одного запроса к стенду"
 A="$(new_audit "${T}")"; arm_audit "${A}" || fail "arm execute"
 check "$(call POST "/v1/audits/${A}/start")" 202 "start с билетом"
-check "$(wait_final "${A}")" "FAILED EXECUTOR_ERROR" "итог до T-028/T-029: COMPLETED исполнителя не принимается (§9)"
+check "$(wait_final "${A}")" "FAILED EXECUTOR_ERROR" "итог до T-029: проверенный снимок не сохраняется (ред. 4 §8.6)"
+check "$(backend_obs "${A}")" "verified: steps 2;" "backend загрузил и проверил снимок web-zap (шаг 5 §15)"
+docker logs nulltrace-v02dev-backend-1 2>&1 | grep -F "audit ${A}: observations verified"
 check "$(backend_result "${A}")" "COMPLETED/None 2/2" "исполнитель выполнил план (журнал backend)"
+wait_hits catalog "$((h0 + 2))"
 check "$(hits catalog)" "$((h0 + 2))" "стенд получил ровно два запроса плана"
 check "$(stand_log catalog | grep '^request ' | tail -n 2 | tr '\n' ';')" "request GET / 200;request GET /about 200;" "запросы — маршруты плана"
 
@@ -143,6 +104,7 @@ T="$(approved_target product)" || fail "approve (product)"
 A="$(new_audit "${T}")"; arm_audit "${A}"; call POST "/v1/audits/${A}/start" >/dev/null
 wait_final "${A}" >/dev/null
 check "$(backend_result "${A}")" "COMPLETED/None 1/1" "302 — обычный ответ шага, редирект не выполняется"
+wait_stand '^request GET /products/{id:int} 302' 5 || diag catalog
 check "$(stand_log catalog | grep '^request ' | tail -n 1)" "request GET /products/{id:int} 302" "стенд ответил 302"
 check "$(hits helpdesk)" "${hb}" "запросов к стенду B нет"
 
@@ -152,6 +114,7 @@ T="$(approved_target about)" || fail "approve (about)"
 A="$(new_audit "${T}")"; arm_audit "${A}"; call POST "/v1/audits/${A}/start" >/dev/null
 wait_final "${A}" >/dev/null
 check "$(backend_result "${A}")" "COMPLETED/None 1/1" "выполнен только маршрут плана"
+wait_hits catalog "$((h0 + 1))"
 check "$(hits catalog)" "$((h0 + 1))" "стенд получил ровно один запрос"
 check "$(hits helpdesk)" "${hb}" "ссылки и ресурсы на стенд B не запрашиваются"
 
@@ -166,9 +129,16 @@ check "$(call POST "/v1/audits/${A}/cancel")" 202 "cancel во время зап
 check "$(wait_final "${A}")" "CANCELLED None" "аудит остановлен"
 # План — в порядке манифеста: about (выполнен), затем products (остановлен во время запроса).
 check "$(backend_result "${A}")" "STOPPED/None 1/2" "исполнитель: STOPPED, начатый шаг не засчитан"
-sleep 6  # дольше задержки стенда (4 с): ответ на закрытое соединение и новые запросы были бы видны
-check "$(stand_log catalog | tail -n 2 | tr '\n' ';')" "request-begin GET /products;closed-by-client GET /products;" \
-  "соединение закрыто клиентом до ответа; ответа и новых запросов после конечного состояния нет"
+# T-028: клиент стенда — web-zap; закрытие соединения исполнителем обмен ZAP со стендом не прекращает (E3).
+# Конечное состояние — только после записи ZAP (§19.2): ответ стенда через 4 с или тайм-аут ZAP T_z = 4 с.
+final_log="$(stand_log catalog | tail -n 2 | tr '\n' ';')"
+end_re='^request-begin GET /products;(closed-by-client GET /products|request GET /products 200);$'
+if [[ "${final_log}" =~ ${end_re} ]]; then
+  ok "обмен web-zap со стендом завершён до конечного состояния (${final_log})"
+else fail "обмен со стендом не завершён к конечному состоянию: ${final_log}"; fi
+sleep 6  # дольше задержки стенда (4 с) и T_z: поздний ответ и новые запросы были бы видны
+check "$(stand_log catalog | tail -n 2 | tr '\n' ';')" "${final_log}" \
+  "после конечного состояния событий соединения и новых запросов нет"
 
 echo "### 4d. DNS: неоднозначный ответ (второй участник с именем стенда)"
 T="$(approved_target home)" || fail "approve (home)"
@@ -187,15 +157,26 @@ docker rm -f $(docker ps -aq --filter "label=${LABEL}") >/dev/null 2>&1
 AREA_OVERRIDES="${NEG}" "${AC[@]}" check catalog >/dev/null && ok "check после удаления временного участника" || fail "check после удаления временного участника"
 
 echo "## 5. Переключение режима (§8)"
+# Аудит удерживается в RUNNING детерминированно (не временем ответа стенда): GET /products — тело 24 с (drip:24),
+# cancel — сразу после начала запроса (до срока шага 5 с, итог CANCELLED); конечное состояние — только после записи
+# ZAP (~24 с, T-028 §19.2, D-017). Переключение вызывается в этом окне: отказ при RUNNING и при запрошенной, но не
+# подтверждённой остановке. Прежний вариант (ответ стенда 4 с) давал гонку: аудит завершался до проверки RUNNING
+# (воспроизводится WMC_SWITCH_DELAY_S=8).
+if NEG_PRODUCTS=drip:24 AREA_OVERRIDES="${NEG}" "${AC[@]}" up catalog >/dev/null \
+  && NEG_PRODUCTS=drip:24 AREA_OVERRIDES="${NEG}" "${AC[@]}" check catalog >/dev/null; then
+  ok "стенд: GET /products — тело 24 с; check подтверждён"
+else fail "стенд drip:24: up/check"; fi
 T="$(approved_target products)" || fail "approve (products)"
 A="$(new_audit "${T}")"; arm_audit "${A}"
 b0="$(stand_log catalog | grep -c '^request-begin ' || true)"
 call POST "/v1/audits/${A}/start" >/dev/null
 for _ in $(seq 1 40); do [ "$(stand_log catalog | grep -c '^request-begin ' || true)" -gt "${b0}" ] && break; sleep 0.1; done
+check "$(call POST "/v1/audits/${A}/cancel")" 202 "cancel во время запроса (до срока шага)"
+sleep "${WMC_SWITCH_DELAY_S:-0}"
 out="$(bash scripts/v02dev/switch-executor.sh web helpdesk 2>&1)"; rc=$?
 check "${rc} $(grep -c 'RUNNING-аудитов: 1' <<<"${out}")" "1 1" "переключение при RUNNING-аудите — отказ"
 check "$(docker inspect "${be}" --format '{{.State.Status}}')" running "backend и режим не изменены"
-call POST "/v1/audits/${A}/cancel" >/dev/null
+check "$(audit_state "${A}" | cut -d' ' -f1)" RUNNING "после отказа аудит ещё RUNNING (окно не истекло)"
 check "$(wait_final "${A}")" "CANCELLED None" "аудит остановлен до переключения"
 out="$(bash scripts/v02dev/switch-executor.sh web helpdesk 2>&1)"; rc=$?
 check "${rc} $(tail -n 1 <<<"${out}")" "0 OK:   режим web:helpdesk; recovery без блокировок" "переключение web:catalog → web:helpdesk"

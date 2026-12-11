@@ -8,6 +8,10 @@
 - `execute` — `audit_id` и `plan_digest`;
 - `admit` — `revision_id` и `route_set_digest`.
 
+`addresses` — IPv4 всех трёх участников по `docker inspect`; с T-028 адрес `zap` (web-zap)
+обязателен и отличен от адресов стенда и исполнителя (T-028 §3, Q3: версия билета прежняя).
+Совместимость — fail-closed: билет T-027 (`zap` = null) исполнитель T-028 не принимает.
+
 Только стандартная библиотека: модуль выполняется и в хостовом `arm` (системный python3).
 """
 
@@ -40,7 +44,7 @@ _COMMON = (
     "expires_at",
 )
 _SUBJECT = {"execute": ("audit_id", "plan_digest"), "admit": ("revision_id", "route_set_digest")}
-ADDRESS_ROLES = ("stand", "executor", "zap")  # `zap` в T-027 — null (web-zap не подключается)
+ADDRESS_ROLES = ("stand", "executor", "zap")  # все обязательны (T-028 §3)
 
 
 class TicketError(ValueError):
@@ -59,6 +63,7 @@ class AreaTicket:
     fingerprint_digest: str
     stand_address: str
     executor_address: str
+    zap_address: str
     issued_at: int
     expires_at: int
     subject: tuple[str, str]  # (audit_id, plan_digest) | (revision_id, route_set_digest)
@@ -107,8 +112,9 @@ def parse_ticket(raw: bytes) -> AreaTicket:
     addresses = doc["addresses"]
     if not isinstance(addresses, dict) or set(addresses) != set(ADDRESS_ROLES):
         raise TicketError("addresses")
-    if addresses["zap"] is not None:
-        raise TicketError("addresses: zap")  # T-027: web-zap не подключается
+    stand, executor, zap = (_ipv4(addresses[role]) for role in ADDRESS_ROLES)
+    if len({stand, executor, zap}) != len(ADDRESS_ROLES):
+        raise TicketError("addresses: not distinct")
     issued, expires = _time(doc["issued_at"]), _time(doc["expires_at"])
     if not 0 < expires - issued <= TTL_S:
         raise TicketError("ttl")
@@ -126,8 +132,9 @@ def parse_ticket(raw: bytes) -> AreaTicket:
         manifest_digest=_str(doc, "manifest_digest", DIGEST_RE),
         attestation_digest=_str(doc, "attestation_digest", DIGEST_RE),
         fingerprint_digest=_str(doc, "fingerprint_digest", DIGEST_RE),
-        stand_address=_ipv4(addresses["stand"]),
-        executor_address=_ipv4(addresses["executor"]),
+        stand_address=stand,
+        executor_address=executor,
+        zap_address=zap,
         issued_at=issued,
         expires_at=expires,
         subject=subject,
@@ -146,6 +153,7 @@ def build_ticket(
     fingerprint_digest: str,
     stand_address: str,
     executor_address: str,
+    zap_address: str,
     issued_at: int,
     subject: tuple[str, str],
 ) -> bytes:
@@ -163,7 +171,7 @@ def build_ticket(
         "manifest_digest": manifest_digest,
         "attestation_digest": attestation_digest,
         "fingerprint_digest": fingerprint_digest,
-        "addresses": {"stand": stand_address, "executor": executor_address, "zap": None},
+        "addresses": {"stand": stand_address, "executor": executor_address, "zap": zap_address},
         "issued_at": issued_at,
         "expires_at": issued_at + TTL_S,
         first: subject[0],

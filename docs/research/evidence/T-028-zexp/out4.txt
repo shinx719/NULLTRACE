@@ -1,0 +1,48 @@
+zap=172.20.0.1 srv=172.20.0.2
+api core/view/version -> 200 20B {"version":"2.17.1"}
+## E10. Сохранение тайм-аута после newSession
+api core/action/setOptionTimeoutInSecs -> 200 15B {"Result":"OK"}
+api core/action/newSession -> 200 15B {"Result":"OK"}
+api core/view/optionTimeoutInSecs -> 200 21B {"TimeoutInSecs":"5"}
+## E10b. Капающее тело: байт каждые 3 с, 6 байт (18 с), клиент закрывает через 1 с
+proxy http://172.20.0.2:8080/drip/3/6 -> ('', 0, 1.01)
+t~+4: api core/view/numberOfMessages -> 200 24B {"numberOfMessages":"0"}
+t~+8: api core/view/numberOfMessages -> 200 24B {"numberOfMessages":"0"}
+t~+12: api core/view/numberOfMessages -> 200 24B {"numberOfMessages":"0"}
+t~+16: api core/view/numberOfMessages -> 200 24B {"numberOfMessages":"4"}
+t~+20: api core/view/numberOfMessages -> 200 24B {"numberOfMessages":"4"}
+40.568 drip /drip/3/6 5
+43.569 drip /drip/3/6 6
+43.569 answered /drip/3/6
+messages reply 1229B
+  id=1 type=1 req='GET http://172.20.0.2:8080/drip/3/6 HTTP/1.1' ['Host: 172.20.0.2:8080'] res='HTTP/1.1 200 OK' rtt=18040 resBodyLen=6 keys=['cookieParams', 'id', 'note', 'requestBody', 'requestHeade
+  id=2 type=0 req='GET http://172.20.0.2:8080 HTTP/1.1' ['Host: 172.20.0.2:8080'] res='HTTP/1.0 0' rtt=0 resBodyLen=0 keys=['cookieParams', 'id', 'note', 'requestBody', 'requestHeader', 'responseBody'
+  id=3 type=0 req='GET http://172.20.0.2:8080/drip HTTP/1.1' ['Host: 172.20.0.2:8080'] res='HTTP/1.0 0' rtt=0 resBodyLen=0 keys=['cookieParams', 'id', 'note', 'requestBody', 'requestHeader', 'response
+  id=4 type=0 req='GET http://172.20.0.2:8080/drip/3 HTTP/1.1' ['Host: 172.20.0.2:8080'] res='HTTP/1.0 0' rtt=0 resBodyLen=0 keys=['cookieParams', 'id', 'note', 'requestBody', 'requestHeader', 'respon
+## E10c. Пауза в теле больше тайм-аута: байт каждые 7 с, 3 байта
+proxy http://172.20.0.2:8080/drip/7/3 -> ('', 0, 1.01)
+t~+4: api core/view/numberOfMessages -> 200 24B {"numberOfMessages":"4"}
+t~+8: api core/view/numberOfMessages -> 200 24B {"numberOfMessages":"4"}
+t~+12: api core/view/numberOfMessages -> 200 24B {"numberOfMessages":"4"}
+t~+16: api core/view/numberOfMessages -> 200 24B {"numberOfMessages":"4"}
+t~+24: api core/view/numberOfMessages -> 200 24B {"numberOfMessages":"4"}
+43.569 answered /drip/3/6
+56.203 begin GET /drip/7/3 host=172.20.0.2:8080
+63.203 drip /drip/7/3 1
+70.204 peer-reset /drip/7/3 BrokenPipeError
+messages reply 1386B
+  id=1 type=1 req='GET http://172.20.0.2:8080/drip/7/3 HTTP/1.1' ['Host: 172.20.0.2:8080'] res='HTTP/1.1 504 Gateway Timeout' rtt=5007 resBodyLen=184 keys=['cookieParams', 'id', 'note', 'requestBody',
+  id=2 type=0 req='GET http://172.20.0.2:8080 HTTP/1.1' ['Host: 172.20.0.2:8080'] res='HTTP/1.0 0' rtt=0 resBodyLen=0 keys=['cookieParams', 'id', 'note', 'requestBody', 'requestHeader', 'responseBody'
+  id=3 type=0 req='GET http://172.20.0.2:8080/drip HTTP/1.1' ['Host: 172.20.0.2:8080'] res='HTTP/1.0 0' rtt=0 resBodyLen=0 keys=['cookieParams', 'id', 'note', 'requestBody', 'requestHeader', 'response
+  id=4 type=0 req='GET http://172.20.0.2:8080/drip/7 HTTP/1.1' ['Host: 172.20.0.2:8080'] res='HTTP/1.0 0' rtt=0 resBodyLen=0 keys=['cookieParams', 'id', 'note', 'requestBody', 'requestHeader', 'respon
+## E11. Поздняя запись: slow/4, обрыв клиентом 1 с, сразу newSession
+proxy http://172.20.0.2:8080/slow/4 -> ('', 0, 1.01)
+api core/action/newSession -> 200 15B {"Result":"OK"}
+91.377 begin GET /slow/4 host=172.20.0.2:8080
+95.385 answered /slow/4
+api core/view/numberOfMessages -> 200 24B {"numberOfMessages":"3"}
+messages reply 955B
+  id=1 type=1 req='GET http://172.20.0.2:8080/slow/4 HTTP/1.1' ['Host: 172.20.0.2:8080'] res='HTTP/1.1 200 OK' rtt=4012 resBodyLen=9 keys=['cookieParams', 'id', 'note', 'requestBody', 'requestHeader',
+  id=2 type=0 req='GET http://172.20.0.2:8080 HTTP/1.1' ['Host: 172.20.0.2:8080'] res='HTTP/1.0 0' rtt=0 resBodyLen=0 keys=['cookieParams', 'id', 'note', 'requestBody', 'requestHeader', 'responseBody'
+  id=3 type=0 req='GET http://172.20.0.2:8080/slow HTTP/1.1' ['Host: 172.20.0.2:8080'] res='HTTP/1.0 0' rtt=0 resBodyLen=0 keys=['cookieParams', 'id', 'note', 'requestBody', 'requestHeader', 'response
+DONE
