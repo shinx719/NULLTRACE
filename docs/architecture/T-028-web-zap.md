@@ -1440,45 +1440,111 @@ Docker Id/StartedAt и подтверждению области. **Непрер
 **AG-05: идемпотентность** (модель — `docs/research/evidence/T-028-zexp/gatecore.py`, тесты `test_gatecore.py`).
 - Каждый изменяющий вызов несёт `op_id` (UUID исполнителя). gate хранит результат по `(run_id, op_id)`.
 - **Срок жизни кэша:** всё время существования прогона и ещё `OP_TTL` = 900 с (≥ `T_end`) после его перехода в
-  CLOSED; новый `run/begin` кэш прежнего прогона не стирает. После `OP_TTL` повтор получает 404 `run-unknown` —
+  CLOSED; новый `run/begin` кэш прежнего прогона не стирает. После `OP_TTL` повтор получает 410 `run-gone` (GATE-04, пределы ниже) —
   никогда не новое действие.
 - **Повтор** с тем же `op_id` и тем же телом возвращает сохранённый результат и текущее состояние, без нового
   действия, **в том числе после `run/end`** (повтор `permit` после `run/end` возвращает то же `permit_id` в состоянии
   REVOKED). Тот же `op_id` с иным телом — 409 `op-conflict`. Новый `op_id` для шага, у которого уже есть разрешение
   (в любом состоянии, включая EXPIRED и DENIED), — 409 `step-exists`: **второе разрешение на шаг не создаётся**.
   Новый `permit` после `run/end` — 409 `run-closed`. `revoke` и `run/end` с новым `op_id` идемпотентны по состоянию
-  (тот же `seq_end`).
+  (тот же `rseq_end`).
 - Конкурентные повторы сериализуются блокировкой gate: 16 одновременных `permit` с одним `op_id` — одно разрешение.
 - Токен генерирует **исполнитель** (`secrets.token_bytes(16)`), в gate передаётся только `token_sha256`; потеря
   ответа не теряет токен, gate не хранит и не возвращает токен в открытом виде.
 
 | Вызов | Запрос | Ответ | Ошибки |
 |---|---|---|---|
-| `POST /v1/run/begin` | `{op_id, run_id, target}` | `{boot, seq}` | 409 `target-mismatch` (≠ `GATE_TARGET`), `run-open` (есть незакрытый прогон или `active > 0`) |
-| `POST /v1/permit` | `{op_id, run_id, step, method: GET\|HEAD, path, token_sha256}` | `{boot, permit_id, state, expires_in_ms}` | 409 `run-closed`, `step-exists` (шаг уже имеет разрешение с иным `op_id`), `permit-open` (предыдущее не в конечном состоянии) |
+| `POST /v1/run/begin` | `{op_id, run_id, target}` | `{boot, rseq_begin}` | 409 `target-mismatch` (≠ `GATE_TARGET`), `run-open` (есть незакрытый прогон или `active > 0`), `run-exists` (в т. ч. собранный), `runs-limit`, `boot-exhausted` |
+| `POST /v1/permit` | `{op_id, run_id, step, method: GET\|HEAD, path, token_sha256}` | `{boot, permit_id, state, expires_in_ms}` | 409 `run-closed`, `step-exists` (шаг уже имеет разрешение с иным `op_id`), `permit-open` (предыдущее не в конечном состоянии), `steps-limit`, `retained-limit`, `op-limit`; 507 `ledger-full`; 410 `run-gone` |
 | `POST /v1/revoke` | `{op_id, run_id, permit_id}` | `{boot, state}` — конечное состояние разрешения (REVOKED, если было ISSUED; иначе фактическое) | 404 |
-| `POST /v1/run/end` | `{op_id, run_id}` | `{boot, seq_end, active}` | 404 |
-| `GET /v1/ledger?run_id=&after=<seq>&limit=<≤200>` | — | `{boot, events: [...], next}` | 404 |
+| `POST /v1/run/end` | `{op_id, run_id}` | `{boot, rseq_end, active}` | 404, 410 `run-gone` |
+| `GET /v1/ledger?run_id=&after=<rseq>&limit=<1..200>` | — | `{boot, run_state, events: [...], next, total, rseq_closed, final}` | 404 `run-unknown`, 410 `run-gone`, 400 `bad-limit` |
 | `GET /v1/state` | — | `{boot, run_id\|null, run_state, active, permits_open, upstream_sockets, auth_failures, seq}` | — |
 
 Повтор после потери ответа — таблица восстановления в §28.7.4.
 
 URL разрешения: `http://<GATE_TARGET><path>` — `path` без query, фрагмента и userinfo (как §5 п. 4).
 
-**Учёт** — только в памяти gate, последовательность событий с монотонным `seq` (без пропусков; пропуск — нарушение):
+**Учёт (GATE-04)** — только в памяти gate. Модель — `gatecore.py` (`_append`, `_mandatory`, `_deny`, `ledger`,
+`verify_ledger`, `outcome`); тесты — `test_gatecore.py` (`LedgerTest`, `GcTest`).
 
-| Событие | Поля (кроме `seq`, `t_ms` — монотонное время от старта, `run_id`) |
+- **Нумерация.** У каждого прогона — собственная последовательность `rseq` = 1, 2, … **без пропусков**;
+  дополнительно общий монотонный `seq` gate (порядок между прогонами; > 0 всегда, `seq = 0` не существует).
+  Полнота проверяется по `rseq` прогона: события других прогонов и отказы без разрешения в неё не входят.
+- **Обязательные события** не подавляются и не агрегируются никогда: `run-begin`, `permit`, `revoke`, `expire`,
+  `admit`, `deny` с переходом разрешения (`transition = true`: CONSUMED → DENIED при `run-closed`/`permit-mismatch`),
+  `upstream-connect`, `upstream-connect-failed`, `upstream-request-sent`, `upstream-response`, `upstream-closed`,
+  `run-end`, `run-closed`. **Место резервируется заранее:** `run/begin` — 3 (`run-begin`, `run-end`, `run-closed`);
+  `permit` — `STEP_EVENTS` = 7 (наибольшая цепочка шага: `permit`, `revoke`|`expire`, `admit`|`deny`-переход,
+  `upstream-connect`|`-failed`, `request-sent`, `response`, `closed`; синтетический 502 — поле `upstream-closed`).
+  Нет места под шаг — 507 `ledger-full` **до выдачи разрешения**: токен не существует, физическое обращение
+  невозможно. Запись обязательного события без резерва — внутренняя ошибка gate (исключение, не пропуск); у
+  исполнителя она проявляется как неполный учёт → правило исхода ниже.
+- **Повторяемые отказы** (`deny`, `transition = false`): запрос ZAP с токеном прогона, не меняющий состояние
+  разрешения (`permit-used`, `permit-expired`, `run-closed` для отозванного). Первые `MAX_DENY_EVENTS` = 64 на
+  прогон — отдельными событиями; далее — **агрегат** `deny-aggregate` со своим `rseq`: `count` (точное число),
+  `why` (разбивка по причинам, сумма = `count`), `open`, `closed_by`. Агрегат открывается первым отказом сверх
+  предела и **закрывается следующим событием прогона любого иного вида** (`closed_by = rseq + 1`), всегда — событием
+  `run-closed`. Диапазон агрегата — все отказы между событием `rseq − 1` и событием `closed_by`. Агрегатов не больше,
+  чем прочих событий + 1, поэтому учёт прогона ограничен (≤ 3 + 7 × 204 + 64 + 7 × 204 + 1 событий). Синтетический
+  403 — ответ на отказ, отдельным событием не пишется.
+- **Отказ без разрешения** (токен не принадлежит хранимому прогону): прогону не принадлежит — только точный счётчик
+  gate `unbound_denies` в `/v1/state`; соединения нет по построению.
+- **`run-closed`** несёт `deny_total` (повторяемых отказов прогона к моменту закрытия) и `admits`.
+
+| Событие | Поля (кроме `seq`, `rseq`, `t_ms` — монотонное время от старта, `run_id`) |
 |---|---|
-| `run-begin` / `run-end` / `run-closed` | `target` / `seq_end`, `active` / — |
+| `run-begin` / `run-end` / `run-closed` | `target` / `active` / `deny_total`, `admits` |
 | `permit` | `permit_id`, `step`, `method`, `path_sha256`, `ttl_ms` |
 | `revoke` / `expire` | `permit_id` |
 | `admit` | `permit_id`, `conn`, `age_ms` (от выдачи) — допуск к соединению, переход в CONNECTING |
-| `deny` | `permit_id\|null`, `conn`, причина (`no-permit`, `permit-used`, `permit-expired`, `permit-mismatch`, `bad-request`, `body-or-pipeline`, `run-closed`) |
+| `deny` | `permit_id`, `conn`, `transition`, причина (`permit-used`, `permit-expired`, `permit-mismatch`, `bad-request`, `body-or-pipeline`, `run-closed`) |
+| `deny-aggregate` | `count`, `why: {причина: число}`, `open`, `closed_by` |
 | `upstream-connect` | `permit_id`, `conn`, `peer_mac` (AG-06); либо `upstream-connect-failed` с классом (`refused`, `timeout`, `unreachable`) |
 | `upstream-request-sent` | `permit_id`, `bytes` — строка запроса и заголовки отправлены стенду полностью |
 | `upstream-response` | `permit_id`, `status`, `framing` (`length:<n>` \| `chunked` \| `none` \| `ambiguous:<причина>`) |
-| `upstream-closed` | `permit_id`, `why` (`complete`, `upstream-reset`, `upstream-fin`, `downstream-closed`, `downstream-reset`, `deadline`, `max-bytes`, `framing-error`, `upstream-error`), `complete`, `bytes_up`, `bytes_down`, `ms` |
-| `synthetic` | `permit_id`, `status` — ответ, сформированный gate (403 отказа, 502 обрыва до первого байта) |
+| `upstream-closed` | `permit_id`, `why` (`complete`, `upstream-reset`, `upstream-fin`, `downstream-closed`, `downstream-reset`, `downstream-error`, `deadline`, `max-bytes`, `framing-error`, `upstream-error`), `complete`, `bytes_up`, `bytes_down`, `synthetic` (код ответа gate web-zap при обрыве до первого байта или `null`) |
+
+**Чтение страницами.** `GET /v1/ledger?run_id=&after=<rseq>&limit=<1..200>` → события с `rseq > after` (копии),
+`next`, `total`, `rseq_closed`, `final` (прогон CLOSED). После CLOSED диапазон [1, `rseq_closed`] **неизменен**
+(допусков нет, агрегаты диапазона закрыты `run-closed`): повтор страницы после потери ответа возвращает те же
+события. Отказы после CLOSED дописываются только за `rseq_closed` и в доказательство не входят. Решающее чтение —
+полное, от `after = 0`, после подтверждённого CLOSED; чтения до CLOSED — справочные.
+
+**Критерии полноты** (`verify_ledger`; любое нарушение — учёт неполон):
+1. все страницы — с одним `boot` = `gate_boot` билета; прогон `final`;
+2. `rseq` = 1…n без пропусков и повторов; `seq` строго возрастает и > 0;
+3. первое событие — `run-begin`; ровно один `run-end` и ровно один `run-closed`, `run-end` раньше;
+4. каждый `admit` — раньше `run-end`; у каждого `admit` ровно одно завершающее событие (`upstream-closed` или
+   `upstream-connect-failed`), последнее в его цепочке; `upstream-closed` — только после `upstream-connect`;
+   события обмена без `admit` — нарушение; `admits` в `run-closed` = числу `admit`;
+5. каждый агрегат в диапазоне закрыт (`open = false`, `closed_by = rseq + 1`), `count ≥ 1`, сумма `why` = `count`;
+   у каждого `deny` явный `transition`;
+6. **точный счёт отказов:** число отдельных `deny` (`transition = false`) + сумма `count` агрегатов диапазона =
+   `deny_total` в `run-closed`.
+
+**Правило исхода** (`outcome`): `COMPLETED` (и любой исход по наблюдениям шагов) — **только** при полном учёте и
+прочих условиях §28.7.5. Неполный, неоднозначный или недоступный учёт: если исполнитель отправил в web-zap хотя бы
+один запрос с разрешением — `Unproven` (о допусках по неполному учёту не судим); иначе — `FAILED/ANALYSIS_FAILED`
+(токены стенду не передавались).
+
+**Пределы** (сверены с T-027/T-028; при достижении — отказ **до** действия, fail-closed):
+
+| Предел | Значение | Обоснование | При достижении |
+|---|---|---|---|
+| `MAX_STEPS` (шагов на прогон) | 204 | `protocol.MAX_STEPS` = `MAX_ROUTES` (200, `plan.py`, `manifest.py`) + 4 действия аутентификации — весь допустимый план; прежние 64 были **недостаточны** | 409 `steps-limit` — разрешение не выдаётся; исход — как потеря `permit` (§28.7.4) |
+| `MAX_OPS` (кэш `op_id` на прогон) | 3 × 204 + 8 = 620 | на шаг: `permit`, `revoke`, `revoke` с новым `op_id` после потери ответа; + `run/begin`, `run/end` и их повторы с новыми `op_id`; повторы с тем же `op_id` места не занимают | 409 `op-limit` до действия |
+| `STEP_EVENTS`, резерв учёта | 7 на шаг, 3 на прогон | наибольшая цепочка шага (выше) | 507 `ledger-full` до разрешения |
+| `MAX_DENY_EVENTS` | 64 | отдельные отказы для разбора; далее — агрегаты с точным счётом | агрегирование (не отказ) |
+| `MAX_RETAINED_STEPS` (шагов во всех хранимых прогонах) | 8192 | ограничивает память: замер наибольшего прогона — 573 КиБ (≈ 2,8 КиБ на шаг, вкл. 2000 отказов) → ≈ 22 МиБ; по контракту исполнителя (пауза ≥ 0,25 с между шагами) за окно хранения (`T_end` 900 с + `OP_TTL` 900 с) шагов ≤ 7200 | 409 `retained-limit` до разрешения |
+| `MAX_RUNS` (хранимых прогонов) | 128 | прогоны последовательны; `OP_TTL` = 900 с; аудит включает `area-check`, `newSession` и очистку (`R_clean`) — не короче нескольких секунд (не измерено отдельно) | 409 `runs-limit` — прогон не начинается, `FAILED/ANALYSIS_FAILED` без обращений |
+| `MAX_RUNS_PER_BOOT` (использованных `run_id`) | 4096 | `run_id` собранных прогонов хранятся до конца загрузки (≈ 40 Б каждый) | 409 `boot-exhausted` — пересоздание области |
+
+**Очистка кэша не допускает повторного выполнения:** прогон собирается только после CLOSED + `OP_TTL` (900 с ≥
+`T_end`, всё окно аудита и восстановления); после сборки его `run_id` остаётся в списке использованных — любой
+вызов по нему (`permit`, `revoke`, `run/end`, `ledger`) получает 410 `run-gone`, `run/begin` с тем же `run_id` — 409
+`run-exists`; токены собранного прогона — `no-permit` без соединения. Прежняя операция не выполняется повторно ни
+при каком повторе; учёт собранного прогона не читается как «пустой полный».
 
 **AG-02: строгая разметка ответа** (прототип — `gate.py` `Framing`, E24). Запрос к стенду — только `GET`/`HEAD`
 без тела, одна строка запроса, `Host` ровно один, без `obs-fold`; иное — `deny bad-request`. Ответ стенда:
@@ -1519,7 +1585,7 @@ ISSUED ─(admit: под блокировкой, прогон OPEN, совпад
   `inflight += 1` (событие `admit`). **CONNECTING — активная незавершённая операция**: она учитывается в `inflight`
   до `upstream-closed` или `upstream-connect-failed`. Сам `socket.connect()` выполняется вне блокировки, после допуска.
 - **`run/end`** — в одном критическом сечении: прогон OPEN → CLOSING (новые допуски и переходы к CONNECTING
-  запрещены), все ISSUED → REVOKED, событие `run-end` фиксирует `seq_end` и `active` (= `inflight`).
+  запрещены), все ISSUED → REVOKED, событие `run-end` фиксирует `rseq_end` и `active` (= `inflight`).
 - **CLOSED** (событие `run-closed`) — только когда `inflight = 0`, то есть завершены все операции, допущенные до
   `run/end`; при `inflight = 0` в момент `run/end` — сразу. Подтвердить CLOSED раньше нельзя: `run/end` и `/v1/state`
   возвращают CLOSING и `active > 0`.
@@ -1527,10 +1593,10 @@ ISSUED ─(admit: под блокировкой, прогон OPEN, совпад
   (`run-closed`), ISSUED отозваны, израсходованные токены не допускаются повторно (`permit-used`).
 
 **Порядок событий** (инварианты, проверяются исполнителем по учёту и тестами):
-1. `run-begin` < все события прогона; каждый `admit` прогона имеет `seq < seq_end`; после `run-end` событий `admit`
+1. `run-begin` < все события прогона; каждый `admit` прогона имеет `rseq < rseq_end`; после `run-end` событий `admit`
    нет.
 2. Для каждого `admit` — ровно одно из: `upstream-connect` … `upstream-closed` или `upstream-connect-failed`; их `seq`
-   могут быть больше `seq_end` (операция допущена до `run/end` и завершается после него).
+   могут быть больше `rseq_end` (операция допущена до `run/end` и завершается после него).
 3. `run-closed` > `seq` всех `upstream-closed` и `upstream-connect-failed` прогона; после `run-closed` — только `deny`.
 
 Тест «поток остановлен между переходом в CONNECTING и `socket.connect()`, `run/end` конкурентно»
@@ -1539,10 +1605,10 @@ ISSUED ─(admit: под блокировкой, прогон OPEN, совпад
 upstream-closed < run-closed`; после CLOSED новое разрешение — `run-closed`, повтор токена — `permit-used`, соединений
 больше нет. Дополнительно: `run/end` до допуска — `deny run-closed`, соединений 0; отказ соединения в CLOSING —
 CLOSED после `upstream-connect-failed`; 200 случайных чередований допуска и `run/end` — инварианты 1–3 и число
-соединений = числу допусков.
+соединений = числу допусков и полный учёт по критериям 1–6 §28.7.3 (чтение страницами по 3 события).
 
-**Доказательство прекращения обмена со стендом** = `run/end` подтверждён (`seq_end`), `run_state = CLOSED`,
-`active = 0`, для каждого `admit` — завершающее событие (п. 2), `upstream_sockets = 0` (сокеты к `GATE_TARGET` в
+**Доказательство прекращения обмена со стендом** = `run/end` подтверждён (`rseq_end`), `run_state = CLOSED`,
+`active = 0`, учёт полон (критерии 1–6 §28.7.3), `upstream_sockets = 0` (сокеты к `GATE_TARGET` в
 `/proc/net/tcp` gate в любом состоянии, кроме `LISTEN` и `TIME_WAIT`, независимо от учёта; `TIME_WAIT` данных не
 передаёт и показывается отдельно) — всё в ответах с `boot` = `gate_boot`.
 
@@ -1554,7 +1620,7 @@ CLOSED после `upstream-connect-failed`; 200 случайных чередо
 | `permit` | повтор с тем же `op_id`; нет результата — запрос в ZAP **не отправляется**, `revoke` | `FAILED/ANALYSIS_FAILED` (токен знает только исполнитель, стенду ничего не отправлено) |
 | `revoke` | повтор (идемпотентен по состоянию); нет результата — разрешение возможно ISSUED, но токен не отправлялся | как выше; `run/end` всё равно обязателен |
 | `run/end` | повтор с тем же `op_id`, затем опрос `/v1/state` до CLOSED (≤ `D_gate` + 2 с) с тем же `boot` | нет подтверждения CLOSED → `Unproven` (О6) |
-| `ledger`/`state` (чтение) | повтор | недоступен после отправки запроса в ZAP → `Unproven` |
+| `ledger`/`state` (чтение) | повтор той же страницы (`after` прежний; после CLOSED ответ идентичен) | недоступен, 410 `run-gone`, смена `boot` или учёт неполон (критерии 1–6 §28.7.3) после отправки запроса в ZAP → `Unproven`; до отправки → `FAILED/ANALYSIS_FAILED` |
 
 - **Одно незавершённое разрешение на прогон**: следующий `permit` — только после конечного состояния предыдущего.
 - **Одно соединение на разрешение**: допуск расходует разрешение под блокировкой; любой следующий запрос с тем же
@@ -1801,5 +1867,8 @@ research E24; ZAP 2.17.1, T_z = 4 с, `D_gate` = 6 с; исполнитель э
   `up` не выполняется, fail-closed).
 - (е) **AG-02** — ответ «до закрытия» (без `Content-Length`) никогда не О1; синтетические стенды всегда отправляют длину.
 - (ж) `TTL_permit` = **5 с**, монотонные часы gate — **принято** (checkpoint E25; С5), одно незавершённое разрешение на прогон, токен генерирует исполнитель (AG-05).
+- (з) **GATE-04** — контракт учёта §28.7.3 (резерв обязательных событий, агрегаты отказов, критерии 1–6, правило
+  исхода) и пределы (`MAX_STEPS` = 204, `MAX_OPS` = 620, `MAX_RETAINED_STEPS` = 8192, `MAX_RUNS` = 128,
+  `MAX_RUNS_PER_BOOT` = 4096); `MAX_RUNS` опирается на неизмеренную наименьшую длительность аудита.
 
 До согласования шаг 7, T-029, интеграция шлюза и merge PR #21 не начинаются; v0.1.0 не меняется.
