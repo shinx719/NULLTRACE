@@ -1,0 +1,46 @@
+# nulltrace-gate
+
+Служба gate NULLTRACE v0.2.0 (T-028, контракт — `docs/architecture/T-028-web-zap.md` §28.7): единственный путь
+от web-zap к стенду. Не больше одного физического обращения к стенду на каждое разрешение исполнителя; учёт
+обмена, по которому исполнитель доказывает исходы О1–О6.
+
+**Статус:** изолированная служба. В области не используется. Интеграция с executor, `area-check`
+и Compose — после отдельного checkpoint (§28.7.8 п. 3–7).
+
+## Модули
+
+| Модуль | Назначение |
+|---|---|
+| `core.py` | Состояние: прогон, разрешения, допуск, идемпотентность `op_id`, TTL 5 с, квоты, учёт с резервом (перенос модели `gatecore.py`) |
+| `framing.py` | Строгая разметка ответа стенда (AG-02) |
+| `proxy.py` | Путь данных `zap-net`:3128: допуск по `X-NT-Permit`, точное сопоставление, обмен со стендом в пределах `D_gate`/`B_gate`, закрытие сокетов |
+| `ctl.py` | Управление `ctl-net`:3129: `gate_key`, строгий JSON, `run/begin`, `permit`, `revoke`, `run/end`, `ledger`, `state` |
+| `netinfo.py` | `peer_mac` по `/proc/net/arp`, `upstream_sockets` по `/proc/net/tcp` |
+| `verify.py` | Проверка учёта исполнителем (эталон для тестов; клиент исполнителя — §28.7.8 п. 6) |
+
+## Конфигурация (окружение)
+
+- `GATE_TARGET` — `<IPv4 стенда>:<порт>`; единственное назначение (частный адрес).
+- `GATE_PROXY_LISTEN` — адрес gate в `zap-net` с портом 3128.
+- `GATE_CTL_LISTEN` — адрес gate в `ctl-net` с портом 3129.
+- `GATE_KEY_FILE` — путь к секрету `gate_key` (64 hex), по умолчанию `/run/secrets/gate_key`.
+
+Слушающие адреса — конкретные IPv4, `0.0.0.0` не допускается.
+Если конфигурация неверна, служба завершается с кодом 2.
+Первая строка журнала — `{"ev": "ready", "boot": …}`. События учёта, токены, ключ и тела в журнал не пишутся.
+
+## Проверки
+
+```
+uv sync --locked
+uv run ruff check . && uv run ruff format --check . && uv run mypy && uv run pytest
+```
+
+Сетевые тесты (`tests/test_service.py`) работают только в Linux.
+Без pytest их можно запустить так: `PYTHONPATH=src:../core/src:. python3 -m unittest tests.test_service tests.test_model_suite`.
+Изолированная сетевая проверка в Docker — `docs/research/evidence/T-028-zexp/exp15.sh` с образом `nulltrace-gate:v02dev`.
+Образ собирается из каталога `web/`:
+
+```
+docker build -f web/gate/Dockerfile -t nulltrace-gate:v02dev web
+```

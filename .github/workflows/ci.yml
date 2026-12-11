@@ -151,7 +151,7 @@ jobs:
     timeout-minutes: 15
     strategy:
       matrix:
-        project: [lab/training-app, lab/runner, web/core, web/executor]
+        project: [lab/training-app, lab/runner, web/core, web/executor, web/gate]
     defaults:
       run:
         working-directory: ${{ matrix.project }}

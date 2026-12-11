@@ -1,0 +1,107 @@
+## 1. Запуск, boot двумя путями (AG-04), конфигурация контейнера
+PASS первая строка журнала — ready с boot; /v1/state.boot совпадает: a8103050-843d-42c0-b147-14fdd0cae8bf
+PASS пользователь gate: 10031:10030
+PASS read-only, cap_drop ALL: true [ALL]
+PASS порты на хосте: map[]
+  все слушающие сокеты в сетевом пространстве gate: 10.231.32.5:3128 10.231.34.5:3129 127.0.0.11:42297
+PASS слушающие сокеты gate (кроме DNS Docker 127.0.0.11): 10.231.32.5:3128 10.231.34.5:3129
+## 2. Нет маршрута или соединения (§28.7.1): ZAP → стенд, ZAP → ctl-net, стенд → gate
+PASS ZAP → стенд 10.231.33.10:8080: no-route
+PASS ZAP → gate ctl 10.231.34.5:3129: no-route
+PASS стенд → gate zap-net:3128: no-connect
+PASS стенд → gate ctl-net:3129: no-connect
+PASS стенд → gate stand-net:3129 (не слушает): no-connect
+## 3. Аутентификация управления
+PASS без ключа / неверный ключ: 401 401
+PASS auth_failures: 2
+PASS run/begin с иной целью: 409 None target-mismatch
+PASS run/begin: 200 1 None
+## 4. О1 и peer_mac (AG-06)
+PASS О1 GET Content-Length: повтор permit с тем же op_id: replay-same
+PASS О1 GET Content-Length: код ZAP исполнителю: 200
+PASS О1 GET Content-Length: стенд — запросов: 1
+PASS О1 GET Content-Length: учёт gate: ev=upstream-response status=200 framing=length:2;ev=upstream-closed why=complete complete=True;
+PASS О1 GET Content-Length: повтор токена — отказ без обращения: 403 1
+PASS peer_mac = MAC стенда (docker inspect): c2:f2:b0:48:0f:5d
+PASS О1 chunked: повтор permit с тем же op_id: replay-same
+PASS О1 chunked: код ZAP исполнителю: 200
+PASS О1 chunked: стенд — запросов: 1
+PASS О1 chunked: учёт gate: ev=upstream-response status=200 framing=chunked;ev=upstream-closed why=complete complete=True;
+PASS О1 chunked: повтор токена — отказ без обращения: 403 1
+PASS О1 HEAD, стенд удерживает соединение: повтор permit с тем же op_id: replay-same
+PASS О1 HEAD, стенд удерживает соединение: код ZAP исполнителю: 200
+PASS О1 HEAD, стенд удерживает соединение: стенд — запросов: 1
+PASS О1 HEAD, стенд удерживает соединение: учёт gate: ev=upstream-response status=200 framing=none;ev=upstream-closed why=complete complete=True;
+PASS О1 HEAD, стенд удерживает соединение: повтор токена — отказ без обращения: 403 1
+PASS после HEAD с удержанием: сокеты gate к стенду: 0
+## 5. Одноразовость: 8 параллельных запросов ZAP с одним токеном
+PASS коды (200 — ровно один): 1
+PASS стенд — запросов: 1
+## 6. Точное сопоставление: HEAD по разрешению GET, иной путь
+PASS HEAD по разрешению GET: 403
+PASS затем верный GET — разрешение израсходовано: 403
+PASS иной путь: 403
+PASS стенд — запросов (4, 5): 0 0 0
+PASS без токена: 403
+## 7. О3/О4 через ZAP: обрывы, неполная разметка, срок D_gate
+PASS О4 FIN посреди Content-Length (ZAP 200): повтор permit с тем же op_id: replay-same
+PASS О4 FIN посреди Content-Length (ZAP 200): код ZAP исполнителю: 200
+PASS О4 FIN посреди Content-Length (ZAP 200): стенд — запросов: 1
+PASS О4 FIN посреди Content-Length (ZAP 200): учёт gate: ev=upstream-response status=200 framing=length:100;ev=upstream-closed why=upstream-fin complete=False;
+PASS О4 FIN посреди Content-Length (ZAP 200): повтор токена — отказ без обращения: 403 1
+PASS О4 FIN посреди chunked (ZAP 200): повтор permit с тем же op_id: replay-same
+PASS О4 FIN посреди chunked (ZAP 200): код ZAP исполнителю: 200
+PASS О4 FIN посреди chunked (ZAP 200): стенд — запросов: 1
+PASS О4 FIN посреди chunked (ZAP 200): учёт gate: ev=upstream-response status=200 framing=chunked;ev=upstream-closed why=upstream-fin complete=False;
+PASS О4 FIN посреди chunked (ZAP 200): повтор токена — отказ без обращения: 403 1
+PASS О4 ответ до закрытия: повтор permit с тем же op_id: replay-same
+PASS О4 ответ до закрытия: код ZAP исполнителю: 200
+PASS О4 ответ до закрытия: стенд — запросов: 1
+PASS О4 ответ до закрытия: учёт gate: ev=upstream-response status=200 framing=ambiguous:until-close;ev=upstream-closed why=upstream-fin complete=False;
+PASS О4 ответ до закрытия: повтор токена — отказ без обращения: 403 1
+PASS О4 RST посреди тела: повтор permit с тем же op_id: replay-same
+PASS О4 RST посреди тела: код ZAP исполнителю: 502
+PASS О4 RST посреди тела: стенд — запросов: 1
+PASS О4 RST посреди тела: учёт gate: ev=upstream-response status=200 framing=length:100;ev=upstream-closed why=upstream-reset complete=False;
+PASS О4 RST посреди тела: повтор токена — отказ без обращения: 403 1
+PASS О3 RST до ответа: повтор permit с тем же op_id: replay-same
+PASS О3 RST до ответа: код ZAP исполнителю: 502
+PASS О3 RST до ответа: стенд — запросов: 1
+PASS О3 RST до ответа: учёт gate: ev=upstream-closed why=upstream-reset complete=False synthetic=502;
+PASS О3 RST до ответа: повтор токена — отказ без обращения: 403 1
+PASS О3 FIN до ответа: повтор permit с тем же op_id: replay-same
+PASS О3 FIN до ответа: код ZAP исполнителю: 502
+PASS О3 FIN до ответа: стенд — запросов: 1
+PASS О3 FIN до ответа: учёт gate: ev=upstream-closed why=upstream-fin complete=False synthetic=502;
+PASS О3 FIN до ответа: повтор токена — отказ без обращения: 403 1
+PASS О4 медленное тело, срок D_gate: повтор permit с тем же op_id: replay-same
+PASS О4 медленное тело, срок D_gate: код ZAP исполнителю: 502
+PASS О4 медленное тело, срок D_gate: стенд — запросов: 1
+PASS О4 медленное тело, срок D_gate: учёт gate: ev=upstream-response status=200 framing=length:12;ev=upstream-closed why=deadline complete=False;
+PASS О4 медленное тело, срок D_gate: повтор токена — отказ без обращения: 403 1
+## 8. Завершение прогона, полный учёт страницами по 3
+PASS run/end: 200 CLOSED 0
+  events=89 rseq_closed=89 admits=11 connects=11 connect_failed=0 closed=11 problems=[] outcome=COMPLETED
+PASS целостность учёта и итог: problems=[] outcome=COMPLETED
+PASS допуски = соединения (s0–s3, s6–s12): admits=11 connects=11 connect_failed=0
+PASS после CLOSED: active, permits_open, upstream_sockets: 0 0 0
+  стенд, соединения с запросом по путям:  1 /s0/ok; 1 /s1/chok; 1 /s10/reset; 1 /s11/close; 1 /s12/cldrip; 1 /s2/headhold; 1 /s3/ok; 1 /s6/clfin; 1 /s7/chfin; 1 /s8/closefin; 1 /s9/partial;
+PASS стенд — всего соединений с запросом (11 допусков): 11
+## 9. О2: стенд остановлен
+PASS run/begin e15b: 200 1 None
+PASS код ZAP: 502
+PASS учёт gate: ev=upstream-connect-failed synthetic=502 cls=timeout;
+PASS run/end, учёт: 200 CLOSED 0
+PASS учёт e15b: problems=[] outcome=COMPLETED
+## 10. Перезапуск gate: новый boot, прежний учёт недоступен, прежний токен — без соединения
+PASS boot сменился: changed
+PASS boot в журнале после перезапуска = /v1/state: 665d7763-c93a-4769-ae97-0b6f4c4fbbdd
+PASS RestartCount (docker restart — счётчик не растёт, StartedAt меняется): 0
+PASS учёт прежнего прогона: 404 run-unknown
+PASS прежний токен после перезапуска: 403
+PASS стенд — запросов: 0
+## 11. Журнал gate без токенов, ключа и тел
+PASS токен/ключ/тело в журнале: 0
+PASS строк журнала, кроме ready (события учёта не журналируются): 0
+## Итог: FAIL = 0
+left: containers=0 networks=0

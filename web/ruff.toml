@@ -4,8 +4,8 @@
 #   uv run --project backend ruff format --config web/ruff.toml --check web scripts/v02dev
 line-length = 100
 target-version = "py312"
-# web/core, web/executor — пакеты со своей конфигурацией (pyproject.toml, правила строже); матрица `lab`.
-extend-exclude = ["web/core", "web/executor"]
+# web/core, web/executor, web/gate — пакеты со своей конфигурацией (pyproject.toml, правила строже); матрица `lab`.
+extend-exclude = ["web/core", "web/executor", "web/gate"]
 
 [lint]
 select = ["E", "W", "F", "I", "B", "UP", "S", "N", "SIM", "RUF"]
