@@ -425,6 +425,12 @@ class GateCore:
             self._remember(run, op_id, "end", body, result)
             return result | self._view(run)
 
+    def run_state(self) -> str | None:
+        """Состояние текущего прогона (None — прогона нет); для решения прокси о приёме."""
+        with self.lock:
+            run = self.runs.get(self.current) if self.current else None
+            return str(run["state"]) if run else None
+
     def state(self) -> dict[str, Any]:
         with self.lock:
             self._expire()

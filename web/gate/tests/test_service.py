@@ -23,7 +23,7 @@ import time
 import unittest
 from typing import Any, ClassVar
 
-from nulltrace_gate.core import GateCore
+from nulltrace_gate.core import GateCore, GateError
 from nulltrace_gate.netinfo import upstream_sockets
 from nulltrace_gate.proxy import Limits
 from nulltrace_gate.verify import outcome, read_ledger, verify_ledger
@@ -413,17 +413,20 @@ class RunEndRaceTest(Base):
             },
         )
         self.assertEqual((code, obj["error"]), (409, "run-closed"))
-        self.assertEqual(g.zap(tok, "/ok")[0], 403)
+        self.assertEqual(g.zap(tok, "/ok")[2], "refused")  # CLOSED → DRAINING
         self.assertEqual(self.stand.count("/ok"), 1)
 
     def test_run_end_before_admit(self) -> None:
         g = self.gate
         tok, pid = g.permit("/ok")
         g.end()
+        self.assertEqual(g.zap(tok, "/ok")[2], "refused")  # CLOSED → DRAINING
+        self.assertEqual(g.core.permits[pid]["state"], "REVOKED")
+        g.begin("r2")  # новый прогон: прежнее разрешение не переиспользуется
         code, body, _ = g.zap(tok, "/ok")
         self.assertEqual(code, 403)
         self.assertIn(b"run-closed", body)
-        self.assertEqual(g.core.permits[pid]["state"], "REVOKED")
+        g.run_id = "r1"
         self.assertEqual(self.stand.connections, 0)
         self.assertEqual(verify_ledger(read_ledger(g.fetch("r1", 3)), boot=g.core.boot), [])
 
@@ -528,9 +531,10 @@ class LedgerTest(Base):
         ref = evs[:n]
         stop = threading.Event()
 
-        def spam() -> None:
+        def spam() -> None:  # после CLOSED прокси не принимает: отказы — прямо в ядро
             while not stop.is_set():
-                g.zap(tok, "/ok")
+                with contextlib.suppress(GateError):
+                    g.core.admit(tok, "GET", f"http://{g.target}/ok")
 
         ths = [threading.Thread(target=spam) for _ in range(3)]
         for t in ths:
@@ -582,6 +586,8 @@ class LifecycleTest(Base):
         self.assertEqual(
             g2.call("GET", "/v1/ledger?run_id=r1&after=0&limit=1")[1]["error"], "run-unknown"
         )
+        self.assertEqual(g2.zap(tok, "/ok")[2], "refused")  # прогона нет — DRAINING
+        g2.begin()
         self.assertEqual(g2.zap(tok, "/ok")[0], 403)
         self.assertEqual(self.stand.connections, 0)
 

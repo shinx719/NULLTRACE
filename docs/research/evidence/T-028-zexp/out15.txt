@@ -1,10 +1,10 @@
 ## 1. Запуск, boot двумя путями (AG-04), конфигурация контейнера
-PASS первая строка журнала — ready с boot; /v1/state.boot совпадает: a8103050-843d-42c0-b147-14fdd0cae8bf
+PASS первая строка журнала — ready с boot; /v1/state.boot совпадает: 10e153be-e351-4558-a3a8-0e95c8cee28d
 PASS пользователь gate: 10031:10030
 PASS read-only, cap_drop ALL: true [ALL]
 PASS порты на хосте: map[]
-  все слушающие сокеты в сетевом пространстве gate: 10.231.32.5:3128 10.231.34.5:3129 127.0.0.11:42297
-PASS слушающие сокеты gate (кроме DNS Docker 127.0.0.11): 10.231.32.5:3128 10.231.34.5:3129
+  все слушающие сокеты в сетевом пространстве gate: 10.231.34.5:3129 127.0.0.11:43177
+PASS слушающие сокеты gate до прогона (DRAINING; кроме DNS Docker 127.0.0.11): 10.231.34.5:3129
 ## 2. Нет маршрута или соединения (§28.7.1): ZAP → стенд, ZAP → ctl-net, стенд → gate
 PASS ZAP → стенд 10.231.33.10:8080: no-route
 PASS ZAP → gate ctl 10.231.34.5:3129: no-route
@@ -16,13 +16,14 @@ PASS без ключа / неверный ключ: 401 401
 PASS auth_failures: 2
 PASS run/begin с иной целью: 409 None target-mismatch
 PASS run/begin: 200 1 None
+PASS слушающие сокеты gate в прогоне (ACCEPTING): 10.231.32.5:3128 10.231.34.5:3129
 ## 4. О1 и peer_mac (AG-06)
 PASS О1 GET Content-Length: повтор permit с тем же op_id: replay-same
 PASS О1 GET Content-Length: код ZAP исполнителю: 200
 PASS О1 GET Content-Length: стенд — запросов: 1
 PASS О1 GET Content-Length: учёт gate: ev=upstream-response status=200 framing=length:2;ev=upstream-closed why=complete complete=True;
 PASS О1 GET Content-Length: повтор токена — отказ без обращения: 403 1
-PASS peer_mac = MAC стенда (docker inspect): c2:f2:b0:48:0f:5d
+PASS peer_mac = MAC стенда (docker inspect): ce:5b:93:71:84:8a
 PASS О1 chunked: повтор permit с тем же op_id: replay-same
 PASS О1 chunked: код ZAP исполнителю: 200
 PASS О1 chunked: стенд — запросов: 1
@@ -95,9 +96,11 @@ PASS run/end, учёт: 200 CLOSED 0
 PASS учёт e15b: problems=[] outcome=COMPLETED
 ## 10. Перезапуск gate: новый boot, прежний учёт недоступен, прежний токен — без соединения
 PASS boot сменился: changed
-PASS boot в журнале после перезапуска = /v1/state: 665d7763-c93a-4769-ae97-0b6f4c4fbbdd
+PASS boot в журнале после перезапуска = /v1/state: 521a5f1a-4447-486f-8693-6e678616a07c
 PASS RestartCount (docker restart — счётчик не растёт, StartedAt меняется): 0
 PASS учёт прежнего прогона: 404 run-unknown
+  прежний токен до run/begin (DRAINING, gate не слушает 3128): ZAP = 502
+PASS run/begin e15d: 200 1 None
 PASS прежний токен после перезапуска: 403
 PASS стенд — запросов: 0
 ## 11. Журнал gate без токенов, ключа и тел

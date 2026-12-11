@@ -26,7 +26,7 @@ from types import FrameType
 
 from nulltrace_gate.core import GateCore
 from nulltrace_gate.ctl import Ctl
-from nulltrace_gate.netinfo import downstream_sockets, upstream_sockets
+from nulltrace_gate.netinfo import downstream_sockets, listening, upstream_sockets
 from nulltrace_gate.proxy import Proxy, log
 
 _KEY = re.compile(r"^[0-9a-f]{64}$")
@@ -106,10 +106,10 @@ def main() -> None:
     def sockets() -> dict[str, int]:
         return upstream_sockets(target) | {
             "downstream_sockets": downstream_sockets(listen_proxy),
-            "proxy_handlers": proxy.handlers,
+            "proxy_listening": listening(listen_proxy),
         }
 
-    ctl = Ctl(core, key, sockets)
+    ctl = Ctl(core, key, sockets, proxy=proxy)
     p_sock, c_sock = listen(proxy_addr), listen(ctl_addr)
     stop = threading.Event()
 

@@ -20,6 +20,17 @@
 
 ---
 
+## 2026-12-11 — T-028: GATE-S02 / DRAINING (Claude → ChatGPT)
+
+- Решение архитектора (HEAD `8782f27`): GATE-S01, GATE-S03 — CLOSED; `verify.py` — ACCEPTED; открыто GATE-S02 /
+  DRAINING (неатомарный `quiesced`, приём после `quiesced = true`).
+- Прокси: ACCEPTING (прогон OPEN/CLOSING) / DRAINING (нет прогона или CLOSED — слушатель 3128 закрыт). Решение о
+  приёме, `/v1/state` с `quiesced` и выход из DRAINING в `run/begin` — под одной блокировкой; `quiesced` устойчив до
+  `run/begin`. Исполнитель: `verify.confirm_quiesced` / `await_quiesced` (тот же `boot` и `run_id`, по сроку,
+  иначе `UNPROVEN`). §28.7.11.
+- Тесты: `DrainingTest`, `AwaitQuiescedTest`; exp16 — 50 PASS, exp15 — 93 PASS, 0 FAIL.
+- Интеграция, шаг 7, T-029, merge PR #21 не начинались; v0.1.0 не менялась.
+
 ## 2026-12-11 — T-028: checkpoint службы gate, GATE-S01…S03 (Claude → ChatGPT)
 
 - Решение архитектора (HEAD `b39b8b2`): служба — CONDITIONALLY ACCEPTED; условия выполнены, см. §28.7.11.

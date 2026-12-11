@@ -16,10 +16,10 @@ import threading
 import time
 import unittest
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 
 from nulltrace_gate.proxy import Limits
-from nulltrace_gate.verify import read_ledger, verify_ledger
+from nulltrace_gate.verify import await_quiesced, confirm_quiesced, read_ledger, verify_ledger
 from tests.harness import Gate, Stand, op
 from tests.test_service import Base
 
@@ -201,9 +201,9 @@ class QuiescedTest(unittest.TestCase):
 
     def test_idle_zap_client_blocks_quiesced(self) -> None:
         g = self.make(limits=Limits(d_gate_s=1.0, b_gate=64 * 1024, head_timeout_s=0.5))
-        g.end()
-        s = socket.create_connection(("127.0.0.1", g.proxy_port))
+        s = socket.create_connection(("127.0.0.1", g.proxy_port))  # принят в OPEN, запроса нет
         time.sleep(0.1)
+        g.end()
         st = g.state()
         self.assertEqual((st["run_state"], st["proxy_handlers"]), ("CLOSED", 1))
         self.assertFalse(st["quiesced"])
@@ -260,6 +260,229 @@ class QuiescedTest(unittest.TestCase):
         self.assertEqual((st["run_state"], st["quiesced"]), ("CLOSED", True))
         self.assertEqual(g.call("POST", "/v1/run/end", body)[1]["rseq_end"], again["rseq_end"])
         self.assertEqual(verify_ledger(read_ledger(g.fetch("r1", 3)), boot=g.core.boot), [])
+
+
+class DrainingTest(unittest.TestCase):
+    """GATE-S02 / DRAINING: после CLOSED прокси прекращает приём (слушатель закрыт), обработчики не
+    создаются; `quiesced` вычисляется атомарно с решением о приёме и устойчив до `run/begin`."""
+
+    def setUp(self) -> None:
+        self.stand = Stand()
+        self.gate = Gate(self.stand.addr)
+        self.gate.begin()
+        self.stop = threading.Event()
+        self.storm_codes: list[str] = []
+
+    def tearDown(self) -> None:
+        self.stop.set()
+        self.gate.close()
+        self.stand.close()
+
+    def storm(self, n: int = 4) -> list[threading.Thread]:
+        """ZAP непрерывно открывает соединения и шлёт запрос с токеном (неизвестным gate)."""
+        g = self.gate
+        raw = (
+            f"GET http://{g.target}/ok HTTP/1.1\r\nHost: {g.target}\r\n"
+            f"X-NT-Permit: {'0' * 32}\r\n\r\n"
+        ).encode()
+
+        def run() -> None:
+            while not self.stop.is_set():
+                try:
+                    with socket.create_connection(("127.0.0.1", g.proxy_port), timeout=2) as s:
+                        s.sendall(raw)
+                        s.recv(64)
+                    self.storm_codes.append("served")
+                except ConnectionRefusedError:
+                    self.storm_codes.append("refused")
+                except OSError:
+                    self.storm_codes.append("reset")
+
+        ths = [threading.Thread(target=run, daemon=True) for _ in range(n)]
+        for t in ths:
+            t.start()
+        return ths
+
+    def wait_quiesced(self, timeout: float = 5.0) -> dict[str, Any]:
+        t = time.monotonic() + timeout
+        while True:
+            st = self.gate.state()
+            if st["quiesced"] or time.monotonic() > t:
+                return st
+            time.sleep(0.01)
+
+    def test_storm_during_closed_and_quiesced_check(self) -> None:
+        g = self.gate
+        tok, _ = g.permit("/drip")
+        t = threading.Thread(target=lambda: g.zap(tok, "/drip"))
+        t.start()
+        while self.stand.count("/drip") == 0:
+            time.sleep(0.01)
+        ths = self.storm()
+        time.sleep(0.2)
+        self.assertEqual(g.end()["run_state"], "CLOSING")  # обмен идёт, буря продолжается
+        self.assertFalse(g.state()["quiesced"])
+        t.join(10)
+        st = self.wait_quiesced()
+        self.assertTrue(st["quiesced"], st)
+        self.assertEqual((st["proxy_mode"], st["proxy_listening"]), ("DRAINING", 0))
+        seq, rejects = g.proxy.conn_seq, g.proxy.drain_rejects
+        before = len(self.storm_codes)
+        for _ in range(100):  # устойчивость: буря идёт, подтверждение не снимается
+            st = g.state()
+            self.assertTrue(st["quiesced"], st)
+            self.assertEqual(st["proxy_handlers"], 0)
+        time.sleep(0.3)
+        self.assertGreater(len(self.storm_codes), before)  # буря действительно продолжалась
+        self.assertEqual(set(self.storm_codes[before:]), {"refused"})
+        self.assertEqual(g.proxy.conn_seq, seq)  # ни одного нового обработчика
+        self.assertEqual(g.proxy.drain_rejects, rejects)
+        self.stop.set()
+        for th in ths:
+            th.join(5)
+        self.assertEqual(self.stand.count("/ok"), 0)
+        self.assertEqual(self.stand.count("/drip"), 1)
+        self.assertTrue(confirm_quiesced(g.state(), boot=g.core.boot, run_id="r1"))
+
+    def test_quiesced_stable_until_run_begin(self) -> None:
+        g = self.gate
+        tok, _ = g.permit("/ok")
+        g.end()
+        self.assertTrue(self.wait_quiesced()["quiesced"])
+        for _ in range(20):
+            self.assertTrue(g.state()["quiesced"])
+            time.sleep(0.02)
+        g.begin("r2")
+        st = g.state()
+        self.assertEqual(
+            (st["quiesced"], st["proxy_mode"], st["run_state"]), (False, "ACCEPTING", "OPEN")
+        )
+        # прежнее разрешение (ISSUED → REVOKED) не переиспользуется
+        code, body, _ = g.zap(tok, "/ok")
+        self.assertEqual(code, 403)
+        self.assertIn(b"run-closed", body)
+        self.assertEqual(self.stand.count("/ok"), 0)
+        self.assertFalse(confirm_quiesced(st, boot=g.core.boot, run_id="r1"))
+
+    def test_parallel_run_begin_and_quiesced_check(self) -> None:
+        g = self.gate
+        g.end()
+        self.assertTrue(self.wait_quiesced()["quiesced"])
+        ths = self.storm(2)
+        snaps: list[dict[str, Any]] = []
+        done = threading.Event()
+
+        def poll() -> None:
+            while not done.is_set():
+                snaps.append(g.state())
+
+        pollers = [threading.Thread(target=poll) for _ in range(3)]
+        for p in pollers:
+            p.start()
+        time.sleep(0.2)
+        g.begin("r2")
+        time.sleep(0.3)
+        done.set()
+        for p in pollers:
+            p.join(5)
+        self.stop.set()
+        for th in ths:
+            th.join(5)
+        self.assertTrue(any(s["run_id"] == "r1" for s in snaps))
+        self.assertTrue(any(s["run_id"] == "r2" for s in snaps))
+        for s in snaps:  # подтверждение — только прежнего CLOSED прогона и только в DRAINING
+            if s["quiesced"]:
+                self.assertEqual(
+                    (s["run_id"], s["run_state"], s["proxy_mode"]), ("r1", "CLOSED", "DRAINING")
+                )
+            if s["run_id"] == "r2":
+                self.assertEqual((s["quiesced"], s["proxy_mode"]), (False, "ACCEPTING"))
+        self.assertEqual(self.stand.connections, 0)  # буря без токена: к стенду не обращались
+
+    def test_run_begin_cannot_reopen_listener(self) -> None:
+        """Адрес прокси занят чужим слушателем: `run/begin` — 503, прогон не открыт; `quiesced =
+        false`."""
+        g = self.gate
+        g.end()
+        self.assertTrue(self.wait_quiesced()["quiesced"])
+        other = socket.socket()
+        try:
+            other.bind(("127.0.0.1", g.proxy_port))
+            other.listen(1)
+            code, obj = g.call(
+                "POST", "/v1/run/begin", {"op_id": op(), "run_id": "r2", "target": g.target}
+            )
+            self.assertEqual((code, obj["error"]), (503, "proxy-unavailable"))
+            st = g.state()
+            self.assertEqual(
+                (st["run_id"], st["proxy_mode"], st["proxy_listening"]), ("r1", "DRAINING", 1)
+            )
+            self.assertFalse(st["quiesced"])  # чужой слушатель на адресе прокси — не доказано
+        finally:
+            other.close()
+        self.assertTrue(self.wait_quiesced()["quiesced"])
+        g.begin("r2")
+        self.assertEqual(g.state()["proxy_mode"], "ACCEPTING")
+
+    def test_boot_without_run_is_draining(self) -> None:
+        g2 = Gate(self.stand.addr)
+        try:
+            st = g2.state()
+            self.assertEqual(
+                (st["run_id"], st["proxy_mode"], st["proxy_listening"]), (None, "DRAINING", 0)
+            )
+            self.assertTrue(st["quiesced"])
+            self.assertEqual(g2.zap("0" * 32, "/ok")[2], "refused")
+            self.assertEqual(g2.proxy.conn_seq, 0)
+        finally:
+            g2.close()
+
+
+class AwaitQuiescedTest(unittest.TestCase):
+    """Сторона исполнителя: `await_quiesced` — `QUIESCED` или `UNPROVEN` по сроку (fail-closed)."""
+
+    BASE: ClassVar[dict[str, Any]] = {
+        "boot": "b1",
+        "run_id": "r1",
+        "run_state": "CLOSED",
+        "quiesced": True,
+    }
+
+    def run_seq(self, states: list[Any], timeout: float = 1.0) -> str:
+        it = iter(states)
+        t = [0.0]
+
+        def get() -> dict[str, Any]:
+            v = next(it, states[-1])
+            if isinstance(v, Exception):
+                raise v
+            return dict(v)
+
+        def sleep(d: float) -> None:
+            t[0] += d
+
+        return await_quiesced(
+            get, boot="b1", run_id="r1", timeout_s=timeout, clock=lambda: t[0], sleep=sleep
+        )
+
+    def test_cases(self) -> None:
+        b = self.BASE
+        cases: dict[str, tuple[list[Any], str]] = {
+            "сразу": ([b], "QUIESCED"),
+            "после CLOSING": ([b | {"run_state": "CLOSING", "quiesced": False}, b], "QUIESCED"),
+            "gate недоступен, затем доступен": ([OSError(), b], "QUIESCED"),
+            "gate недоступен до срока": ([OSError()], "UNPROVEN"),
+            "нет /proc (quiesced false) до срока": ([b | {"quiesced": False}], "UNPROVEN"),
+            "перезапуск gate": ([b | {"boot": "b2", "run_id": None}], "UNPROVEN"),
+            "иной прогон": (
+                [b | {"run_id": "r2", "run_state": "OPEN", "quiesced": False}],
+                "UNPROVEN",
+            ),
+            "quiesced не bool": ([b | {"quiesced": 1}], "UNPROVEN"),
+        }
+        for name, (seq, want) in cases.items():
+            with self.subTest(name):
+                self.assertEqual(self.run_seq(seq), want)
 
 
 class ProcessStopTest(unittest.TestCase):
@@ -341,6 +564,11 @@ class ProcessStopTest(unittest.TestCase):
         self.assertEqual(
             g2.call("GET", "/v1/ledger?run_id=r1&after=0&limit=1")[1]["error"], "run-unknown"
         )
+        self.assertEqual(g2.zap(tok, path)[2], "refused")  # прогона нет — DRAINING
+        st = g2.state()  # новая загрузка: «неактивен», но не подтверждение прежнего прогона
+        self.assertEqual((st["quiesced"], st["run_id"]), (True, None))
+        self.assertFalse(confirm_quiesced(st, boot=boot, run_id="r1"))
+        g2.begin()
         self.assertEqual(g2.zap(tok, path)[0], 403)
         time.sleep(0.3)
         self.assertEqual(self.stand.count(path), 1 if wait_stand else 0)

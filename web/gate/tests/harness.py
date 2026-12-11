@@ -21,7 +21,7 @@ from typing import Any
 
 from nulltrace_gate.core import GateCore
 from nulltrace_gate.ctl import Ctl
-from nulltrace_gate.netinfo import downstream_sockets, upstream_sockets
+from nulltrace_gate.netinfo import downstream_sockets, listening, upstream_sockets
 from nulltrace_gate.proxy import Limits, Proxy
 
 OK = b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello"
@@ -238,9 +238,10 @@ class Gate:
                 upstream_sockets(target)
                 | {
                     "downstream_sockets": downstream_sockets(listen_proxy),
-                    "proxy_handlers": self.proxy.handlers,
+                    "proxy_listening": listening(listen_proxy),
                 }
             ),
+            proxy=self.proxy,
             timeout_s=ctl_timeout_s,
         )
         for fn, s in ((self.proxy.serve, self.p_sock), (self.ctl.serve, self.c_sock)):
@@ -250,6 +251,8 @@ class Gate:
 
     def close(self) -> None:
         self.stop.set()
+        with self.proxy.lock:
+            self.proxy._drain_locked()
         self.p_sock.close()
         self.c_sock.close()
 
@@ -348,7 +351,7 @@ class Gate:
         tail: bytes = b"",
         version: str = "HTTP/1.1",
     ) -> tuple[int | None, bytes, str]:
-        """Запрос через прокси: (код или None, ответ целиком, "fin" | "rst")."""
+        """Запрос через прокси: (код или None, ответ целиком, "fin" | "rst" | "refused")."""
         lines = [f"{method} {url or f'http://{self.target}{path}'} {version}"]
         lines.append(f"Host: {self.target if host is None else host}")
         if token is not None:
@@ -359,8 +362,13 @@ class Gate:
             s = socket.create_connection(("127.0.0.1", self.proxy_port), timeout=10)
         except ConnectionResetError:  # RST перегрузки пришёл до чтения SO_ERROR в connect()
             return None, b"", "rst"
+        except ConnectionRefusedError:  # DRAINING: слушатель закрыт, обработчик не создан
+            return None, b"", "refused"
         with s:
-            s.sendall(raw)
+            try:
+                s.sendall(raw)
+            except (ConnectionResetError, BrokenPipeError):  # RST gate раньше отправки запроса
+                return None, b"", "rst"
             got, how = _read_all(s)
         code = int(got.split(b" ", 2)[1]) if got.startswith(b"HTTP/") else None
         return code, got, how

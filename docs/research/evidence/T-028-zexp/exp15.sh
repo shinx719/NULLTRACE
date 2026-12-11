@@ -86,7 +86,7 @@ check "первая строка журнала — ready с boot; /v1/state.boo
 check "пользователь gate" "10031:10030" "$(docker inspect -f '{{.Config.User}}' t028-e15-gate)"
 check "read-only, cap_drop ALL" "true [ALL]" "$(docker inspect -f '{{.HostConfig.ReadonlyRootfs}} {{.HostConfig.CapDrop}}' t028-e15-gate)"
 check "порты на хосте" "map[]" "$(docker inspect -f '{{.NetworkSettings.Ports}}' t028-e15-gate)"
-LISTEN=$(docker exec t028-e15-gate python3 -c '
+listen_now() { docker exec t028-e15-gate python3 -c '
 import socket, struct
 out = []
 for ln in open("/proc/net/tcp").read().splitlines()[1:]:
@@ -94,10 +94,11 @@ for ln in open("/proc/net/tcp").read().splitlines()[1:]:
     if x[3] == "0A":
         ip, port = x[1].split(":")
         out.append("%s:%d" % (socket.inet_ntoa(struct.pack("<I", int(ip, 16))), int(port, 16)))
-print(" ".join(sorted(out)))')
-echo "  все слушающие сокеты в сетевом пространстве gate: $LISTEN"
+print(" ".join(sorted(out)))'; }
 # 127.0.0.11 — встроенный DNS Docker (пользовательские сети): слушает в пространстве контейнера, не процесс gate.
-check "слушающие сокеты gate (кроме DNS Docker 127.0.0.11)" "$GZ:3128 $GC:3129" "$(echo "$LISTEN" | tr ' ' '\n' | grep -v '^127\.0\.0\.11:' | tr '\n' ' ' | sed 's/ $//')"
+gate_listen() { listen_now | tr ' ' '\n' | grep -v '^127\.0\.0\.11:' | tr '\n' ' ' | sed 's/ $//'; }
+echo "  все слушающие сокеты в сетевом пространстве gate: $(listen_now)"
+check "слушающие сокеты gate до прогона (DRAINING; кроме DNS Docker 127.0.0.11)" "$GC:3129" "$(gate_listen)"
 
 echo "## 2. Нет маршрута или соединения (§28.7.1): ZAP → стенд, ZAP → ctl-net, стенд → gate"
 probe() { docker exec "$1" python3 -c "
@@ -118,6 +119,7 @@ check "без ключа / неверный ключ" "401 401" "$(ctl auth)"
 check "auth_failures" "2" "$(ctl state | field auth_failures)"
 check "run/begin с иной целью" "409 None target-mismatch" "$(ctl begin e15 10.231.33.11:8080)"
 check "run/begin" "200 1 None" "$(ctl begin e15 "$SRV")"
+check "слушающие сокеты gate в прогоне (ACCEPTING)" "$GZ:3128 $GC:3129" "$(gate_listen)"
 
 case_o1() {  # case_o1 <шаг> <путь> <метод> <ожидаемый код ZAP> <ожидаемая цепочка> <подпись>
   local out tok pid code; out=$(ctl permit e15 "$1" "$3" "$2"); read -r tok pid rep <<<"$out"
@@ -193,6 +195,8 @@ check "RestartCount (docker restart — счётчик не растёт, Starte
 check "учёт прежнего прогона" "404 run-unknown" "$(ctl ledger-code e15c)"
 docker start t028-e15-srv >/dev/null
 for _ in $(seq 1 50); do docker logs t028-e15-srv 2>&1 | grep -q '^ready' && break; sleep 0.1; done
+echo "  прежний токен до run/begin (DRAINING, gate не слушает 3128): ZAP = $(zapreq "$tok" GET /c0/ok)"
+check "run/begin e15d" "200 1 None" "$(ctl begin e15d "$SRV")"
 check "прежний токен после перезапуска" "403" "$(zapreq "$tok" GET /c0/ok)"
 check "стенд — запросов" "0" "$(srvn /c0/ok)"
 

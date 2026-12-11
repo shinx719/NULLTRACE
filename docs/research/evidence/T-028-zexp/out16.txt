@@ -1,5 +1,5 @@
 ## 1. Запуск
-PASS boot: журнал = /v1/state: dad22d62-b519-4f09-ae20-dd6f923917e3
+PASS boot: журнал = /v1/state: 7bb6b123-d644-4b29-a369-42a126d769ed
 PASS quiesced до прогона: True
 PASS run/begin: 200 1 None
 ## 2. GATE-S01: лишние байты и ошибка разметки после начала передачи — не complete, не О1
@@ -54,14 +54,22 @@ PASS после обмена: run_state active upstream downstream handlers quie
   events=78 rseq_closed=78 admits=12 connects=12 connect_failed=0 closed=12 problems=[] outcome=COMPLETED
 PASS целостность учёта: problems=[] outcome=COMPLETED
 PASS стенд — всего запросов = допусков: 12
+## 4a. DRAINING: ZAP непрерывно обращается после CLOSED во время проверки quiesced
+PASS до бури: proxy_mode proxy_listening quiesced: DRAINING 0 True
+PASS различных снимков во время бури (30): 1
+PASS снимок во время бури: True 0 DRAINING
+  ответы ZAP на 80 запросов бури (код/выход curl):  80 502/0;
+PASS сброшено принятых в DRAINING (обработчиков не создано): 0
+PASS стенд — новых запросов: 0
 ## 5. GATE-S02: остановка gate (SIGKILL) посреди ACTIVE
 PASS run/begin e16k: 200 1 None
   ZAP исполнителю после остановки gate = 200/28
 PASS стенд: передача тела прервана (сокет gate закрыт ядром): 1
 PASS boot сменился: changed
 PASS учёт прервавшегося прогона: 404 run-unknown
+PASS после перезапуска: run_id proxy_mode quiesced (неактивна новая загрузка, не прежний прогон): None DRAINING True
+PASS run/begin e16r: 200 1 None
 PASS прежний токен — отказ, стенд без нового запроса: 403/0 1
-PASS quiesced после перезапуска: True
 ## 6. Журнал gate
 PASS токен/ключ в журнале: 0
 PASS строк журнала, кроме ready: 0

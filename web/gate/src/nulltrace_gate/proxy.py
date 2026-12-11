@@ -26,6 +26,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import errno
 import json
 import re
@@ -144,30 +145,102 @@ class Proxy:
         self.overload = 0
         self.handler_errors = 0
         self.handlers = 0  # живые обработчики соединений ZAP (GATE-S02: критерий quiesced)
+        self.drain_rejects = 0  # соединения, принятые до закрытия слушателя и сброшенные в DRAINING
         self.lock = threading.Lock()
+        self.wake = threading.Condition(self.lock)
+        self.listener: socket.socket | None = None
+        self.addr: tuple[str, int] | None = None
+        self.draining = True
 
-    # --- приём ---
+    # --- приём: ACCEPTING / DRAINING (GATE-S02) ---
+    # Порядок блокировок: `self.lock` → `core.lock` (ядро прокси не вызывает).
+    # DRAINING — прогона нет или он CLOSED: слушатель закрыт (`shutdown` — ядро ОС сбрасывает
+    # очередь и
+    # новые SYN), обработчики не создаются. ACCEPTING — прогон OPEN/CLOSING. Выход из DRAINING —
+    # только
+    # `resume_locked` из `run/begin` (под той же блокировкой).
     def serve(self, listener: socket.socket, stop: threading.Event) -> None:
         listener.settimeout(0.2)
+        with self.lock:
+            self.addr = listener.getsockname()[:2]
+            self.listener, self.draining = listener, False
+            self.drain_if_idle_locked()
         while not stop.is_set():
+            with self.lock:
+                lst = self.listener
+                if lst is None:
+                    self.wake.wait(0.2)
+                    continue
             try:
-                c, _ = listener.accept()
+                c, _ = lst.accept()
             except TimeoutError:
                 continue
-            except OSError:
-                if stop.is_set():
-                    return
-                continue
-            if not self.slots.acquire(blocking=False):
-                with self.lock:
-                    self.overload += 1
-                rst(c)  # сверх предела: без чтения запроса, без допуска
+            except OSError:  # слушатель закрыт переходом в DRAINING
+                self._retire(lst)
                 continue
             with self.lock:
-                self.conn_seq += 1
-                self.handlers += 1
-                conn = self.conn_seq
+                if self.listener is not lst or self.drain_if_idle_locked():
+                    self.drain_rejects += 1
+                    rst(c)  # принят до закрытия слушателя: без чтения запроса и без допуска
+                    retire = True
+                elif not self.slots.acquire(blocking=False):
+                    self.overload += 1
+                    rst(c)  # сверх предела: без чтения запроса, без допуска
+                    continue
+                else:
+                    retire = False
+                    self.conn_seq += 1
+                    self.handlers += 1
+                    conn = self.conn_seq
+            if retire:
+                self._retire(lst)
+                continue
             threading.Thread(target=self.handle, args=(c, conn), daemon=True).start()
+        with self.lock:
+            self._drain_locked()
+
+    def _retire(self, lst: socket.socket) -> None:
+        """Закрытие прежнего слушателя — только потоком приёма (он единственный ждёт на нём)."""
+        with self.lock:
+            current = self.listener is lst
+        if not current:
+            lst.close()
+
+    def drain_if_idle_locked(self) -> bool:
+        """Под `self.lock`: прогона нет или он CLOSED → DRAINING. Возвращает `draining`."""
+        if not self.draining and self.core.run_state() in (None, "CLOSED"):
+            self._drain_locked()
+        return self.draining
+
+    def _drain_locked(self) -> None:
+        self.draining = True
+        lst, self.listener = self.listener, None
+        if lst is not None:
+            with contextlib.suppress(OSError):
+                lst.shutdown(socket.SHUT_RDWR)  # Linux: LISTEN → CLOSE, очередь сброшена
+
+    def resume_locked(self) -> None:
+        """Под `self.lock`, из `run/begin`: новый слушатель на прежнем адресе. Ошибка —
+        `OSError`."""
+        if not self.draining:
+            return
+        if self.addr is None:
+            raise OSError("proxy-not-started")
+        lst = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            lst.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            lst.bind(self.addr)
+            lst.listen(128)
+            lst.settimeout(0.2)
+        except OSError:
+            lst.close()
+            raise
+        self.listener, self.draining = lst, False
+        self.wake.notify_all()
+
+    @property
+    def mode(self) -> str:
+        return "DRAINING" if self.draining else "ACCEPTING"
 
     def handle(self, c: socket.socket, conn: int) -> None:
         """Обработка соединения ZAP; сокет ZAP закрыт на любом пути."""
@@ -182,6 +255,7 @@ class Proxy:
                 rst(c)
             with self.lock:
                 self.handlers -= 1
+                self.drain_if_idle_locked()
             self.slots.release()
 
     def _deny(self, c: socket.socket, code: int, why: str) -> None:

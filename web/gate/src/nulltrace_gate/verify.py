@@ -10,6 +10,7 @@ gate не
 
 from __future__ import annotations
 
+import time
 from collections.abc import Callable
 from typing import Any, NamedTuple
 
@@ -270,3 +271,49 @@ def outcome(problems: list[str], *, sent_with_permit: bool, completed: str = "CO
     if not problems:
         return completed
     return "UNPROVEN" if sent_with_permit else "FAILED/ANALYSIS_FAILED"
+
+
+def confirm_quiesced(st: dict[str, Any], *, boot: str, run_id: str) -> bool:
+    """GATE-S02, сторона исполнителя: прекращение приёма доказано для прогона `run_id` этой
+    загрузки gate —
+    тот же `boot` и `run_id`, прогон CLOSED, `quiesced = true`. Иная загрузка (перезапуск gate) или
+    иной
+    прогон не подтверждают прежний прогон."""
+    return (
+        st.get("boot") == boot
+        and st.get("run_id") == run_id
+        and st.get("run_state") == "CLOSED"
+        and st.get("quiesced") is True
+    )
+
+
+def await_quiesced(
+    get_state: Callable[[], dict[str, Any]],
+    *,
+    boot: str,
+    run_id: str,
+    timeout_s: float,
+    interval_s: float = 0.05,
+    clock: Callable[[], float] = time.monotonic,
+    sleep: Callable[[float], None] = time.sleep,
+) -> str:
+    """Опрос `/v1/state` до срока: `QUIESCED` или `UNPROVEN` (fail-closed). Сразу `UNPROVEN` — иной
+    `boot`
+    или иной текущий прогон: подтвердить прежний прогон больше нельзя. Ошибка чтения состояния —
+    повтор
+    до срока."""
+    deadline = clock() + timeout_s
+    while True:
+        try:
+            st: dict[str, Any] | None = get_state()
+
+        except Exception:
+            st = None
+        if st is not None:
+            if confirm_quiesced(st, boot=boot, run_id=run_id):
+                return "QUIESCED"
+            if st.get("boot") != boot or st.get("run_id") != run_id:
+                return "UNPROVEN"
+        if clock() >= deadline:
+            return "UNPROVEN"
+        sleep(interval_s)

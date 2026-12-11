@@ -156,6 +156,19 @@ V=$(ctl verify e16); echo "  $V"
 check "целостность учёта" "problems=[] outcome=COMPLETED" "$(echo "$V" | grep -o 'problems=.*')"
 check "стенд — всего запросов = допусков" "$(echo "$V" | grep -o 'admits=[0-9]*' | cut -d= -f2)" "$(docker logs t028-e16-srv 2>&1 | grep -c '^conn ')"
 
+echo "## 4a. DRAINING: ZAP непрерывно обращается после CLOSED во время проверки quiesced"
+ST=$(ctl state); SEQ0=$(echo "$ST" | field drain_rejects); N0=$(docker logs t028-e16-srv 2>&1 | grep -c '^conn ')
+check "до бури: proxy_mode proxy_listening quiesced" "DRAINING 0 True" "$(for f in proxy_mode proxy_listening quiesced; do printf '%s ' "$(echo "$ST" | field $f)"; done | sed 's/ $//')"
+( for i in $(seq 1 40); do zapx "$(printf '%032d' 0)" GET /d/ok; done > "$D/storm" ) &
+( for i in $(seq 1 40); do zapx "$(printf '%032d' 0)" GET /d/ok; done > "$D/storm2" ) &
+Q=""; for i in $(seq 1 30); do Q="$Q$(ctl state | python3 -c 'import json,sys; s=json.load(sys.stdin); print(s["quiesced"], s["proxy_handlers"], s["proxy_mode"])')|"; done
+wait
+check "различных снимков во время бури (30)" "1" "$(echo "$Q" | tr "|" "\n" | grep -v "^$" | sort -u | wc -l)"
+check "снимок во время бури" "True 0 DRAINING" "$(echo "$Q" | tr '|' '\n' | grep -v '^$' | sort -u)"
+echo "  ответы ZAP на 80 запросов бури (код/выход curl): $(cat "$D/storm" "$D/storm2" | sort | uniq -c | tr -s ' ' | tr '\n' ';')"
+check "сброшено принятых в DRAINING (обработчиков не создано)" "$SEQ0" "$(ctl state | field drain_rejects)"
+check "стенд — новых запросов" "0" "$(( $(docker logs t028-e16-srv 2>&1 | grep -c '^conn ') - N0 ))"
+
 echo "## 5. GATE-S02: остановка gate (SIGKILL) посреди ACTIVE"
 check "run/begin e16k" "200 1 None" "$(ctl begin e16k "$SRV")"
 OLD=$(ctl state | field boot)
@@ -171,8 +184,11 @@ docker start t028-e16-gate >/dev/null
 for _ in $(seq 1 50); do [ -n "$(ctl state 2>/dev/null | field boot 2>/dev/null)" ] && break; sleep 0.1; done
 check "boot сменился" "changed" "$([ "$OLD" != "$(ctl state | field boot)" ] && echo changed || echo same)"
 check "учёт прервавшегося прогона" "404 run-unknown" "$(ctl ledger-code e16k)"
+ST=$(ctl state)
+check "после перезапуска: run_id proxy_mode quiesced (неактивна новая загрузка, не прежний прогон)" "None DRAINING True" \
+  "$(for f in run_id proxy_mode quiesced; do printf '%s ' "$(echo "$ST" | field $f)"; done | sed 's/ $//')"
+check "run/begin e16r" "200 1 None" "$(ctl begin e16r "$SRV")"
 check "прежний токен — отказ, стенд без нового запроса" "403/0 1" "$(zapx "$tok" GET /k/drip) $(srvn /k/drip)"
-check "quiesced после перезапуска" "True" "$(ctl state | field quiesced)"
 
 echo "## 6. Журнал gate"
 LOGS=$(docker logs t028-e16-gate 2>&1)

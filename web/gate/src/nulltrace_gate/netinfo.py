@@ -78,3 +78,13 @@ def downstream_sockets(listen: str, tcp: Path = TCP) -> int:
         for ln in lines
         if len(x := ln.split()) > 3 and x[1] == want and x[3] not in ("0A", "07", "06")
     )
+
+
+def listening(listen: str, tcp: Path = TCP) -> int:
+    """Число слушающих сокетов (LISTEN) на `listen`; нет `/proc` — −1. DRAINING требует 0."""
+    want = _hex_addr(listen)
+    try:
+        lines = tcp.read_text().splitlines()[1:]
+    except OSError:
+        return -1
+    return sum(1 for ln in lines if len(x := ln.split()) > 3 and x[1] == want and x[3] == "0A")

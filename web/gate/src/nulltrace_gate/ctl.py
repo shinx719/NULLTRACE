@@ -28,7 +28,7 @@ from nulltrace_webcore.protocol import loads_strict
 
 from nulltrace_gate.core import GateCore, GateError, LedgerFullError
 from nulltrace_gate.http1 import SILENT, RequestError, parse_request, read_head, rst, send_response
-from nulltrace_gate.proxy import log
+from nulltrace_gate.proxy import Proxy, log
 
 CALL_TIMEOUT_S = 2.0
 MAX_BODY = 4 * 1024
@@ -41,15 +41,17 @@ _UINT = re.compile(r"^(0|[1-9][0-9]{0,8})$")
 
 
 def quiesced(st: dict[str, Any]) -> bool:
-    """GATE-S02: gate неактивен — прогон закрыт (или его нет), допущенных операций и открытых
-    разрешений нет,
-    сокетов к стенду нет, принятых соединений web-zap нет и ни один обработчик прокси не работает
-    (в т. ч. не
-    отправляет синтетический ответ). Сокеты — по `/proc/net/tcp`, независимо от счёта обработчиков;
-    `−1`
-    (нет `/proc`) — не неактивен."""
+    """GATE-S02: gate прекратил приём и неактивен. Вычисляется под блокировкой прокси, в которой
+    прокси
+    решает о создании обработчика: после `true` новый обработчик возникнуть не может до `run/begin`
+    (прокси в DRAINING, слушатель закрыт). Условия: прогона нет или он CLOSED; DRAINING; слушающих
+    сокетов прокси нет (`/proc`); допущенных операций, открытых разрешений, сокетов к стенду,
+    принятых
+    соединений web-zap и обработчиков прокси нет. Нет `/proc` (`−1`) — `false` (fail-closed)."""
     return (
         st.get("run_state") in (None, "CLOSED")
+        and st.get("proxy_mode") == "DRAINING"
+        and st.get("proxy_listening") == 0
         and st.get("active") == 0
         and st.get("permits_open") == 0
         and st.get("upstream_sockets") == 0
@@ -99,10 +101,12 @@ class Ctl:
         key: bytes,
         sockets: Callable[[], dict[str, int]],
         *,
+        proxy: Proxy,
         timeout_s: float = CALL_TIMEOUT_S,
         max_conns: int = MAX_CONNS,
     ) -> None:
         self.core, self.key, self.sockets, self.timeout_s = core, key, sockets, timeout_s
+        self.proxy = proxy
         self.slots = threading.BoundedSemaphore(max_conns)
         self.lock = threading.Lock()
         self.auth_failures = 0
@@ -215,8 +219,7 @@ class Ctl:
             if req.extra or req.values("Content-Length") or req.values("Transfer-Encoding"):
                 raise BadRequestError("body")
             if url.path == "/v1/state" and not url.query:
-                st = core.state() | self.sockets() | {"auth_failures": self.auth_failures}
-                return 200, st | {"quiesced": quiesced(st)}
+                return 200, self.state()
             if url.path == "/v1/ledger":
                 q = self._query(url.query)
                 return 200, core.ledger(q["run_id"], q["after"], q["limit"], q.get("upto"))
@@ -229,11 +232,20 @@ class Ctl:
         doc = self._read_body(c, req, deadline)
         if url.path == "/v1/run/begin":
             d = _body(doc, {"op_id", "run_id", "target"})
-            return 200, core.run_begin(
+            args = (
                 _op_id(d["op_id"]),
                 _match(d["run_id"], _RUN_ID, "run_id"),
                 _str(d["target"], "target", 64),
             )
+            with self.proxy.lock:  # выход из DRAINING и открытие прогона — атомарно для приёма
+                try:
+                    self.proxy.resume_locked()
+                except OSError:
+                    return 503, {"error": "proxy-unavailable"}
+                try:
+                    return 200, core.run_begin(*args)
+                finally:  # отказ или повтор op_id закрытого прогона — снова DRAINING
+                    self.proxy.drain_if_idle_locked()
         if url.path == "/v1/permit":
             d = _body(doc, {"op_id", "run_id", "step", "method", "path", "token_sha256"})
             step = d["step"]
@@ -255,7 +267,23 @@ class Ctl:
                 _match(d["permit_id"], _PERMIT_ID, "permit_id"),
             )
         d = _body(doc, {"op_id", "run_id"})
-        return 200, core.run_end(_op_id(d["op_id"]), _match(d["run_id"], _RUN_ID, "run_id"))
+        res = core.run_end(_op_id(d["op_id"]), _match(d["run_id"], _RUN_ID, "run_id"))
+        with self.proxy.lock:
+            self.proxy.drain_if_idle_locked()
+        return 200, res
+
+    def state(self) -> dict[str, Any]:
+        """`/v1/state`: снимок под блокировкой прокси (атомарно с решением о приёме)."""
+        with self.proxy.lock:
+            self.proxy.drain_if_idle_locked()
+            st = self.core.state() | self.sockets()
+            st |= {
+                "auth_failures": self.auth_failures,
+                "proxy_mode": self.proxy.mode,
+                "proxy_handlers": self.proxy.handlers,
+                "drain_rejects": self.proxy.drain_rejects,
+            }
+            return st | {"quiesced": quiesced(st)}
 
     @staticmethod
     def _query(query: str) -> dict[str, Any]:
