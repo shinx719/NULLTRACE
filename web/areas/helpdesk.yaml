@@ -1,6 +1,12 @@
-# Область оценки «helpdesk» (T-024; D-025, архитектура v0.2.0 §6.2): ровно три участника в одной сети —
-# стенд, web-executor (T-027) и web-zap (T-028: ZAP 2.17.1, только пассивный анализ).
-# Сеть: bridge, internal, режим шлюза isolated (IPv4 и IPv6), IPv6 выключен, портов на хосте нет.
+# Область оценки «helpdesk» (T-024; D-025, архитектура v0.2.0 §6.2; T-028 §28.7.1, topology A): четыре участника в
+# трёх сетях — стенд, web-executor (T-027), web-zap (ZAP 2.17.1, только пассивный анализ) и gate (однократное
+# обращение к стенду по разрешению исполнителя, учёт). Gate — единственная точка HTTP-доступа к стенду:
+#   zap-net   {executor, web-zap, gate}  — executor → web-zap 8090; web-zap → gate 3128 (upstream-прокси);
+#   stand-net {gate, stand}              — gate → стенд (только GATE_TARGET); executor сюда не входит (AG-06);
+#   ctl-net   {executor, gate}           — executor → управление gate 3129 (gate_key).
+# Сети: bridge, internal, режим шлюза isolated (IPv4 и IPv6), IPv6 выключен, портов на хосте нет. Подсети и адреса
+# фиксированы этой конфигурацией (AG-01): area_inspect сверяет фактические адреса с ipv4_address, GATE_TARGET — с
+# адресом стенда и портом манифеста. mac_address в областях запрещён (E25).
 # Управление и проверка — web/scripts/area-check.sh (up|check|verify|down helpdesk).
 name: nulltrace-v02dev-area-helpdesk
 
@@ -22,13 +28,14 @@ services:
       org.nulltrace.area: helpdesk
       org.nulltrace.area.role: stand
     networks:
-      area:
-        aliases: [stand-helpdesk]
-    volumes:
-      - ../probe/probe.py:/opt/nt-probe/probe.py:ro
+      stand-net:
+        ipv4_address: 10.231.40.66
+        aliases: [stand-helpdesk]  # имя манифеста; в пути данных не разрешается (ZAP — IP-литерал, gate — GATE_TARGET)
     environment:
       STAND_CREDENTIALS_FILE: /run/secrets/stand_credentials
     secrets: [stand_credentials]
+    volumes:
+      - ../probe/probe.py:/opt/nt-probe/probe.py:ro
     cpus: 0.5
     mem_limit: 128m
     pids_limit: 64
@@ -46,7 +53,11 @@ services:
     labels:
       org.nulltrace.area: helpdesk
       org.nulltrace.area.role: executor
-    networks: [area]
+    networks:
+      zap-net:
+        ipv4_address: 10.231.40.50
+      ctl-net:
+        ipv4_address: 10.231.40.82
     environment:
       WEB_EXECUTOR_STAND_ID: helpdesk
       WEB_EXECUTOR_AREA: helpdesk
@@ -58,7 +69,8 @@ services:
       - ../stands/helpdesk/manifest.json:/etc/nulltrace-web/manifest.json:ro
       # Каталог подтверждений и билетов (контракт §7 п. 3) — только чтение; путь задаёт area-check.sh.
       - ${NT_ATTEST_DIR:?запуск через web/scripts/area-check.sh}:/run/nulltrace-attest:ro
-    secrets: [zap_api_key]  # ключ API web-zap (T-028): подтверждение чистоты ZAP, далее — пассивный анализ
+    # Ключ API web-zap (T-028): подтверждение чистоты ZAP, пассивный анализ; gate_key — управление gate (§28.7.3).
+    secrets: [zap_api_key, gate_key]
     cpus: 0.5
     mem_limit: 128m
     pids_limit: 64
@@ -75,7 +87,9 @@ services:
     labels:
       org.nulltrace.area: helpdesk
       org.nulltrace.area.role: zap
-    networks: [area]
+    networks:
+      zap-net:
+        ipv4_address: 10.231.40.51
     environment:
       ZAP_HEAP: 1024m
       ZAP_PORT: "8090"
@@ -97,19 +111,81 @@ services:
     mem_limit: 2g
     pids_limit: 256
 
+  # gate (T-028 §28.7.10): образ nulltrace-gate:v02dev (web/gate, только stdlib). Слушает 3128 только на своём адресе
+  # в zap-net (лишь пока прогон OPEN/CLOSING — DRAINING, §28.7.11) и 3129 только на адресе в ctl-net; соединяется
+  # только с GATE_TARGET = адрес стенда в stand-net : порт манифеста. Запускается после исполнителя (depends_on):
+  # area-check проверяет StartedAt(gate) > StartedAt(executor), boot двумя путями и привязку к подтверждению (AG-04).
+  # probe.py — только чтение: проверки сети area-check изнутри gate.
+  gate:
+    <<: *hardening
+    build:
+      context: ..
+      dockerfile: gate/Dockerfile
+    image: nulltrace-gate:v02dev
+    labels:
+      org.nulltrace.area: helpdesk
+      org.nulltrace.area.role: gate
+    networks:
+      zap-net:
+        ipv4_address: 10.231.40.52
+      stand-net:
+        ipv4_address: 10.231.40.67
+      ctl-net:
+        ipv4_address: 10.231.40.83
+    environment:
+      GATE_TARGET: "10.231.40.66:8080"
+      GATE_PROXY_LISTEN: "10.231.40.52:3128"
+      GATE_CTL_LISTEN: "10.231.40.83:3129"
+    volumes:
+      - ../probe/probe.py:/opt/nt-probe/probe.py:ro
+    secrets: [gate_key]
+    depends_on:
+      executor:
+        condition: service_started
+    cpus: 0.5
+    mem_limit: 128m
+    pids_limit: 64
+
 volumes:
   web-socket:  # сокет web-executor (контракт v2 §1); подключение backend — следующий этап T-027
     labels:
       org.nulltrace.area: helpdesk
 
 networks:
-  area:
+  zap-net:
     driver: bridge
     internal: true
     enable_ipv6: false
     driver_opts:
       com.docker.network.bridge.gateway_mode_ipv4: isolated
       com.docker.network.bridge.gateway_mode_ipv6: isolated
+    ipam:
+      config:
+        - subnet: 10.231.40.48/28
+    labels:
+      org.nulltrace.area: helpdesk
+  stand-net:
+    driver: bridge
+    internal: true
+    enable_ipv6: false
+    driver_opts:
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
+      com.docker.network.bridge.gateway_mode_ipv6: isolated
+    ipam:
+      config:
+        - subnet: 10.231.40.64/28
+    labels:
+      org.nulltrace.area: helpdesk
+  ctl-net:
+    driver: bridge
+    internal: true
+    enable_ipv6: false
+    driver_opts:
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
+      com.docker.network.bridge.gateway_mode_ipv6: isolated
+    ipam:
+      config:
+        - subnet: 10.231.40.80/28
     labels:
       org.nulltrace.area: helpdesk
 
@@ -120,3 +196,6 @@ secrets:
   zap_api_key:
     # Локальный файл вне Git: bash web/scripts/generate-stand-secrets.sh (каталог web/.secrets-v02dev).
     file: ../.secrets-v02dev/helpdesk/zap_api_key
+  gate_key:
+    # Локальный файл вне Git (32 случайных байта, hex): bash web/scripts/generate-stand-secrets.sh. Только gate и executor.
+    file: ../.secrets-v02dev/helpdesk/gate_key

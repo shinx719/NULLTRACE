@@ -1,26 +1,81 @@
-"""Тесты area_inspect: порядок запуска web-zap и executor, перезапуски, образ (T-028 §19.1).
+"""Тесты area_inspect: порядок запуска web-zap/gate и executor, перезапуски, образ (T-028 §19.1);
+конфигурация области и цель gate (T-028 §28.7.1, §28.7.6: AG-01, AG-06, E25).
 
 python3 web/scripts/test_area_inspect.py — без Docker (синтетические ответы docker inspect).
 """
 
 from __future__ import annotations
 
+import copy
 import unittest
 from typing import Any
 
-from area_inspect import ZAP_IMAGE, started_ns, zap_problems
+from area_inspect import (
+    GATE_IMAGE,
+    NETWORKS,
+    ROLE_NETWORKS,
+    ZAP_IMAGE,
+    boot_from_log,
+    config_problems,
+    gate_problems,
+    listener_problems,
+    started_ns,
+    zap_problems,
+)
 
 
 def box(started: str, restarts: Any = 0, image: str = ZAP_IMAGE) -> dict[str, Any]:
     return {"RestartCount": restarts, "Config": {"Image": image}, "State": {"StartedAt": started}}
 
 
-def roles(ex: str, zap: str, **zap_kw: Any) -> dict[str, list[dict[str, Any]]]:
+def roles(
+    ex: str, zap: str, gate: str = "2026-12-08T11:00:00Z", **zap_kw: Any
+) -> dict[str, list[dict[str, Any]]]:
     return {
         "stand": [box("2026-12-08T10:00:00Z", image="nulltrace-stand-catalog:v02dev")],
         "executor": [box(ex, image="nulltrace-web-executor:v02dev")],
         "zap": [box(zap, **zap_kw)],
+        "gate": [box(gate, image=GATE_IMAGE)],
     }
+
+
+ADDR = {
+    "stand": {"stand-net": "10.231.40.18"},
+    "executor": {"zap-net": "10.231.40.2", "ctl-net": "10.231.40.34"},
+    "zap": {"zap-net": "10.231.40.3"},
+    "gate": {"zap-net": "10.231.40.4", "stand-net": "10.231.40.19", "ctl-net": "10.231.40.35"},
+}
+SUBNETS = {
+    "zap-net": "10.231.40.0/28",
+    "stand-net": "10.231.40.16/28",
+    "ctl-net": "10.231.40.32/28",
+}
+
+
+def config() -> dict[str, Any]:
+    """Как `docker compose config --format json` области catalog (только значимые поля)."""
+    return {
+        "networks": {n: {"ipam": {"config": [{"subnet": s}]}} for n, s in SUBNETS.items()},
+        "services": {
+            name: {
+                "labels": {"org.nulltrace.area.role": role},
+                "networks": {n: {"ipv4_address": ip} for n, ip in ADDR[role].items()},
+            }
+            for name, role in (
+                ("stand", "stand"),
+                ("executor", "executor"),
+                ("zap-proxy", "zap"),
+                ("gate", "gate"),
+            )
+        },
+    }
+
+
+GATE_ENV = {
+    "GATE_TARGET": "10.231.40.18:8080",
+    "GATE_PROXY_LISTEN": "10.231.40.4:3128",
+    "GATE_CTL_LISTEN": "10.231.40.35:3129",
+}
 
 
 class StartedNsTest(unittest.TestCase):
@@ -68,6 +123,172 @@ class ZapProblemsTest(unittest.TestCase):
     def test_undetermined_start_refused(self) -> None:
         found = zap_problems(roles("0001-01-01T00:00:00", "2026-12-08T10:00:06Z"))
         self.assertIn("участники zap/executor: время запуска не определено", found)
+
+
+class GateOrderTest(unittest.TestCase):
+    def test_gate_before_or_same_time_as_executor_refused(self) -> None:
+        for gate in ("2026-12-08T10:00:05Z", "2026-12-08T10:00:04Z"):
+            with self.subTest(gate=gate):
+                found = zap_problems(roles("2026-12-08T10:00:05Z", "2026-12-08T10:00:06Z", gate))
+                self.assertIn(
+                    "участник gate: запущен не после executor (T-028 §19.1) — нужны down/up", found
+                )
+
+    def test_gate_image_and_restarts(self) -> None:
+        r = roles("2026-12-08T10:00:05Z", "2026-12-08T10:00:06Z")
+        r["gate"] = [box("2026-12-08T11:00:00Z", restarts=2, image="nulltrace-gate:dev")]
+        found = zap_problems(r)
+        self.assertIn(f"участник gate: образ не {GATE_IMAGE}", found)
+        self.assertIn("участник gate: перезапускался (RestartCount 2)", found)
+
+
+class TopologyConstantsTest(unittest.TestCase):
+    def test_membership_is_exact_and_executor_outside_stand_net(self) -> None:
+        self.assertEqual(NETWORKS["stand-net"], {"gate", "stand"})  # AG-06
+        self.assertEqual(NETWORKS["ctl-net"], {"executor", "gate"})
+        self.assertEqual(NETWORKS["zap-net"], {"executor", "zap", "gate"})
+        self.assertEqual(ROLE_NETWORKS["stand"], {"stand-net"})
+        self.assertNotIn("stand-net", ROLE_NETWORKS["executor"])
+        self.assertNotIn("stand-net", ROLE_NETWORKS["zap"])
+
+
+class ConfigProblemsTest(unittest.TestCase):
+    def test_valid(self) -> None:
+        problems, subnets, addresses = config_problems(config())
+        self.assertEqual(problems, [])
+        self.assertEqual(subnets, SUBNETS)
+        self.assertEqual(addresses, ADDR)
+
+    def test_violations(self) -> None:
+        def mac_service(c: dict[str, Any]) -> None:
+            c["services"]["stand"]["mac_address"] = "02:42:0a:e7:28:12"
+
+        def mac_endpoint(c: dict[str, Any]) -> None:
+            c["services"]["stand"]["networks"]["stand-net"]["mac_address"] = "02:42:0a:e7:28:12"
+
+        def no_address(c: dict[str, Any]) -> None:
+            del c["services"]["executor"]["networks"]["ctl-net"]["ipv4_address"]
+
+        def outside(c: dict[str, Any]) -> None:
+            c["services"]["zap-proxy"]["networks"]["zap-net"]["ipv4_address"] = "10.231.40.20"
+
+        def wide(c: dict[str, Any]) -> None:
+            c["networks"]["zap-net"]["ipam"]["config"] = [{"subnet": "10.231.40.0/24"}]
+
+        def public(c: dict[str, Any]) -> None:
+            c["networks"]["ctl-net"]["ipam"]["config"] = [{"subnet": "8.8.8.0/28"}]
+
+        def no_ipam(c: dict[str, Any]) -> None:
+            del c["networks"]["stand-net"]["ipam"]
+
+        def no_gate(c: dict[str, Any]) -> None:
+            del c["services"]["gate"]
+
+        cases = {
+            mac_service: "служба stand задаёт mac_address",
+            mac_endpoint: "служба stand задаёт mac_address в stand-net",
+            no_address: "участник executor без ipv4_address в ctl-net",
+            outside: "адрес участника zap вне подсети zap-net",
+            wide: "сеть zap-net — нет частной подсети /28",
+            public: "сеть ctl-net — нет частной подсети /28",
+            no_ipam: "сеть stand-net — нет частной подсети /28",
+            no_gate: "нет участника gate",
+        }
+        for change, expected in cases.items():
+            with self.subTest(change=change.__name__):
+                c = copy.deepcopy(config())
+                change(c)
+                problems = config_problems(c)[0]
+                self.assertTrue(any(expected in p for p in problems), problems)
+
+
+class GateProblemsTest(unittest.TestCase):
+    def test_valid(self) -> None:
+        self.assertEqual(gate_problems(GATE_ENV, ADDR, 8080), [])
+
+    def test_target_and_listen_mismatch(self) -> None:
+        cases = {
+            "GATE_TARGET": ("10.231.40.21:8080", "GATE_TARGET"),
+            "GATE_PROXY_LISTEN": ("0.0.0.0:3128", "GATE_PROXY_LISTEN"),
+            "GATE_CTL_LISTEN": ("10.231.40.4:3129", "GATE_CTL_LISTEN"),
+        }
+        for key, (value, expected) in cases.items():
+            with self.subTest(key=key):
+                found = gate_problems({**GATE_ENV, key: value}, ADDR, 8080)
+                self.assertTrue(any(expected in p for p in found), found)
+        found = gate_problems(GATE_ENV, ADDR, 8081)  # порт манифеста другой
+        self.assertTrue(any("GATE_TARGET" in p for p in found), found)
+        found = gate_problems({k: v for k, v in GATE_ENV.items() if k != "GATE_TARGET"}, ADDR, 8080)
+        self.assertTrue(any("GATE_TARGET" in p for p in found), found)
+
+    def test_undetermined(self) -> None:
+        for ips, port in (({**ADDR, "stand": {}}, 8080), (ADDR, None), (ADDR, "8080")):
+            with self.subTest(port=port):
+                self.assertEqual(
+                    gate_problems(GATE_ENV, ips, port),
+                    ["участник gate: адреса или порт стенда не определены"],
+                )
+
+
+HEAD = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  inode"
+
+
+def row(local: str, st: str = "0A") -> str:
+    return f"   0: {local} 00000000:0000 {st} 00000000:00000000 00:00000000 00000000 65534 0 1 1"
+
+
+def dump(*rows: str, tcp6: tuple[str, ...] = ()) -> str:
+    return "\n".join(["== net/tcp", HEAD, *rows, "== net/tcp6", HEAD, *tcp6])
+
+
+CTL = row("2320E70A:0C39")  # 10.231.32.35:3129
+PROXY = row("0428E70A:0C38")  # 10.231.40.4:3128
+DNS = row("0B00007F:A1B2")  # 127.0.0.11:41394
+
+
+class ListenerProblemsTest(unittest.TestCase):
+    def check(self, text: str, mode: str = "DRAINING") -> list[str]:
+        return listener_problems(text, mode, "10.231.32.35", "10.231.40.4")
+
+    def test_draining_only_ctl_and_docker_dns(self) -> None:
+        self.assertEqual(self.check(dump(CTL, DNS)), [])
+        self.assertEqual(self.check(dump(CTL)), [])
+
+    def test_draining_with_proxy_listener_fails(self) -> None:
+        self.assertTrue(self.check(dump(CTL, PROXY, DNS)))
+
+    def test_open_requires_both(self) -> None:
+        self.assertEqual(self.check(dump(CTL, PROXY, DNS), "OPEN"), [])
+        self.assertTrue(self.check(dump(CTL, DNS), "OPEN"))
+
+    def test_dns_exclusion_is_exact(self) -> None:
+        self.assertTrue(self.check(dump(CTL, row("0C00007F:A1B2"))))  # 127.0.0.12
+        self.assertTrue(self.check(dump(CTL, DNS, row("0B00007F:A1B3"))))  # два сокета DNS
+        self.assertTrue(self.check(dump(CTL, row("00000000:0C38"))))  # 0.0.0.0:3128
+
+    def test_non_listen_rows_ignored(self) -> None:
+        self.assertEqual(self.check(dump(CTL, row("0428E70A:0C38", "01"))), [])
+
+    def test_ipv6_listener_or_bad_dump_fails(self) -> None:
+        self.assertTrue(self.check(dump(CTL, tcp6=(row("00000000000000000000000000000000:0C38"),))))
+        self.assertTrue(self.check("== net/tcp\n" + HEAD + "\n" + CTL))
+        self.assertTrue(self.check(dump("garbage")))
+        self.assertTrue(self.check(dump(CTL), "WEIRD"))
+
+
+B1 = "11111111-1111-4111-8111-111111111111"
+B2 = "22222222-2222-4222-8222-222222222222"
+
+
+class BootFromLogTest(unittest.TestCase):
+    def test_last_ready_line_after_restart(self) -> None:
+        log = f'{{"boot": "{B1}", "ev": "ready"}}\nother\n{{"boot": "{B2}", "ev": "ready"}}\n'
+        self.assertEqual(boot_from_log(log), B2)
+
+    def test_missing_or_bad_boot(self) -> None:
+        self.assertIsNone(boot_from_log("no json\n"))
+        self.assertIsNone(boot_from_log('{"ev":"ready","boot":"X"}\n'))
+        self.assertIsNone(boot_from_log(f'{{"ev":"ready","boot":"{B1}"}}\n{{"ev":"ready"}}\n'))
 
 
 if __name__ == "__main__":

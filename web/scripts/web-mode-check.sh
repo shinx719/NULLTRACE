@@ -140,26 +140,31 @@ sleep 6  # дольше задержки стенда (4 с) и T_z: поздн�
 check "$(stand_log catalog | tail -n 2 | tr '\n' ';')" "${final_log}" \
   "после конечного состояния событий соединения и новых запросов нет"
 
-echo "### 4d. DNS: неоднозначный ответ (второй участник с именем стенда)"
+echo "### 4d. Имя стенда не используется (T-028 AG-06): второй участник с именем стенда в stand-net"
+# Исполнитель вне stand-net и имя стенда не разрешает; gate соединяется по адресу стенда из конфигурации, а
+# идентичность конечной точки — peer_mac учёта = MAC стенда из билета. Посторонний участник с псевдонимом стенда
+# не получает запросов; состав области нарушен — следующий verify (arm) аннулирует подтверждение.
 T="$(approved_target home)" || fail "approve (home)"
 A="$(new_audit "${T}")"; arm_audit "${A}"
-net="$(docker network ls -q --filter label=org.nulltrace.area=catalog | head -n 1)"
+net="$(docker network ls -q --filter label=org.nulltrace.area=catalog --filter label=com.docker.compose.network=stand-net)"
 docker run -d --rm --label "${LABEL}" --network "${net}" --network-alias stand-catalog --read-only --cap-drop ALL \
   --security-opt no-new-privileges:true nulltrace-stand-negative:v02dev python3 -c 'import time; time.sleep(120)' >/dev/null \
   || fail "временный участник не запущен"
 h0="$(hits catalog)"
 call POST "/v1/audits/${A}/start" >/dev/null
-check "$(wait_final "${A}")" "FAILED EXECUTOR_ERROR" "аудит не завершён успешно"
-check "$(backend_result "${A}")" "FAILED/AREA_CHANGED 0/1" "исполнитель: адрес стенда не подтверждён DNS"
-check "$(hits catalog)" "${h0}" "запросов к стенду нет"
+wait_final "${A}" >/dev/null
+check "$(backend_result "${A}")" "COMPLETED/None 1/1" "исполнитель: стенд — по адресу билета через gate"
+wait_hits catalog "$((h0 + 1))"
+check "$(hits catalog)" "$((h0 + 1))" "запрос получил стенд области (не участник с его именем)"
 docker rm -f $(docker ps -aq --filter "label=${LABEL}") >/dev/null 2>&1
-# Временный участник нарушил состав области: verify в arm аннулирует подтверждение — нужен новый check.
+check "$(AREA_OVERRIDES="${NEG}" "${AC[@]}" verify catalog >/dev/null 2>&1; echo $?)" 1 "verify: посторонний участник был в stand-net — подтверждение аннулировано"
 AREA_OVERRIDES="${NEG}" "${AC[@]}" check catalog >/dev/null && ok "check после удаления временного участника" || fail "check после удаления временного участника"
 
 echo "## 5. Переключение режима (§8)"
 # Аудит удерживается в RUNNING детерминированно (не временем ответа стенда): GET /products — тело 24 с (drip:24),
 # cancel — сразу после начала запроса (до срока шага 5 с, итог CANCELLED); конечное состояние — только после записи
-# ZAP (~24 с, T-028 §19.2, D-017). Переключение вызывается в этом окне: отказ при RUNNING и при запрошенной, но не
+# ZAP и run/end gate (T-028 §19.2, §28.7.4, D-017). Обмен со стендом ограничен D_gate = 6 с (gate закрывает его),
+# поэтому окно — около 6 с, а не 24 с. Переключение вызывается в этом окне: отказ при RUNNING и при запрошенной, но не
 # подтверждённой остановке. Прежний вариант (ответ стенда 4 с) давал гонку: аудит завершался до проверки RUNNING
 # (воспроизводится WMC_SWITCH_DELAY_S=8).
 if NEG_PRODUCTS=drip:24 AREA_OVERRIDES="${NEG}" "${AC[@]}" up catalog >/dev/null \

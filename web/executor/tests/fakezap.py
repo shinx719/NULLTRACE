@@ -13,6 +13,7 @@ ADDONS = [{"id": k, "version": v} for k, v in zap.EXPECTED_ADDONS.items()]
 STAND = "172.30.0.2"
 PORT = 8080
 ORIGIN = f"http://{STAND}:{PORT}"
+GATE = ("172.31.0.4", 3128)  # upstream-прокси web-zap (gate в zap-net)
 OK = {"Result": "OK"}
 ACTIONS = frozenset(
     {
@@ -128,6 +129,9 @@ class FakeZap:
         self.calls: list[tuple[str, dict[str, str]]] = []
         self.hooks: list[Hook] = []
         self.timeouts: list[float | None] = []  # ZAP-11: тайм-аут каждого вызова
+        self.proxy: dict[str, Any] = {"host": "localhost", "port": 8090}
+        self.proxy_enabled = "false"
+        self.proxy_exclusions: list[Any] = []
 
     def paths(self) -> list[str]:
         return [path for path, _ in self.calls]
@@ -181,6 +185,18 @@ class FakeZap:
             return OK
         if path == "core/view/optionTimeoutInSecs":
             return {"TimeoutInSecs": self.timeout}
+        if path == "network/action/setHttpProxy":
+            self.proxy = {"host": params["host"], "port": int(params["port"])}
+            return OK
+        if path == "network/action/setHttpProxyEnabled":
+            self.proxy_enabled = params["enabled"]
+            return OK
+        if path == "network/view/getHttpProxy":
+            return {"getHttpProxy": {**self.proxy, "realm": "", "username": "", "password": ""}}
+        if path == "network/view/isHttpProxyEnabled":
+            return {"isHttpProxyEnabled": self.proxy_enabled}
+        if path == "network/view/getHttpProxyExclusions":
+            return {"getHttpProxyExclusions": self.proxy_exclusions}
         if path == "context/action/newContext":
             return {"contextId": "1"}
         if path in ACTIONS:

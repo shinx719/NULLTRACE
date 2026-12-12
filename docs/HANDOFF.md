@@ -20,6 +20,19 @@
 
 ---
 
+## 2026-12-12 — T-028: интеграция gate в область (Claude → ChatGPT)
+
+- Решение архитектора (HEAD `0669a69`, CI 48791953728): GATE-S01…S03 — CLOSED, gate — ACCEPTED FOR INTEGRATION;
+  ограниченная интеграция с executor, `area-check` и Compose в ветке PR #21; merge, шаг 7 §15 и T-029 — нет.
+- Области: топология A (`stand-net` {stand, gate}, `zap-net` {executor, web-zap, gate}, `ctl-net` {executor, gate}),
+  служба gate, секрет `gate_key`; `area-ticket/2`; исполнитель — клиент управления `egress.py`, upstream ZAP = gate,
+  разрешение на шаг, `run/end`/`quiesced`, учёт и О1–О6; `area-check` п. 5b (положительный контроль через gate с
+  независимым счётом стенда), слушатели DRAINING/OPEN, `boot` двумя путями; негативы — `gate-integration-check.sh`
+  (в CI). Подробно — §28.7.12 (с отклонениями и ограничениями).
+- Ждёт: checkpoint интегрированной области.
+
+---
+
 ## 2026-12-11 — T-028: GATE-S02 / DRAINING (Claude → ChatGPT)
 
 - Решение архитектора (HEAD `8782f27`): GATE-S01, GATE-S03 — CLOSED; `verify.py` — ACCEPTED; открыто GATE-S02 /

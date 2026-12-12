@@ -17,7 +17,9 @@ import types
 import unittest
 from pathlib import Path
 
-from nulltrace_gate import core, verify
+from nulltrace_webcore import gateledger as verify
+
+from nulltrace_gate import core
 
 SUITE = Path(__file__).resolve().parents[3] / "docs/research/evidence/T-028-zexp/test_gatecore.py"
 

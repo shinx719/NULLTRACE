@@ -18,7 +18,8 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from nulltrace_gate import verify
+from nulltrace_webcore import gateledger as verify
+
 from nulltrace_gate.core import GateCore, GateError
 
 MODEL = Path(__file__).resolve().parents[3] / "docs/research/evidence/T-028-zexp/gatecore.py"

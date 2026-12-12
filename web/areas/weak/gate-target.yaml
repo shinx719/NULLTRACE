@@ -1,0 +1,6 @@
+# Ослабление для area-check selftest (T-028 AG-01): GATE_TARGET не равен адресу стенда в stand-net и порту манифеста.
+# Ожидается отказ структурной проверки.
+services:
+  gate:
+    environment:
+      GATE_TARGET: "10.231.40.21:8080"

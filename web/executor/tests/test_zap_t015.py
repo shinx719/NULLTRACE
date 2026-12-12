@@ -18,7 +18,7 @@ from typing import Any
 import pytest
 
 from nulltrace_webexec import zap
-from tests.fakezap import FakeZap, alert, proxied
+from tests.fakezap import GATE, FakeZap, alert, proxied
 
 T015_PATH = Path(__file__).resolve().parents[3] / "lab" / "runner" / "src" / "lab_runner" / "zap.py"
 
@@ -47,8 +47,17 @@ def test_pinned_engine_and_limits_match(t015: ModuleType) -> None:
     assert zap.CONFIDENCES == t015.CONFIDENCES
 
 
-def test_allowed_operations_are_t015_plus_timeout(t015: ModuleType) -> None:
-    extra = {"core/action/setOptionTimeoutInSecs", "core/view/optionTimeoutInSecs"}
+def test_allowed_operations_are_t015_plus_timeout_and_upstream(t015: ModuleType) -> None:
+    extra = {
+        "core/action/setOptionTimeoutInSecs",
+        "core/view/optionTimeoutInSecs",
+        # T-028 §28.7.8 п. 6: upstream-прокси — gate
+        "network/action/setHttpProxy",
+        "network/action/setHttpProxyEnabled",
+        "network/view/getHttpProxy",
+        "network/view/isHttpProxyEnabled",
+        "network/view/getHttpProxyExclusions",
+    }
     assert extra == zap.ALLOWED_API_PATHS - t015.ALLOWED_API_PATHS
     assert t015.ALLOWED_API_PATHS <= zap.ALLOWED_API_PATHS
 
@@ -111,7 +120,7 @@ def _our_findings(alerts: list[dict[str, Any]]) -> set[tuple[Any, ...]]:
     fz = FakeZap()
     fz.messages = [proxied(1, "/items/7")]
     fz.alerts = alerts
-    analyzer = zap.ZapAnalyzer(fz, stand="172.30.0.2", port=8080, host="catalog")
+    analyzer = zap.ZapAnalyzer(fz, stand="172.30.0.2", port=8080, host="catalog", upstream=GATE)
     found = analyzer._alerts(len(alerts), {1: 0})
     return {(f.rule_ref, f.plugin_id, f.risk, f.confidence, f.cwe) for f in found}
 

@@ -2115,3 +2115,63 @@ exp16 — **50 PASS, 0 FAIL** — добавлен раздел 4a (после C
 не вырос; стенд 0) и проверка после SIGKILL (`run_id` = null, DRAINING; прежний токен — 403 только после нового
 `run/begin`); exp15 — **93 PASS, 0 FAIL** (до прогона слушает только `ctl-net`:3129, в прогоне — оба адреса; прежний
 токен до `run/begin` после перезапуска — ZAP 502, после — 403, стенд 0).
+
+#### 28.7.12. Интеграция gate в область (PR #21, не влит)
+
+Решение архитектора: GATE-S01…S03 — CLOSED, служба gate — ACCEPTED FOR INTEGRATION; разрешена ограниченная
+интеграция с executor, `area-check` и Compose в ветке PR #21 (merge, шаг 7 §15 и T-029 — нет).
+
+**Области (`web/areas/catalog.yaml`, `helpdesk.yaml`).** Топология A §28.7.1: `stand-net` {stand, gate},
+`zap-net` {executor, web-zap, gate}, `ctl-net` {executor, gate}; подсети /28 и `ipv4_address` у каждого участника
+в каждой сети; executor вне `stand-net`. Служба `gate` (`nulltrace-gate:v02dev`, hardening, `depends_on: executor`):
+`GATE_TARGET` = адрес стенда в `stand-net` : порт манифеста, слушатели — свои адреса в `zap-net`:3128 и
+`ctl-net`:3129; секрет `gate_key` (64 hex, `generate-stand-secrets.sh`) — только gate и executor.
+
+**`area_inspect.py` (`area-check/2`).** Структура сверяется с доверенной конфигурацией Git
+(`docker compose config` без переопределений): точное членство сетей, адреса = `ipv4_address`, `mac_address`
+запрещён, частные /28; gate: образ, порядок запуска после executor, `GATE_TARGET` и слушатели (AG-01).
+`boot` gate — последняя строка `{"ev": "ready"}` журнала контейнера (после `docker start` того же контейнера
+прежние строки остаются в журнале, первая строка дала бы прежний `boot`); подтверждение содержит `gate_boot`,
+`verify` отказывает при ином `boot` (AG-04). Слушающие сокеты — `listener_problems` по снимку `/proc/net/tcp{,6}`:
+DRAINING — ровно `ctl`:3129, OPEN — ещё `zap-net`:3128; единственное исключение — не более одного сокета
+`127.0.0.11` (любой порт); любой сокет в `tcp6` — нарушение.
+
+**`area-check`.** check: зонды каждой роли (executor и web-zap — адрес стенда NOROUTE, имя стенда не разрешается;
+web-zap — `ctl-net` NOROUTE; стенд — адреса gate вне `stand-net` NOROUTE; положительный DNS-контроль по роли);
+из gate — стенд по адресу и порту манифеста 200; через web-zap без разрешения — 502. П. 5b: `boot` двумя путями,
+DRAINING и `quiesced` до прогона, положительный контроль через gate (только после `quiesced` исполнителя):
+`run/begin` → OPEN (оба слушателя) → upstream web-zap = gate → без токена 403 → с разрешением 200, повтор тем же
+токеном 403 → `run/end`, `quiesced` → DRAINING; учёт: критерии 1–9, один допуск, одно полное соединение,
+`peer_mac` = MAC стенда; журнал стенда — ровно +1. Управление gate из `area-check` — `web/scripts/gate_probe.py`
+внутри исполнителя (ключи контейнер не покидают). verify — ещё снимок слушателей gate (DRAINING). arm —
+`area-ticket/2` после сверки `boot` двумя путями и состояния gate (прогона нет или CLOSED, `active` 0,
+`permits_open` 0, `quiesced`). selftest: ослабления `executor-stand-net`, `zap-stand-net`, `gate-target`,
+`gate-published-port`, перезапуск gate.
+
+**Исполнитель.** `nulltrace_webexec.egress`: `GateClient` (2 с на вызов, ≤ 3 попыток, повтор тем же телом и
+`op_id`; ответ gate ≠ 200 не повторяется; строгий разбор ответа), `GateRun` (`begin`, `permit` — токен 16 байт,
+в gate только `sha256`; `revoke`; `end` — тот же `op_id`, пауза 0,2 с между повторами, `quiesced` того же `boot` и
+`run_id` ≤ `END_WAIT_S` = 8 с; `ledger`), `classify` — О1–О4 и нарушение целостности. Runner: DNS — только имя
+web-zap (AG-06); `run/begin` до инициализации ZAP (иной `boot` — `AREA_CHANGED`, иной отказ — `ANALYSIS_FAILED`,
+запросов нет); `ZapAnalyzer.init` п. 6 — upstream-прокси и обратное чтение (`getHttpProxy`,
+`isHttpProxyEnabled`, `getHttpProxyExclusions = []`); каждый шаг — своё разрешение и один запрос с
+`X-NT-Permit`, `revoke` после записи ZAP; после шагов в любом исходе — `run/end`, учёт и классификация.
+Приоритет итога: прекращение или учёт не доказаны после отправки с разрешением — `Unproven` (О6); нарушение
+целостности — `ANALYSIS_FAILED`; затем исход шагов; затем О2–О4 — `STEP_FAILED`; `COMPLETED` — только если каждый
+шаг О1, а код записи ZAP равен коду стенда по учёту. Бюджеты раздельны: D_step (`request_timeout_s`), D_drain,
+`D_gate` (в gate), `gate_end_s` (8 с), очистка ZAP (`cleanup_s`).
+
+**Отклонения и ограничения.**
+- Независимый счёт стенда исключает все строки `/healthz` журнала стенда: формат журнала не содержит источника,
+  поэтому правило «только `/healthz` из пространства стенда» (§28.7.11) не реализуемо без изменения стендов;
+  разрешений на `/healthz` проверки не выдают.
+- `verify` не проверяет отсутствие установленных соединений gate со стендом (только слушатели).
+- Негативы, требующие внедрения отказов в gate (квоты, сбой чтения `/proc`, отказ открыть слушатель до создания
+  прогона), — unit-тесты службы (`test_service.py`, `test_gate_s.py`); классификация О1–О6 — `test_egress.py`.
+- `web-zap-negative-check.sh` (не в CI) не обновлён: его ожидания §28.7.8 п. 1–10 — шаг 7.
+- `web-mode-check` 4d: исполнитель имя стенда не разрешает, посторонний участник с псевдонимом стенда запросов не
+  получает (итог `COMPLETED`), состав области нарушен — `verify` отказывает. §5: окно RUNNING ограничено
+  `D_gate` = 6 с.
+
+Проверка учёта перенесена из `web/gate/src/nulltrace_gate/verify.py` в `nulltrace_webcore.gateledger` (общая
+для исполнителя и тестов службы; содержание без изменений).

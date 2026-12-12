@@ -1,7 +1,7 @@
 # NULLTRACE gate (T-028 §28.7): однократное обращение к стенду по разрешению исполнителя, учёт.
 # Только стандартная библиотека Python (+ nulltrace-webcore: строгий JSON). Контекст сборки — каталог web/;
 # список файлов контекста — Dockerfile.dockerignore (секреты и подтверждения областей в контекст не попадают).
-# Изолированная служба: в области не используется до отдельного checkpoint (§28.7.8 п. 4–7).
+# Участник областей catalog и helpdesk (web/areas/*.yaml, служба gate; §28.7.12).
 FROM ghcr.io/astral-sh/uv:0.13.6@sha256:af22a52f5eafef3d78e551599d405c02df61919d18028f0cea8eda93bc9986d0 AS uv
 
 FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016 AS build

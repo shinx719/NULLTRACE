@@ -77,6 +77,18 @@ class Ticket:
     stand_address: str | None = None  # ожидаемый IPv4 стенда из проверенного билета
     plan: VerifiedPlan | None = None  # проверенный шлюзом план (review #8: тип без цикла импорта)
     zap_address: str | None = None  # IPv4 web-zap из проверенного билета (T-028 §3)
+    gate: GateBinding | None = None  # gate из проверенного `area-ticket/2` (T-028 §28.7.2)
+
+
+@dataclass(frozen=True, slots=True)
+class GateBinding:
+    """Привязка прогона к экземпляру gate из потреблённого билета `/2` (AG-01, AG-04, AG-06)."""
+
+    ctl_address: str  # `ctl-net.gate` — управление, порт 3129
+    proxy_address: str  # `zap-net.gate` — upstream-прокси web-zap, порт 3128
+    boot: str  # `gate_boot`: каждый ответ управления обязан нести его
+    stand_port: int  # порт стенда (= порт манифеста); цель gate — `stand_address:stand_port`
+    stand_mac: str  # MAC стенда в `stand-net`: `peer_mac` каждого обмена
 
 
 @dataclass(frozen=True, slots=True)

@@ -5,10 +5,21 @@
 доверенного манифеста, адреса стенда и web-zap из потреблённого билета. Манифест и билет повторно
 не читаются; задание (`Job`) используется только для сверки со снимком.
 
-- DNS: до первого шага имена стенда (манифест) и web-zap разрешаются встроенным DNS Docker
-  (127.0.0.11) с проверкой ответа (идентификатор, флаги, вопрос, ровно одна запись A IN); адреса
-  должны совпасть с билетом, иначе `FAILED/AREA_CHANGED` без обращений к ZAP и стенду. После шагов
-  проверка повторяется (расхождение — `FAILED/AREA_CHANGED`).
+- DNS: до первого шага имя web-zap разрешается встроенным DNS Docker (127.0.0.11) с проверкой
+  ответа (идентификатор, флаги, вопрос, ровно одна запись A IN); адрес должен совпасть с билетом,
+  иначе `FAILED/AREA_CHANGED` без обращений к ZAP и стенду. После шагов проверка повторяется.
+  Имя стенда не разрешается (T-028 AG-06: исполнитель вне `stand-net`; адрес стенда — из билета,
+  идентичность конечной точки — `peer_mac` учёта gate).
+- gate (T-028 §28.7.3–§28.7.5): после DNS — `run/begin` с целью `<стенд>:<порт>` из билета;
+  `boot` ≠ `gate_boot` — `FAILED/AREA_CHANGED`, иной отказ — `FAILED/ANALYSIS_FAILED` (к ZAP и
+  стенду не обращались). Каждый шаг — своё разрешение (`permit`, срок 5 с в gate) и один запрос с
+  токеном `X-NT-Permit`; после записи ZAP — `revoke`. Нет разрешения — запрос не отправляется. После
+  шагов (в любом исходе) — `run/end`, подтверждение `quiesced` того же `boot` и `run_id`
+  (≤ `gate_end_s`), чтение учёта страницами и критерии 1–9; затем исход каждого шага О1–О6
+  (`egress.classify`). Прекращение или учёт не доказаны после отправки запроса с разрешением —
+  `Unproven` (О6); нарушение целостности (изменённый запрос, `peer_mac` ≠ `stand_mac`, код,
+  противоречащий учёту) — `ANALYSIS_FAILED`; О2–О4 — `STEP_FAILED`; `COMPLETED` — только если
+  каждый шаг О1, а запись ZAP шага несёт код стенда по учёту. Успешный код ZAP не заменяет учёт.
 - ZAP (T-028 §4.1): после DNS — `ZapAnalyzer.init` (версия, дополнения, T_z, чистая сессия,
   контекст); отказ — `FAILED/ANALYSIS_FAILED` без запросов к стенду.
 - HTTP: соединение только с **IP web-zap из билета** (порт прокси), запрос в абсолютной форме
@@ -57,6 +68,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import errno
 import ipaddress
 import logging
@@ -74,8 +86,8 @@ from dataclasses import dataclass, field
 from nulltrace_webcore import observations as obs
 from nulltrace_webcore.protocol import Job, ResultError, State
 
-from nulltrace_webexec import zap
-from nulltrace_webexec.engine import RunReport, Ticket, Unproven
+from nulltrace_webexec import egress, zap
+from nulltrace_webexec.engine import GateBinding, RunReport, Ticket, Unproven
 from nulltrace_webexec.stand import VerifiedPlan
 
 log = logging.getLogger("nulltrace_webexec.runner")
@@ -100,6 +112,9 @@ class RunnerLimits:
     clean_reserve_s: float = 30.0  # R_clean: резерв очистки до T_end (§19.4)
     cleanup_s: float = 60.0  # ZAP-11: бюджет очистки §8 (отдельно от срока стадий, и за T_end)
     api_timeout_s: float = zap.API_TIMEOUT_S  # тайм-аут вызова ZAP API (≤ 10 с), урезается остатком
+    gate_end_s: float = (
+        egress.END_WAIT_S
+    )  # T-028 §28.7.4: CLOSED/quiesced после run/end (D_gate + 2)
 
 
 # Разрешение имени: (имя, срок, с) → IPv4 или None (неверное имя или ответ, ошибка сокета, не одна
@@ -215,8 +230,11 @@ class _Run:
     progress: Callable[[int, int], None]
     t_end: float  # абсолютный срок прогона (§9)
     work_end: float  # T_end − R_clean: срок всех стадий до очистки (§19.4)
+    gate: egress.GateRun
+    binding: GateBinding
     done: int = 0
     journal: list[zap.SentRequest] = field(default_factory=list)
+    attempts: list[egress.StepAttempt] = field(default_factory=list)  # шаги с разрешением
     snapshot: obs.Snapshot | None = None  # ред. 4 §5: строится один раз после §5
 
     @property
@@ -236,6 +254,7 @@ class HttpRunner:
         *,
         zap_host: str,
         zap_api: Callable[[str], zap.ZapApi],
+        gate_client: Callable[[str], egress.GateClient],
         retire: Callable[[], None],
         engine_version: str,
         zap_port: int = zap.ZAP_PORT,
@@ -247,6 +266,7 @@ class HttpRunner:
         self._clock = clock
         self._zap_host = zap_host
         self._zap_api = zap_api  # IPv4 web-zap из билета → клиент API (без перенаправлений)
+        self._gate_client = gate_client  # IPv4 gate в ctl-net из билета → клиент управления
         self._retire = retire  # `ZapClearance.retire` (Q16)
         self._engine_version = engine_version  # заголовок снимка = `ping.engine_version` (§8.1)
         self._zap_port = zap_port
@@ -261,12 +281,17 @@ class HttpRunner:
     ) -> RunReport | Unproven:
         total = len(job.route_ids)
         plan, address, zap_address = ticket.plan, ticket.stand_address, ticket.zap_address
+        binding = ticket.gate
         if (
             plan is None
             or address is None
             or zap_address is None
+            or binding is None
             or not _ipv4(address)
             or not _ipv4(zap_address)
+            or not _ipv4(binding.ctl_address)
+            or not _ipv4(binding.proxy_address)
+            or binding.stand_port != plan.port
             or plan.audit_id != str(job.audit_id)
             or plan.plan_digest != job.plan_digest
             or plan.stand_id != job.stand_id
@@ -283,6 +308,14 @@ class HttpRunner:
             return RunReport(State.FAILED, ResultError.INTERNAL, total, 0)
         start = self._clock()
         t_end = start + self._limits.total_timeout_s
+        gate_run = egress.GateRun(
+            self._gate_client(binding.ctl_address),
+            boot=binding.boot,
+            target=f"{address}:{plan.port}",
+            end_wait_s=self._limits.gate_end_s,
+            clock=self._clock,
+            sleep=self._sleep,
+        )
         run = _Run(
             job,
             plan,
@@ -292,6 +325,8 @@ class HttpRunner:
             progress,
             t_end,
             t_end - self._limits.clean_reserve_s,
+            gate_run,
+            binding,
         )
         if stop.is_set():
             return RunReport(State.STOPPED, None, total, 0)
@@ -302,6 +337,9 @@ class HttpRunner:
             return RunReport(State.FAILED, before, total, 0)
         if stop.is_set():
             return RunReport(State.STOPPED, None, total, 0)  # к ZAP и стенду не обращались
+        begun = self._gate_begin(run)
+        if begun is not None:
+            return RunReport(State.FAILED, begun, total, 0)  # к ZAP и стенду не обращались
         try:
             api = zap.StageApi(self._zap_api(zap_address), self._clock, self._limits.api_timeout_s)
             analyzer = zap.ZapAnalyzer(
@@ -309,14 +347,17 @@ class HttpRunner:
                 stand=address,
                 port=plan.port,
                 host=plan.host,
+                upstream=(binding.proxy_address, egress.GATE_PROXY_PORT),
                 sleep=self._sleep,
                 clock=self._clock,
                 poll_s=self._limits.poll_s,
             )
             state, error = self._audit(run, analyzer, api)
         except zap.ZapUnprovenError as exc:
+            self._gate_close_quietly(run)
             return self._unproven(run, str(exc))
         except Exception as exc:  # Q16 п. 9: состояние ZAP и обменов не определено
+            self._gate_close_quietly(run)
             return self._unproven(run, type(exc).__name__)
         snapshot = run.snapshot if state is State.COMPLETED else None
         if state is State.COMPLETED and snapshot is None:  # недостижимо: COMPLETED — после снимка
@@ -339,15 +380,21 @@ class HttpRunner:
         отправка + D_drain (`_steps`); очистка — собственный бюджет `cleanup_s` от её начала, даже
         если срок стадий исчерпан (§19.4)."""
         api.limit(run.work_end)
+        outcome: Outcome | None
         try:
             analyzer.init()
         except zap.AnalysisFailedError:
             log.warning("job %s: zap initialization failed", run.job.audit_id)
-            outcome: Outcome = (State.FAILED, ResultError.ANALYSIS_FAILED)  # запросов не было
+            outcome = State.FAILED, ResultError.ANALYSIS_FAILED  # запросов не было
         except zap.DeadlineExceededError:
             outcome = State.FAILED, ResultError.TIMEOUT  # запросов к стенду не было
         else:
-            outcome = self._steps(run, analyzer, api) or self._analyze(run, analyzer, api)
+            outcome = self._steps(run, analyzer, api)
+        gate = self._gate_finish(run)  # всегда после шагов: run/end, quiesced, учёт, О1–О6
+        if gate is not None and (gate[1] is ResultError.ANALYSIS_FAILED or outcome is None):
+            outcome = gate  # нарушение целостности важнее исхода шагов; иначе О2–О4
+        if outcome is None:
+            outcome = self._analyze(run, analyzer, api)
         api.limit(self._clock() + self._limits.cleanup_s)
         analyzer.cleanup()  # прекращение доказано для всего журнала (§6, §8)
         if outcome[0] is State.COMPLETED and self._clock() >= run.t_end:
@@ -370,9 +417,25 @@ class HttpRunner:
                 return State.STOPPED, None
             if run.work_end - self._clock() <= 0:
                 return State.FAILED, ResultError.TIMEOUT
+            try:  # своё разрешение на шаг; без него запрос не отправляется (§28.7.4)
+                permit = run.gate.permit(step.ordinal, step.method, step.path)
+            except egress.BootChangedError:
+                log.warning(
+                    "job %s: gate boot changed before step %d", run.job.audit_id, step.ordinal
+                )
+                return State.FAILED, ResultError.AREA_CHANGED
+            except egress.GateError as exc:
+                log.warning(
+                    "job %s: no gate permit for step %d (%s)",
+                    run.job.audit_id,
+                    step.ordinal,
+                    type(exc).__name__,
+                )
+                return State.FAILED, ResultError.ANALYSIS_FAILED
             request = (
                 f"{step.method} http://{authority}{step.path} HTTP/1.1\r\nHost: {authority}\r\n"
-                f"User-Agent: {USER_AGENT}\r\nAccept: */*\r\nConnection: close\r\n\r\n"
+                f"User-Agent: {USER_AGENT}\r\nAccept: */*\r\nX-NT-Permit: {permit.token}\r\n"
+                "Connection: close\r\n\r\n"
             ).encode("ascii")
             sent_at: list[float] = []
             code: int | None = None
@@ -391,6 +454,11 @@ class HttpRunner:
                 timed_out = run.work_end - self._clock() <= 0
                 error = ResultError.TIMEOUT if timed_out else ResultError.STEP_FAILED
                 failure = State.FAILED, error
+            if sent_at:
+                run.gate.sent_with_permit = True  # токен мог дойти до gate: обмен мог начаться
+            run.attempts.append(
+                egress.StepAttempt(step.ordinal, permit.permit_id, bool(sent_at), code)
+            )
             if sent_at:  # `sendall` начат: запрос в журнале, запись ZAP обязательна
                 entry = zap.SentRequest(step.ordinal, step.method, step.path, step.template, code)
                 run.journal.append(entry)
@@ -398,6 +466,9 @@ class HttpRunner:
                 api.limit(drain_end)
                 analyzer.await_record(entry, drain_end)
                 api.limit(run.work_end)
+            revoked = self._gate_revoke(run, permit)
+            if failure is None and revoked is not None:
+                failure = revoked
             if failure is not None:
                 if failure[1] is ResultError.STEP_FAILED:
                     log.warning("job %s: step %d failed", run.job.audit_id, step.ordinal)
@@ -407,6 +478,76 @@ class HttpRunner:
             if code == 504:  # §5 п. 7: тайм-аут прокси неотличим от ответа стенда
                 log.warning("job %s: step %d proxy timeout", run.job.audit_id, step.ordinal)
                 return State.FAILED, ResultError.STEP_FAILED
+        return None
+
+    # --- gate (T-028 §28.7.3–§28.7.5) ---------------------------------------------------------
+
+    def _gate_begin(self, run: _Run) -> ResultError | None:
+        """`run/begin`: иной `boot` — `AREA_CHANGED`, иной отказ или нет ответа — `ANALYSIS_FAILED`
+        (прогон, возможно открытый без ответа, закрывается попыткой `run/end`)."""
+        try:
+            run.gate.begin()
+        except egress.BootChangedError:
+            log.warning("job %s: gate boot differs from the ticket", run.job.audit_id)
+            return ResultError.AREA_CHANGED
+        except egress.GateError as exc:
+            log.warning("job %s: gate run/begin failed (%s)", run.job.audit_id, exc)
+            self._gate_close_quietly(run)
+            return ResultError.ANALYSIS_FAILED
+        return None
+
+    def _gate_close_quietly(self, run: _Run) -> None:
+        """Попытка закрыть прогон в gate без решения об итоге (прогон уже не будет успешным)."""
+        if run.gate.ended:
+            return
+        try:
+            run.gate.end()
+        except Exception:  # только попытка; итог определяется вызывающим
+            log.warning("job %s: gate run/end attempt failed", run.job.audit_id)
+
+    def _gate_revoke(self, run: _Run, permit: egress.Permit) -> Outcome | None:
+        """Отзыв разрешения шага после записи ZAP: разрешение не может быть использовано позже.
+        Нет ответа или состояние не конечное — прогон прекращается (решение — `_gate_finish`)."""
+        try:
+            state = run.gate.revoke(permit)
+        except egress.BootChangedError:
+            return State.FAILED, ResultError.AREA_CHANGED
+        except egress.GateError:
+            return State.FAILED, ResultError.ANALYSIS_FAILED
+        if state not in egress.FINAL_STATES:
+            log.warning("job %s: gate permit not final after step", run.job.audit_id)
+            return State.FAILED, ResultError.ANALYSIS_FAILED
+        return None
+
+    def _gate_finish(self, run: _Run) -> Outcome | None:
+        """`run/end`, `quiesced`, учёт и исход шагов (§28.7.4, §28.7.5). None — каждый шаг О1
+        (коды стенда по учёту переносятся в журнал: запись ZAP шага обязана нести их же).
+        Прекращение или учёт не доказаны после отправки с разрешением — `ZapUnprovenError` (О6)."""
+        gate, sent = run.gate, run.gate.sent_with_permit
+        if not gate.end():
+            if sent:
+                raise zap.ZapUnprovenError("gate: termination not proven")
+            return State.FAILED, ResultError.ANALYSIS_FAILED
+        try:
+            read, problems = gate.ledger()
+        except (egress.GateError, KeyError, TypeError, ValueError):
+            read, problems = None, ["ledger-unavailable"]
+        if problems or read is None:
+            log.warning("job %s: gate ledger incomplete (%s)", run.job.audit_id, problems[0])
+            if sent:
+                raise zap.ZapUnprovenError("gate: ledger incomplete")
+            return State.FAILED, ResultError.ANALYSIS_FAILED
+        verdicts = egress.classify(read.events, run.attempts, run.binding.stand_mac)
+        for v in verdicts:
+            if v.cls is not None:
+                log.info("job %s: step %d gate %s (%s)", run.job.audit_id, v.ordinal, v.cls, v.why)
+        classes = {v.cls for v in verdicts}
+        if egress.StepClass.INTEGRITY in classes:
+            return State.FAILED, ResultError.ANALYSIS_FAILED
+        if classes & {egress.StepClass.O2, egress.StepClass.O3, egress.StepClass.O4}:
+            return State.FAILED, ResultError.STEP_FAILED
+        status = {v.ordinal: v.status for v in verdicts if v.cls is egress.StepClass.O1}
+        run.journal = [dataclasses.replace(e, code=status[e.step]) for e in run.journal]
         return None
 
     def _analyze(self, run: _Run, analyzer: zap.ZapAnalyzer, api: zap.StageApi) -> Outcome:
@@ -488,12 +629,9 @@ class HttpRunner:
     # --- DNS --------------------------------------------------------------------------------------
 
     def _dns(self, run: _Run) -> ResultError | None:
-        """Имена стенда и web-zap → адреса билета (§3, §4.1 п. 1)."""
-        for name, expected in ((run.plan.host, run.stand), (self._zap_host, run.zap_address)):
-            error = self._dns_check(name, expected, run.work_end)
-            if error is not None:
-                return error
-        return None
+        """Имя web-zap → адрес билета (§3, §4.1 п. 1). Имя стенда не разрешается: исполнитель вне
+        `stand-net` (AG-06), стенд — только через gate по адресу из билета."""
+        return self._dns_check(self._zap_host, run.zap_address, run.work_end)
 
     def _dns_check(self, name: str, expected: str, end: float) -> ResultError | None:
         """None — адрес подтверждён в срок; `TIMEOUT` — срок исчерпан до ответа DNS или после

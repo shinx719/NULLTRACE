@@ -18,8 +18,14 @@ import unittest
 from pathlib import Path
 from typing import Any, ClassVar
 
+from nulltrace_webcore.gateledger import (
+    await_quiesced,
+    confirm_quiesced,
+    read_ledger,
+    verify_ledger,
+)
+
 from nulltrace_gate.proxy import Limits
-from nulltrace_gate.verify import await_quiesced, confirm_quiesced, read_ledger, verify_ledger
 from tests.harness import Gate, Stand, op
 from tests.test_service import Base
 

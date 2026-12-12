@@ -9,14 +9,14 @@ import select
 import socket
 import threading
 import time
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from typing import Any
 
 import pytest
 
 from nulltrace_webexec import zap
 from nulltrace_webexec.zap import Redirect, SentRequest, StepObs, ZapAnalyzer
-from tests.fakezap import ORIGIN, PORT, STAND, FakeZap, alert, message, proxied, service
+from tests.fakezap import GATE, ORIGIN, PORT, STAND, FakeZap, alert, message, proxied, service
 
 KEY = "k" * 40
 TEMPLATES = ("/", "/items/{id:int}", "/about")
@@ -37,7 +37,9 @@ class Clock:
 
 def analyzer(fz: FakeZap, clock: Clock | None = None) -> ZapAnalyzer:
     c = clock or Clock()
-    return ZapAnalyzer(fz, stand=STAND, port=PORT, host="catalog", sleep=c.sleep, clock=c)
+    return ZapAnalyzer(
+        fz, stand=STAND, port=PORT, host="catalog", upstream=GATE, sleep=c.sleep, clock=c
+    )
 
 
 def sent(
@@ -231,6 +233,42 @@ def test_init_order_timeout_session_and_scope() -> None:
     scope = dict(fz.calls)["context/action/includeInContext"]
     assert scope == {"contextName": "nulltrace", "regex": r"^http://172\.30\.0\.2:8080/.*$"}
     assert dict(fz.calls)["pscan/action/setScanOnlyInScope"] == {"onlyInScope": "true"}
+
+
+def test_init_sets_and_reads_back_gate_upstream() -> None:
+    """§4.1 п. 6: upstream-прокси — gate; настройка проверяется обратным чтением до сессии."""
+    fz = FakeZap()
+    session(fz)
+    analyzer(fz).init()
+    calls = fz.paths()
+    assert dict(fz.calls)["network/action/setHttpProxy"] == {"host": GATE[0], "port": "3128"}
+    assert dict(fz.calls)["network/action/setHttpProxyEnabled"] == {"enabled": "true"}
+    for read in ("getHttpProxy", "isHttpProxyEnabled", "getHttpProxyExclusions"):
+        assert calls.index(f"network/view/{read}") < calls.index("core/action/newSession")
+
+
+@pytest.mark.parametrize(
+    "spoil",
+    [
+        lambda f: setattr(f, "proxy", {"host": "172.31.0.9", "port": 3128}),
+        lambda f: setattr(f, "proxy", {"host": GATE[0], "port": 3129}),
+        lambda f: setattr(f, "proxy_enabled", "false"),
+        lambda f: setattr(f, "proxy_exclusions", [".*"]),
+    ],
+)
+def test_init_fails_when_upstream_not_applied(spoil: Callable[[FakeZap], None]) -> None:
+    """Сброс или подмена настройки прокси (тестовый вызов API в обход исполнителя) — отказ до
+    сессии и запросов к стенду (§28.7.8 негатив 9)."""
+    fz = FakeZap()
+
+    def hook(f: FakeZap, path: str, _a: dict[str, str]) -> None:
+        if path.startswith("network/view/"):
+            spoil(f)
+
+    fz.hooks.append(hook)
+    with pytest.raises(zap.AnalysisFailedError, match="upstream"):
+        analyzer(fz).init()
+    assert "core/action/newSession" not in fz.paths()
 
 
 def test_init_fails_when_timeout_not_applied() -> None:
@@ -669,7 +707,9 @@ def test_collect_deadline_inside_is_deadline_not_analysis_failed() -> None:
     fz, clock = FakeZap(), Clock()
     session(fz)
     api = staged(fz, clock, end=100.0)
-    an = ZapAnalyzer(api, stand=STAND, port=PORT, host="catalog", sleep=clock.sleep, clock=clock)
+    an = ZapAnalyzer(
+        api, stand=STAND, port=PORT, host="catalog", upstream=GATE, sleep=clock.sleep, clock=clock
+    )
     for entry in JOURNAL:
         an.await_record(entry, stop_at=5.0)
     calls = len(fz.calls)
@@ -684,7 +724,9 @@ def test_init_deadline_is_deadline_not_analysis_failed() -> None:
     fz, clock = FakeZap(), Clock()
     fz.hooks.append(tick(clock, 1.0))
     api = staged(fz, clock, end=2.5)
-    an = ZapAnalyzer(api, stand=STAND, port=PORT, host="catalog", sleep=clock.sleep, clock=clock)
+    an = ZapAnalyzer(
+        api, stand=STAND, port=PORT, host="catalog", upstream=GATE, sleep=clock.sleep, clock=clock
+    )
     with pytest.raises(zap.DeadlineExceededError):
         an.init()
     assert "core/action/newSession" not in fz.paths()
@@ -694,7 +736,9 @@ def test_drain_and_cleanup_budget_exhausted_are_unproven() -> None:
     fz, clock = FakeZap(), Clock()
     fz.hooks.append(tick(clock, 1.0))
     api = staged(fz, clock, end=1.5)
-    an = ZapAnalyzer(api, stand=STAND, port=PORT, host="catalog", sleep=clock.sleep, clock=clock)
+    an = ZapAnalyzer(
+        api, stand=STAND, port=PORT, host="catalog", upstream=GATE, sleep=clock.sleep, clock=clock
+    )
     with pytest.raises(zap.ZapUnprovenError):
         an.await_record(JOURNAL[0], stop_at=1.5)  # срок D_drain — не доказано
     api.limit(clock.t + 2.5)

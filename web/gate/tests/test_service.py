@@ -23,10 +23,11 @@ import time
 import unittest
 from typing import Any, ClassVar
 
+from nulltrace_webcore.gateledger import outcome, read_ledger, verify_ledger
+
 from nulltrace_gate.core import GateCore, GateError
 from nulltrace_gate.netinfo import upstream_sockets
 from nulltrace_gate.proxy import Limits
-from nulltrace_gate.verify import outcome, read_ledger, verify_ledger
 from tests.harness import Gate, Stand, op
 
 

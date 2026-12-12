@@ -29,8 +29,16 @@ from nulltrace_webcore import protocol as p
 from nulltrace_webexec import runner as r
 from nulltrace_webexec import zap
 from nulltrace_webexec.dispatch import handle_raw
-from nulltrace_webexec.engine import EngineConfig, RunReport, Ticket, Unproven, WebEngine
+from nulltrace_webexec.engine import (
+    EngineConfig,
+    GateBinding,
+    RunReport,
+    Ticket,
+    Unproven,
+    WebEngine,
+)
 from nulltrace_webexec.stand import PlannedRequest, VerifiedPlan
+from tests.fakegate import BOOT, STAND_MAC, FakeGate
 from tests.fakezap import FakeZap, alert, proxied
 from tests.test_engine import make_job, op, rt, submit
 
@@ -40,12 +48,16 @@ FAST = r.RunnerLimits(
     request_timeout_s=1.0, pause_s=0.05, poll_s=0.05, dns_timeout_s=0.5, drain_s=1.0
 )
 OK = b"HTTP/1.0 200 OK\r\nContent-Length: 2\r\n\r\nok"
+DENIED = b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+SYNTHETIC = b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
 
 
 class Stand:
     """Прокси web-zap со стендом за ним: записывает запросы; `reply(head) -> bytes | None` (None —
     не отвечать, ждать закрытия клиентом). Завершённый обмен записывается в `zap` (если `record`);
-    `late` — код записи, которую ZAP сделал бы по своему тайм-ауту после закрытия клиентом (E7)."""
+    `late` — код записи, которую ZAP сделал бы по своему тайм-ауту после закрытия клиентом (E7).
+    Между ZAP и стендом — поддельный gate (`gate`): без допуска по токену стенд не вызывается,
+    ответ — 403 gate (T-028 §28.7.3); `hits` — запросы, дошедшие до стенда."""
 
     def __init__(self, reply: Callable[[bytes], bytes | None] = lambda _h: OK) -> None:
         self.reply = reply
@@ -57,6 +69,10 @@ class Stand:
         self.requests: list[bytes] = []
         self.events: list[str] = []
         self.closed_by_client = threading.Event()
+        self.gate = FakeGate()
+        self.hits = 0
+        self.replays = 0
+        self.replayed: list[str | None] = []
         self._ids = itertools.count(1)
         self._srv = socket.create_server((LOCAL, 0))
         self._srv.settimeout(0.1)
@@ -83,7 +99,24 @@ class Stand:
                     head += chunk
                 self.requests.append(head)
                 self.events.append("request " + head.split(b" ")[1].decode() if head else "empty")
+                pid = self.gate.admit(head) if b"\r\n\r\n" in head else None
+                for _ in range(self.replays):  # повтор ZAP тем же запросом (тот же токен)
+                    self.replayed.append(self.gate.admit(head))
+                if pid is None:  # gate: отказ без соединения (403) или стенд недоступен (502)
+                    code = 502 if self.gate.connect_failed else 403
+                    with suppress(OSError):
+                        conn.sendall(SYNTHETIC if code == 502 else DENIED)
+                    self._log(head, code)
+                    continue
+                self.hits += 1
+                if self.gate.no_response:  # обрыв стенда до ответа: синтетический 502 gate
+                    self.gate.finish(pid, None, 0)
+                    with suppress(OSError):
+                        conn.sendall(SYNTHETIC)
+                    self._log(head, 502)
+                    continue
                 answer = self.reply(head)
+                self.gate.finish(pid, _status(answer) if answer is not None else None, 2)
                 if answer is None:  # не отвечать: ждать закрытия клиентом
                     try:
                         if conn.recv(1) == b"":
@@ -149,7 +182,10 @@ def snapshot(job: p.Job, port: int, paths: tuple[tuple[str, str], ...] | None = 
             for i, (rid, (m, path)) in enumerate(zip(job.route_ids, paths, strict=True))
         ),
     )
-    return Ticket("a" * 32, "s", stand_address=LOCAL, plan=plan, zap_address=LOCAL)
+    gate = GateBinding(
+        ctl_address=LOCAL, proxy_address=LOCAL, boot=BOOT, stand_port=port, stand_mac=STAND_MAC
+    )
+    return Ticket("a" * 32, "s", stand_address=LOCAL, plan=plan, zap_address=LOCAL, gate=gate)
 
 
 class Sockets:
@@ -199,13 +235,16 @@ def build(
     resolve: r.Resolver | None = None,
     new_socket: r.SocketFactory | None = None,
     retire: Callable[[], None] | None = None,
+    gate: FakeGate | None = None,
 ) -> r.HttpRunner:
+    fake_gate = gate if gate is not None else FakeGate()
     return cls(
         limits,
         resolve=resolve or (lambda _n, _t: LOCAL),
         new_socket=new_socket or Sockets(),
         zap_host=ZAP_HOST,
         zap_api=lambda _address: api if api is not None else FakeZap(),
+        gate_client=lambda _address: fake_gate,
         retire=retire or Retire(),
         engine_version=ENGINE,
         zap_port=port,
@@ -226,6 +265,7 @@ def make_runner(
         limits,
         port=s.port,
         api=s.zap,
+        gate=s.gate,
         resolve=resolve or fixed,
         new_socket=sockets,
         retire=retire,
@@ -260,7 +300,8 @@ def test_completed_requests_only_planned_paths_via_proxy(stand: Stand) -> None:
     assert lines == [f"GET {origin}/ HTTP/1.1".encode(), f"HEAD {origin}/p/4 HTTP/1.1".encode()]
     assert all(f"Host: {LOCAL}:{stand.port}\r\n".encode() in h for h in stand.requests)
     assert all(b"Connection: close\r\n" in h for h in stand.requests)
-    assert asked == ["stand-catalog", ZAP_HOST, "stand-catalog", ZAP_HOST]  # DNS до и после
+    assert asked == [ZAP_HOST, ZAP_HOST]  # DNS до и после; имя стенда не разрешается (AG-06)
+    assert stand.hits == 2 and stand.gate.exchanges == 2  # одно разрешение — одно обращение
     assert sessions(stand.zap) == 2  # §4.1 и очистка §8
     assert sockets.all_closed() and retire.calls == 0
 
@@ -335,7 +376,7 @@ def test_snapshot_mismatch_is_internal_without_network(
 # --- DNS-привязка -------------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("wrong", ["stand-catalog", ZAP_HOST])
+@pytest.mark.parametrize("wrong", [ZAP_HOST])
 def test_dns_mismatch_before_run_no_zap_no_requests(stand: Stand, wrong: str) -> None:
     job = make_job()
     runner, sockets, _, _ = make_runner(
@@ -361,7 +402,7 @@ def test_dns_unresolved_before_run_no_requests(stand: Stand) -> None:
 
 
 def test_dns_changed_during_run(stand: Stand) -> None:
-    answers = iter([LOCAL, LOCAL, "172.20.0.9"])
+    answers = iter([LOCAL, "172.20.0.9"])
     job = make_job()
     runner = make_runner(stand, resolve=lambda _n, _t: next(answers))[0]
     report, _ = run(runner, job, snapshot(job, stand.port))
@@ -455,7 +496,7 @@ def test_read_limit_stops_reading_keeps_status() -> None:
                 received.append(code)
                 return code
 
-        runner = build(limits, cls=Spy, port=s.port, api=s.zap, new_socket=sockets)
+        runner = build(limits, cls=Spy, port=s.port, api=s.zap, gate=s.gate, new_socket=sockets)
         report, _ = run(runner, job, snapshot(job, s.port))
         assert isinstance(report, RunReport)
         assert report.state is p.State.COMPLETED and received == [200]
@@ -716,7 +757,9 @@ class Clearance:
 
 def engine_for(s: Stand, limits: r.RunnerLimits = FAST) -> tuple[WebEngine, Sockets, Clearance]:
     sockets, clearance = Sockets(), Clearance()
-    runner = build(limits, port=s.port, api=s.zap, new_socket=sockets, retire=clearance.retire)
+    runner = build(
+        limits, port=s.port, api=s.zap, gate=s.gate, new_socket=sockets, retire=clearance.retire
+    )
 
     def traced(job: p.Job, ticket: Ticket, stop: threading.Event, progress: Any) -> Any:
         outcome = runner(job, ticket, stop, progress)
@@ -967,7 +1010,9 @@ def test_stop_after_connect_before_send(stand: Stand) -> None:
 
     job = make_job()
     sockets = PendingSockets(real=True)
-    runner = build(cls=StopOnConnect, port=stand.port, api=stand.zap, new_socket=sockets)
+    runner = build(
+        cls=StopOnConnect, port=stand.port, api=stand.zap, gate=stand.gate, new_socket=sockets
+    )
     report, _ = run(runner, job, snapshot(job, stand.port), stop)
     assert report == RunReport(p.State.STOPPED, None, 2, 0)
     assert sockets.all_closed()
@@ -1004,7 +1049,9 @@ def test_deadline_covers_dns_before(stand: Stand) -> None:
     seen: list[float] = []
     job = make_job()
     limits = dns_limits(total_timeout_s=0.3, dns_timeout_s=2)
-    runner = build(limits, port=stand.port, api=stand.zap, resolve=slow_dns([5, 0], seen))
+    runner = build(
+        limits, port=stand.port, api=stand.zap, gate=stand.gate, resolve=slow_dns([5, 0], seen)
+    )
     report, _ = run(runner, job, snapshot(job, stand.port))
     assert report == RunReport(p.State.FAILED, p.ResultError.TIMEOUT, 2, 0)
     assert seen[0] <= 0.3 + 1e-6 and stand.requests == []
@@ -1014,10 +1061,16 @@ def test_no_completed_after_deadline_in_dns_after(stand: Stand) -> None:
     seen: list[float] = []
     job = make_job()
     limits = dns_limits(total_timeout_s=1.0, dns_timeout_s=5)
-    runner = build(limits, port=stand.port, api=stand.zap, resolve=slow_dns([0, 0, 5, 0], seen))
+    runner = build(
+        limits,
+        port=stand.port,
+        api=stand.zap,
+        gate=stand.gate,
+        resolve=slow_dns([0, 5], seen),
+    )
     report, _ = run(runner, job, snapshot(job, stand.port))
     assert report == RunReport(p.State.FAILED, p.ResultError.TIMEOUT, 2, 2)
-    assert seen[2] <= 1.0 + 1e-6
+    assert seen[1] <= 1.0 + 1e-6
 
 
 def refused_dns(seen: list[float]) -> r.Resolver:
@@ -1035,7 +1088,9 @@ def test_refused_dns_under_capped_budget_is_area_changed(stand: Stand) -> None:
     seen: list[float] = []
     job = make_job()
     limits = dns_limits(total_timeout_s=0.5, dns_timeout_s=2)
-    runner = build(limits, port=stand.port, api=stand.zap, resolve=refused_dns(seen))
+    runner = build(
+        limits, port=stand.port, api=stand.zap, gate=stand.gate, resolve=refused_dns(seen)
+    )
     report, _ = run(runner, job, snapshot(job, stand.port))
     assert report == RunReport(p.State.FAILED, p.ResultError.AREA_CHANGED, 2, 0)
     assert seen[0] <= 0.5 + 1e-6 and stand.requests == []
@@ -1046,7 +1101,9 @@ def test_dns_timeout_with_full_budget_is_area_changed(stand: Stand) -> None:
     seen: list[float] = []
     job = make_job()
     limits = dns_limits(total_timeout_s=10, dns_timeout_s=0.1)
-    runner = build(limits, port=stand.port, api=stand.zap, resolve=slow_dns([5], seen))
+    runner = build(
+        limits, port=stand.port, api=stand.zap, gate=stand.gate, resolve=slow_dns([5], seen)
+    )
     report, _ = run(runner, job, snapshot(job, stand.port))
     assert report == RunReport(p.State.FAILED, p.ResultError.AREA_CHANGED, 2, 0)
     assert seen == [0.1] and stand.requests == []
@@ -1070,7 +1127,11 @@ def test_deadline_caps_pause(stand: Stand) -> None:
     job = make_job()
     limits = dns_limits(total_timeout_s=0.6, pause_s=5)
     started = time.monotonic()
-    report, _ = run(build(limits, port=stand.port, api=stand.zap), job, snapshot(job, stand.port))
+    report, _ = run(
+        build(limits, port=stand.port, api=stand.zap, gate=stand.gate),
+        job,
+        snapshot(job, stand.port),
+    )
     assert report == RunReport(p.State.FAILED, p.ResultError.TIMEOUT, 2, 1)
     assert time.monotonic() - started < 2
 

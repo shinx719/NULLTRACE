@@ -13,7 +13,9 @@
 - `WEB_EXECUTOR_MANIFEST` — доверенный манифест (по умолчанию `/etc/nulltrace-web/manifest.json`);
 - `WEB_EXECUTOR_ATTEST_DIR` — каталог подтверждений (по умолчанию `/run/nulltrace-attest`);
 - `WEB_EXECUTOR_ZAP_HOST` — имя web-zap в сети области (по умолчанию `zap-proxy`; T-028);
-- `WEB_EXECUTOR_ZAP_KEY_FILE` — ключ API ZAP области (по умолчанию `/run/secrets/zap_api_key`).
+- `WEB_EXECUTOR_ZAP_KEY_FILE` — ключ API ZAP области (по умолчанию `/run/secrets/zap_api_key`);
+- `WEB_EXECUTOR_GATE_KEY_FILE` — ключ управления gate (по умолчанию `/run/secrets/gate_key`; T-028
+  §28.7.3). Адреса gate — только из потреблённого билета `area-ticket/2`.
 
 T-028 §19.1: экземпляр стартует в состоянии «ZAP не доказан» (`ping.available: false`); снятие —
 только по `area-zap-clear/1` этого экземпляра (`zapstate.ZapClearance`, фоновый опрос). Шаг 3 §15:
@@ -35,9 +37,9 @@ from types import FrameType
 from nulltrace_webcore.manifest import ManifestError
 from nulltrace_webcore.protocol import ID_RE
 
-from nulltrace_webexec import zap
+from nulltrace_webexec import egress, zap
 from nulltrace_webexec.engine import EngineConfig, WebEngine
-from nulltrace_webexec.gate import AreaGate, TicketVerifier, netns_isolated, own_ipv4
+from nulltrace_webexec.gate import AreaGate, TicketVerifier, netns_isolated, own_ipv4s
 from nulltrace_webexec.instance_lock import InstanceLock, InstanceLockError
 from nulltrace_webexec.lifecycle import finish_shutdown
 from nulltrace_webexec.runner import HttpRunner, resolve_a
@@ -50,6 +52,7 @@ DEFAULT_MANIFEST = "/etc/nulltrace-web/manifest.json"
 DEFAULT_ATTEST_DIR = "/run/nulltrace-attest"
 DEFAULT_ZAP_HOST = "zap-proxy"
 DEFAULT_ZAP_KEY_FILE = "/run/secrets/zap_api_key"
+DEFAULT_GATE_KEY_FILE = "/run/secrets/gate_key"
 ENGINE_VERSION = "web-executor-0.2.0"
 POLICY_VERSIONS = ("web-policy/1",)
 # Q17 (T-028 §24.2): срок ожидания подтверждения остановки, не гарантия физической остановки;
@@ -87,6 +90,13 @@ def main() -> int:
     except (OSError, ValueError) as exc:
         log.error("zap api key not loaded: %s", type(exc).__name__)
         return 2
+    try:
+        gate_key = egress.load_key(
+            os.environ.get("WEB_EXECUTOR_GATE_KEY_FILE", DEFAULT_GATE_KEY_FILE)
+        )
+    except (OSError, ValueError) as exc:
+        log.error("gate key not loaded: %s", type(exc).__name__)
+        return 2
 
     lock = InstanceLock(socket_path.parent)
     try:
@@ -121,13 +131,14 @@ def main() -> int:
         stand_id=stand_id,
         manifest_digest=stand.manifest_digest,
         instance=instance,
-        own_address=own_ipv4,  # актуальный адрес при каждой проверке (V2-08)
+        own_addresses=own_ipv4s,  # актуальные адреса при каждой проверке (V2-08)
         netns_ok=netns_isolated,
     )
     # T-028 шаг 3: шаги — через web-zap по адресу из билета; не доказано — `retire` (Q16)
     runner = HttpRunner(
         zap_host=zap_host,
         zap_api=lambda address: zap.HttpZapApi(address, zap_key),
+        gate_client=lambda address: egress.GateClient(address, gate_key),  # адрес — из билета /2
         retire=clearance.retire,
         engine_version=ENGINE_VERSION,  # заголовок снимка наблюдений = `ping.engine_version`
     )

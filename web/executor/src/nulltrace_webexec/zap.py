@@ -71,6 +71,12 @@ ALLOWED_API_PATHS = frozenset(
         "core/view/alerts",
         "core/view/optionTimeoutInSecs",
         "core/action/setOptionTimeoutInSecs",
+        # T-028 §4.1 п. 6, §28.7.8 п. 6: upstream-прокси web-zap — gate (`zap-net.gate`:3128).
+        "network/action/setHttpProxy",
+        "network/action/setHttpProxyEnabled",
+        "network/view/getHttpProxy",
+        "network/view/isHttpProxyEnabled",
+        "network/view/getHttpProxyExclusions",
         "core/action/newSession",
         "context/action/newContext",
         "context/action/includeInContext",
@@ -682,12 +688,16 @@ class ZapAnalyzer:
         stand: str,
         port: int,
         host: str,
+        upstream: tuple[str, int],
         sleep: Callable[[float], None] = time.sleep,
         clock: Callable[[], float] = time.monotonic,
         poll_s: float = POLL_S,
     ) -> None:
         if not _canonical_ipv4(stand) or not 1 <= port <= 65535:
             raise ValueError("stand: ожидается IPv4 в канонической записи и порт")
+        if not _canonical_ipv4(upstream[0]) or not 1 <= upstream[1] <= 65535:
+            raise ValueError("upstream: ожидается IPv4 gate в канонической записи и порт")
+        self._upstream = upstream
         self._api = api
         self._stand = stand
         self._port = port
@@ -707,14 +717,36 @@ class ZapAnalyzer:
     # --- §4.1 ---------------------------------------------------------------------------------
 
     def init(self) -> None:
-        """§4.1 пп. 2–5 (DNS п. 1 — Runner). Отказ — `AnalysisFailedError` (запросов к стенду не
-        было) или `ZapUnprovenError` (простой ZAP не доказан, §8)."""
+        """§4.1 пп. 2–6 (DNS п. 1 — Runner). Отказ — `AnalysisFailedError` (запросов к стенду не
+        было) или `ZapUnprovenError` (простой ZAP не доказан, §8).
+
+        п. 6 (T-028 §28.7.8): upstream-прокси — gate (`setHttpProxy`, `setHttpProxyEnabled`) и
+        обратное чтение: адрес и порт точно, включён, исключений нет. Обхода нет и без этой
+        настройки (у web-zap нет маршрута к стенду), но без неё шаг закончился бы 502 ZAP."""
         api = self._api
         try:
             check_engine(api)
             _ok(api.get("core/action/setOptionTimeoutInSecs", {"Integer": str(T_Z_S)}))
             if _field(api.get("core/view/optionTimeoutInSecs"), "TimeoutInSecs") != str(T_Z_S):
                 raise AnalysisFailedError("zap timeout option")
+            host, port = self._upstream
+            _ok(api.get("network/action/setHttpProxy", {"host": host, "port": str(port)}))
+            _ok(api.get("network/action/setHttpProxyEnabled", {"enabled": "true"}))
+            proxy = _field(api.get("network/view/getHttpProxy"), "getHttpProxy")
+            if (
+                not isinstance(proxy, dict)
+                or proxy.get("host") != host
+                or proxy.get("port") not in (port, str(port))
+                or any(proxy.get(k) not in ("", None) for k in ("realm", "username", "password"))
+            ):
+                raise AnalysisFailedError("zap upstream proxy")
+            if _field(api.get("network/view/isHttpProxyEnabled"), "isHttpProxyEnabled") != "true":
+                raise AnalysisFailedError("zap upstream proxy disabled")
+            if (
+                _field(api.get("network/view/getHttpProxyExclusions"), "getHttpProxyExclusions")
+                != []
+            ):
+                raise AnalysisFailedError("zap upstream proxy exclusions")
             clean_session(api, self._sleep)
             _ok(api.get("pscan/action/setEnabled", {"enabled": "true"}))
             _ok(api.get("pscan/action/enableAllScanners"))
