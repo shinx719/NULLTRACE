@@ -1,12 +1,16 @@
-"""Шлюз исполнителя: сверка задания, билет `area-ticket/1` и подтверждение области (§4, §7, §11.2).
+"""Шлюз исполнителя: сверка задания, билет `area-ticket/2` и подтверждение области (§4, §7, §11.2;
+T-028 §28.7.2).
 
 Каталог подтверждений смонтирован только для чтения; билет выпускает оператор (`area-check.sh arm`).
 Все операции — чтение небольших файлов с ограничением размера: под блокировкой движка нет сетевых и
 неограниченных по времени операций (review #5). Билет и подтверждение — только обычные файлы
 (`nulltrace_webcore.files.read_regular`: ссылка, FIFO, каталог — отказ; FIFO не блокирует
 движок; review #8).
-Свой адрес в сети области — актуальный IPv4 из таблицы локальных адресов ядра при каждой проверке
-(`own_ipv4`, V2-08), не кэш и не `/etc/hosts`.
+Свои адреса — актуальные IPv4 из таблицы локальных адресов ядра при каждой проверке (`own_ipv4s`,
+V2-08), не кэш и не `/etc/hosts`; с gate их ровно два: `zap-net.executor` и `ctl-net.executor`
+(§28.7.2 п. 6). Билет `/1` не принимается (совместимость fail-closed, §28.7.2 п. 5). `gate_boot`
+билета равен `gate_boot` подтверждения области (AG-04: подтверждение записано после сверки `boot`
+по журналу контейнера и `/v1/state`).
 
 `verify` — проверка без побочных эффектов, результат — снимок (`Ticket.snapshot`: SHA-256 файла
 билета и файла подтверждения). `consume` повторяет все проверки непосредственно перед запуском,
@@ -28,9 +32,9 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 from nulltrace_webcore.files import FileReadError, read_regular
 from nulltrace_webcore.protocol import Admit, ErrorCode, Job, loads_strict
-from nulltrace_webcore.ticket import AreaTicket, TicketError, file_digest, parse_ticket
+from nulltrace_webcore.ticket import GatedTicket, TicketError, file_digest, parse_ticket_v2
 
-from nulltrace_webexec.engine import Ticket
+from nulltrace_webexec.engine import GateBinding, Ticket
 
 if TYPE_CHECKING:
     from nulltrace_webexec.stand import VerifiedPlan
@@ -83,7 +87,7 @@ class TicketVerifier:
         stand_id: str,
         manifest_digest: str,
         instance: uuid.UUID,
-        own_address: Callable[[], str | None],
+        own_addresses: Callable[[], frozenset[str] | None],
         netns_ok: Callable[[], bool],
         now: Callable[[], float] = time.time,
     ) -> None:
@@ -92,7 +96,7 @@ class TicketVerifier:
         self._stand_id = stand_id
         self._manifest_digest = manifest_digest
         self._instance = instance
-        self._own_address = own_address
+        self._own_addresses = own_addresses
         self._netns_ok = netns_ok
         self._now = now
         self._used: dict[str, int] = {}  # ticket_id → expires_at
@@ -103,7 +107,19 @@ class TicketVerifier:
         if found is None:
             return UNCONFIRMED
         ticket, snapshot = found
-        return Ticket(ticket.ticket_id, snapshot, stand_address=ticket.stand_address)
+        return Ticket(
+            ticket.ticket_id,
+            snapshot,
+            stand_address=ticket.stand_address,
+            zap_address=ticket.zap_address,
+            gate=GateBinding(
+                ctl_address=ticket.gate_ctl_address,
+                proxy_address=ticket.gate_proxy_address,
+                boot=ticket.gate_boot,
+                stand_port=ticket.stand_port,
+                stand_mac=ticket.stand_mac,
+            ),
+        )
 
     def consume(self, ticket: Ticket, purpose: str, subject: tuple[str, str]) -> ErrorCode | None:
         """Повторная проверка непосредственно перед запуском и потребление **этого** снимка."""
@@ -130,7 +146,7 @@ class TicketVerifier:
             return True  # каталог не читается — fail-closed
         return any(n.startswith(MARKER_PREFIXES) for n in names)
 
-    def _load(self, purpose: str, subject: tuple[str, str]) -> tuple[AreaTicket, str] | None:
+    def _load(self, purpose: str, subject: tuple[str, str]) -> tuple[GatedTicket, str] | None:
         if self._markers_present():
             return None
         raw = _read_file(self._dir / f"{self._area}.ticket.json", MAX_TICKET_BYTES)
@@ -138,7 +154,7 @@ class TicketVerifier:
         if raw is None or attest is None:
             return None
         try:
-            ticket = parse_ticket(raw)
+            ticket = parse_ticket_v2(raw)
         except TicketError:
             return None
         now = self._now()
@@ -155,13 +171,13 @@ class TicketVerifier:
             or ticket.ticket_id in self._used
             or ticket.attestation_digest != file_digest(attest)
             or not self._attestation_ok(attest, ticket, now)
-            or ticket.executor_address != self._own_address()
+            or ticket.executor_addresses != self._own_addresses()
             or not self._netns_ok()
         ):
             return None
         return ticket, f"{file_digest(raw)}|{ticket.attestation_digest}"
 
-    def _attestation_ok(self, raw: bytes, ticket: AreaTicket, now: float) -> bool:
+    def _attestation_ok(self, raw: bytes, ticket: GatedTicket, now: float) -> bool:
         try:
             doc = loads_strict(raw.decode("utf-8"))
         except (UnicodeDecodeError, ValueError, RecursionError):
@@ -174,6 +190,7 @@ class TicketVerifier:
             and doc.get("area") == self._area
             and doc.get("manifest_digest") == self._manifest_digest
             and doc.get("fingerprint_digest") == ticket.fingerprint_digest
+            and doc.get("gate_boot") == ticket.gate_boot
             and checked is not None
             and expires is not None
             and checked - CLOCK_SKEW_S <= now <= checked + ATTEST_FRESH_S
@@ -181,13 +198,12 @@ class TicketVerifier:
         )
 
 
-def own_ipv4(proc: Path = Path("/proc")) -> str | None:
-    """Актуальный IPv4 исполнителя в сети области (V2-08): единственный локальный адрес вне
-    127.0.0.0/8.
+def own_ipv4s(proc: Path = Path("/proc")) -> frozenset[str] | None:
+    """Актуальные IPv4 исполнителя в сетях области (V2-08): все локальные адреса вне 127.0.0.0/8.
 
     Источник — таблица маршрутизации ядра своего сетевого пространства (`/proc/net/fib_trie`, записи
-    `/32 host LOCAL`), читается при каждой проверке. Нет адреса, адресов несколько или таблица не
-    прочитана — неопределённость, None (билет не принимается).
+    `/32 host LOCAL`), читается при каждой проверке. Нет адресов или таблица не прочитана —
+    неопределённость, None (билет не принимается); билет требует точного равенства множеств.
     """
     data = _read(proc / "net/fib_trie", 256 * 1024)
     if data is None:
@@ -205,7 +221,7 @@ def own_ipv4(proc: Path = Path("/proc")) -> str | None:
                 return None
             if not addr.is_loopback:
                 found.add(addr)
-    return str(found.pop()) if len(found) == 1 else None
+    return frozenset(str(a) for a in found) if found else None
 
 
 def netns_isolated(proc: Path = Path("/proc")) -> bool:

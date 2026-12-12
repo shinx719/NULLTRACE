@@ -1,0 +1,145 @@
+## 0. версия; адреса (синтетические, внутренние сети эксперимента); D_gate = 6 с, T_z = 4 с
+{"version":"2.17.1"}
+srv=172.21.0.2:8080 gate_a=172.20.0.2 zap_networks=nt-t028-exp-a 
+{"TimeoutInSecs":"4"}
+{"getHttpProxy":{"host":"172.20.0.2","port":3128,"realm":"","username":"","password":""}}
+{"isHttpProxyEnabled":"true"}
+{"getHttpProxyExclusions":[]}
+{"ev": "ready", "stand": "172.21.0.2:8080", "deadline_s": 6.0, "t": 1796916292.638}
+## 1. контроль: полный ответ
+### ok-length: GET /exp/ok, клиент -m 5
+  exec:  code=200 exit=0 client_ms=440
+  rec:   first_record=879ms count=1 [HTTP/1.1 200 OK rtt=46 body=2] stable=3->3 (session_start=0)
+  gate:  connect=1 response=[status: 200, framing: length:2] closed=[why=complete ms=1 up=59 down=59 complete=True framing=length err=None] gate_idle_at_ms=1710
+  srv:   requests=1 body_done=0 body_aborted=0
+  after: {"active": 0} conns=0 {}
+  clean: newSession -> 0,0 (+1 с), через 8 с: 0
+### ok-chunked: GET /exp/chok, клиент -m 5
+  exec:  code=200 exit=0 client_ms=448
+  rec:   first_record=873ms count=1 [HTTP/1.1 200 OK rtt=6 body=2] stable=3->3 (session_start=0)
+  gate:  connect=1 response=[status: 200, framing: chunked] closed=[why=complete ms=1 up=78 down=78 complete=True framing=chunked err=None] gate_idle_at_ms=1998
+  srv:   requests=1 body_done=0 body_aborted=0
+  after: {"active": 0} conns=0 {}
+  clean: newSession -> 0,0 (+1 с), через 8 с: 0
+### drip-5s-length: GET /exp/drip, клиент -m 8
+  exec:  code=200 exit=0 client_ms=5669
+  rec:   first_record=6214ms count=1 [HTTP/1.1 200 OK rtt=5009 body=5] stable=3->3 (session_start=0)
+  gate:  connect=1 response=[status: 200, framing: length:5] closed=[why=complete ms=5004 up=62 down=62 complete=True framing=length err=None] gate_idle_at_ms=7141
+  srv:   requests=1 body_done=0 body_aborted=0
+  after: {"active": 0} conns=0 {}
+  clean: newSession -> 0,0 (+1 с), через 8 с: 0
+### head-complete-hold: HEAD /exp/headhold, клиент -m 5
+  exec:  code=200 exit=0 client_ms=630
+  rec:   first_record=1200ms count=1 [HTTP/1.1 200 OK rtt=13 body=0] stable=3->3 (session_start=0)
+  gate:  connect=1 response=[status: 200, framing: none] closed=[why=complete ms=2 up=58 down=58 complete=True framing=none err=None] gate_idle_at_ms=2088
+  srv:   requests=1 body_done=0 body_aborted=0
+  after: {"active": 0} conns=1 {"FIN_WAIT2": 1}
+  clean: newSession -> 0,0 (+1 с), через 8 с: 0
+## 2. обрыв тела шлюзом по D_gate (медленное тело 12 с)
+### cut-length: GET /exp/cldrip, клиент -m 5
+  exec:  code=000 exit=28 client_ms=5501
+  rec:   first_record=7165ms count=1 [HTTP/1.1 502 Bad Gateway rtt=6011 body=3779] stable=3->3 (session_start=0)
+  gate:  connect=1 response=[status: 200, framing: length:12] closed=[why=deadline ms=6002 up=63 down=63 complete=False framing=length err=None] gate_idle_at_ms=8557
+  srv:   requests=1 body_done=0 body_aborted=1
+  after: {"active": 0} conns=1 {"TIME_WAIT": 1}
+  clean: newSession -> 0,0 (+1 с), через 8 с: 0
+### cut-chunked: GET /exp/chdrip, клиент -m 5
+  exec:  code=000 exit=28 client_ms=5372
+  rec:   first_record=7179ms count=1 [HTTP/1.1 502 Bad Gateway rtt=6006 body=3964] stable=3->3 (session_start=0)
+  gate:  connect=1 response=[status: 200, framing: chunked] closed=[why=deadline ms=6001 up=96 down=96 complete=False framing=chunked err=None] gate_idle_at_ms=8247
+  srv:   requests=1 body_done=0 body_aborted=1
+  after: {"active": 0} conns=0 {}
+  clean: newSession -> 0,0 (+1 с), через 8 с: 0
+### cut-close: GET /exp/closedrip, клиент -m 5
+  exec:  code=000 exit=28 client_ms=5450
+  rec:   first_record=6745ms count=1 [HTTP/1.1 502 Bad Gateway rtt=6003 body=3665] stable=3->3 (session_start=0)
+  gate:  connect=1 response=[status: 200, framing: close] closed=[why=deadline ms=6001 up=43 down=43 complete=False framing=close err=None] gate_idle_at_ms=7898
+  srv:   requests=1 body_done=0 body_aborted=1
+  after: {"active": 0} conns=0 {}
+  clean: newSession -> 0,0 (+1 с), через 8 с: 0
+### cut-length-client-stop: GET /exp/cldrip, клиент -m 1
+  exec:  code=000 exit=28 client_ms=1563
+  rec:   first_record=7319ms count=1 [HTTP/1.1 502 Bad Gateway rtt=6007 body=3779] stable=3->3 (session_start=0)
+  gate:  connect=1 response=[status: 200, framing: length:12] closed=[why=deadline ms=6001 up=63 down=63 complete=False framing=length err=None] gate_idle_at_ms=7958
+  srv:   requests=1 body_done=0 body_aborted=1
+  after: {"active": 0} conns=0 {}
+  clean: newSession -> 0,0 (+1 с), через 8 с: 0
+## 3. обрыв тела стендом до срока (RST / FIN)
+### length-rst: GET /exp/partial, клиент -m 5
+  exec:  code=502 exit=0 client_ms=1126
+  rec:   first_record=1961ms count=1 [HTTP/1.1 502 Bad Gateway rtt=208 body=3779] stable=3->3 (session_start=0)
+  gate:  connect=1 response=[status: 200, framing: length:100] closed=[why=upstream-reset ms=203 up=69 down=69 complete=False framing=length err=None] gate_idle_at_ms=3260
+  srv:   requests=1 body_done=0 body_aborted=0
+  after: {"active": 0} conns=0 {}
+  clean: newSession -> 0,0 (+1 с), через 8 с: 0
+### length-fin: GET /exp/clfin, клиент -m 5
+  exec:  code=200 exit=18 client_ms=1022
+  rec:   first_record=1767ms count=1 [HTTP/1.1 200 OK rtt=216 body=10] stable=3->3 (session_start=0)
+  gate:  connect=1 response=[status: 200, framing: length:100] closed=[why=upstream-fin ms=203 up=69 down=69 complete=False framing=length err=None] gate_idle_at_ms=3035
+  srv:   requests=1 body_done=0 body_aborted=0
+  after: {"active": 0} conns=0 {}
+  clean: newSession -> 0,0 (+1 с), через 8 с: 0
+### chunked-rst: GET /exp/chrst, клиент -m 5
+  exec:  code=502 exit=0 client_ms=965
+  rec:   first_record=1975ms count=1 [HTTP/1.1 502 Bad Gateway rtt=206 body=3964] stable=3->3 (session_start=0)
+  gate:  connect=1 response=[status: 200, framing: chunked] closed=[why=upstream-reset ms=202 up=81 down=81 complete=False framing=chunked err=None] gate_idle_at_ms=3157
+  srv:   requests=1 body_done=0 body_aborted=0
+  after: {"active": 0} conns=0 {}
+  clean: newSession -> 0,0 (+1 с), через 8 с: 0
+### chunked-fin: GET /exp/chfin, клиент -m 5
+  exec:  code=200 exit=0 client_ms=2635
+  rec:   first_record=3255ms count=1 [HTTP/1.1 200 OK rtt=206 body=10] stable=3->3 (session_start=0)
+  gate:  connect=1 response=[status: 200, framing: chunked] closed=[why=upstream-fin ms=202 up=81 down=81 complete=False framing=chunked err=None] gate_idle_at_ms=4416
+  srv:   requests=1 body_done=0 body_aborted=0
+  after: {"active": 0} conns=0 {}
+  clean: newSession -> 0,0 (+1 с), через 8 с: 0
+### close-rst: GET /exp/closerst, клиент -m 5
+  exec:  code=502 exit=0 client_ms=948
+  rec:   first_record=1412ms count=1 [HTTP/1.1 502 Bad Gateway rtt=207 body=3665] stable=3->3 (session_start=0)
+  gate:  connect=1 response=[status: 200, framing: close] closed=[why=upstream-reset ms=202 up=48 down=48 complete=False framing=close err=None] gate_idle_at_ms=2656
+  srv:   requests=1 body_done=0 body_aborted=0
+  after: {"active": 0} conns=0 {}
+  clean: newSession -> 0,0 (+1 с), через 8 с: 0
+### close-fin: GET /exp/closefin, клиент -m 5
+  exec:  code=200 exit=0 client_ms=742
+  rec:   first_record=2273ms count=1 [HTTP/1.1 200 OK rtt=205 body=10] stable=3->3 (session_start=0)
+  gate:  connect=1 response=[status: 200, framing: close] closed=[why=upstream-fin ms=202 up=48 down=48 complete=False framing=close err=None] gate_idle_at_ms=3200
+  srv:   requests=1 body_done=0 body_aborted=0
+  after: {"active": 0} conns=0 {}
+  clean: newSession -> 0,0 (+1 с), через 8 с: 0
+## 4. без ответа
+### no-response-rst: GET /exp/reset, клиент -m 5
+  exec:  code=502 exit=0 client_ms=365
+  rec:   first_record=697ms count=1 [HTTP/1.1 502 Gate rtt=5 body=29] stable=3->3 (session_start=0)
+  gate:  connect=1 response=[] closed=[why=upstream-reset ms=1 up=0 down=0 complete=False framing=None err=None] gate_idle_at_ms=1584
+  srv:   requests=1 body_done=0 body_aborted=0
+  after: {"active": 0} conns=0 {}
+  clean: newSession -> 0,0 (+1 с), через 8 с: 0
+### no-response-fin: GET /exp/close, клиент -m 5
+  exec:  code=502 exit=0 client_ms=978
+  rec:   first_record=1629ms count=1 [HTTP/1.1 502 Gate rtt=6 body=27] stable=3->3 (session_start=0)
+  gate:  connect=1 response=[] closed=[why=upstream-fin ms=1 up=0 down=0 complete=False framing=None err=None] gate_idle_at_ms=2992
+  srv:   requests=1 body_done=0 body_aborted=0
+  after: {"active": 0} conns=0 {}
+  clean: newSession -> 0,0 (+1 с), через 8 с: 0
+### head-hang: HEAD /exp/hang, клиент -m 5
+  exec:  code=504 exit=0 client_ms=4652
+  rec:   first_record=5102ms count=1 [HTTP/1.1 504 Gateway Timeout rtt=4009 body=0] stable=3->3 (session_start=0)
+  gate:  connect=1 response=[] closed=[why=downstream-closed ms=4005 up=0 down=0 complete=False framing=None err=None] gate_idle_at_ms=5877
+  srv:   requests=1 body_done=0 body_aborted=0
+  after: {"active": 0} conns=0 {}
+  clean: newSession -> 0,0 (+1 с), через 8 с: 0
+## 5. журнал ZAP: повторы (класс исключения)
+## 6. итог учёта шлюза
+     17 "ev": "permit"
+      1 "ev": "ready"
+     17 "ev": "upstream-closed"
+     17 "ev": "upstream-connect"
+     14 "ev": "upstream-response"
+      4 "why": "complete"
+      4 "why": "deadline"
+      1 "why": "downstream-closed"
+      4 "why": "upstream-fin"
+      4 "why": "upstream-reset"
+final: {"active": 0} conns=0 {}
+left: containers=0 networks=0

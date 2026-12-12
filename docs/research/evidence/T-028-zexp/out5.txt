@@ -1,0 +1,41 @@
+zap=172.20.0.1 srv=172.20.0.2
+api core/view/version -> 200 20B {"version":"2.17.1"}
+## E12. Keep-alive к стенду: два запроса клиента с Connection: close
+proxy http://172.20.0.2:8080/a1 -> ('HTTP/1.1 200 OK', 114, 0.12)
+proxy http://172.20.0.2:8080/a2 -> ('HTTP/1.1 200 OK', 114, 0.02)
+336.177 conn-open port=41114
+336.182 begin GET /a1 host=172.20.0.2:8080 conn=close port=41114
+336.182 answered /a1
+336.182 conn-close port=41114
+338.387 conn-open port=41118
+338.387 begin GET /a2 host=172.20.0.2:8080 conn=close port=41118
+338.387 answered /a2
+338.387 conn-close port=41118
+## E13. Клиент без Connection: close, два запроса в одном соединении
+ka /k1 b'HTTP/1.1 200 OK'
+ka /k2 b'HTTP/1.1 200 OK'
+338.387 begin GET /a2 host=172.20.0.2:8080 conn=close port=41118
+338.387 answered /a2
+338.387 conn-close port=41118
+343.539 conn-open port=39380
+343.540 begin GET /k1 host=172.20.0.2:8080 conn=None port=39380
+343.540 answered /k1
+344.540 begin GET /k2 host=172.20.0.2:8080 conn=None port=39380
+344.541 answered /k2
+## E14. Неполный запрос (без завершающей пустой строки), закрытие через 2 с
+raw sent 54
+344.540 begin GET /k2 host=172.20.0.2:8080 conn=None port=39380
+344.541 answered /k2
+api core/view/numberOfMessages -> 200 24B {"numberOfMessages":"0"}
+## E15. Полный запрос и немедленное закрытие
+raw sent 72
+344.541 answered /k2
+362.582 begin GET /full host=172.20.0.2:8080 conn=close port=39380
+362.583 answered /full
+362.583 conn-close port=39380
+api core/view/numberOfMessages -> 200 24B {"numberOfMessages":"2"}
+## E16. Простой после ответа: соединения ZAP со стендом через 10 с
+362.582 begin GET /full host=172.20.0.2:8080 conn=close port=39380
+362.583 answered /full
+362.583 conn-close port=39380
+DONE

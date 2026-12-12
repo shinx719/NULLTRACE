@@ -1,4 +1,5 @@
-"""Файловый шлюз: билет `area-ticket/1` и подтверждение области на реальных файлах (review #5)."""
+"""Файловый шлюз: билет `area-ticket/2` (T-028 §28.7.2) и подтверждение области на реальных файлах
+(review #5)."""
 
 from __future__ import annotations
 
@@ -11,7 +12,7 @@ from typing import Any
 
 import pytest
 from nulltrace_webcore import protocol as p
-from nulltrace_webcore.ticket import build_ticket, file_digest
+from nulltrace_webcore.ticket import build_ticket_v2, file_digest
 
 from nulltrace_webexec import gate as g
 from nulltrace_webexec.engine import EngineConfig, Ticket, WebEngine
@@ -22,7 +23,10 @@ NOW = 1_800_000_000.0
 MANIFEST = "sha256:" + "1" * 64
 FINGERPRINT = "sha256:" + "3" * 64
 PLAN = "sha256:" + "b" * 64
-EXECUTOR_IP = "172.30.0.3"
+EXECUTOR_IP = "172.30.0.3"  # zap-net
+EXECUTOR_CTL_IP = "172.30.0.35"  # ctl-net
+BOOT = "0b0b0b0b-1111-4222-8333-444444444444"
+STAND_MAC = "02:42:0a:e7:28:12"
 
 
 class Clock:
@@ -44,7 +48,7 @@ class Area:
         self.dir = directory
         self.instance = instance
         self.clock = Clock()
-        self.address: str | None = EXECUTOR_IP
+        self.addresses: frozenset[str] | None = frozenset({EXECUTOR_IP, EXECUTOR_CTL_IP})
         self.netns = True
         self.write_attestation()
 
@@ -56,6 +60,7 @@ class Area:
             "checked_at": iso(checked),
             "expires_at": iso(checked + 86400),
             "fingerprint_digest": FINGERPRINT,
+            "gate_boot": BOOT,
         }
         doc.update(changes)
         (self.dir / "catalog.json").write_text(json.dumps(doc, indent=2), encoding="utf-8")
@@ -73,6 +78,14 @@ class Area:
         **changes: Any,
     ) -> str:
         tid = ticket_id or uuid.uuid4().hex
+        stand = changes.pop("stand_address", "172.30.0.18")
+        executor = changes.pop("executor_address", EXECUTOR_IP)
+        zap_ip = changes.pop("zap_address", "172.30.0.4")
+        addresses = {
+            "stand-net": {"stand": stand, "gate": "172.30.0.19"},
+            "zap-net": {"executor": executor, "zap": zap_ip, "gate": "172.30.0.5"},
+            "ctl-net": {"executor": EXECUTOR_CTL_IP, "gate": "172.30.0.36"},
+        }
         kwargs: dict[str, Any] = {
             "ticket_id": tid,
             "purpose": purpose,
@@ -82,15 +95,18 @@ class Area:
             "manifest_digest": MANIFEST,
             "attestation_digest": self.attestation_digest(),
             "fingerprint_digest": FINGERPRINT,
-            "stand_address": "172.30.0.2",
-            "executor_address": EXECUTOR_IP,
+            "addresses": addresses,
+            "stand_port": 8080,
+            "stand_mac": STAND_MAC,
+            "gate_boot": BOOT,
+            "gate_container": "c" * 64,
             "issued_at": int(self.clock.t),
             "subject": (str(audit_id), plan),
         }
         kwargs.update(changes)
         path = self.dir / "catalog.ticket.json"
         tmp = self.dir / ".ticket.tmp"
-        tmp.write_bytes(build_ticket(**kwargs))
+        tmp.write_bytes(build_ticket_v2(**kwargs))
         os.replace(tmp, path)  # атомарная публикация, как в `arm`
         return tid
 
@@ -101,7 +117,7 @@ class Area:
             stand_id="catalog",
             manifest_digest=MANIFEST,
             instance=instance or self.instance,
-            own_address=lambda: self.address,
+            own_addresses=lambda: self.addresses,
             netns_ok=lambda: self.netns,
             now=self.clock,
         )
@@ -177,7 +193,7 @@ def no_netns(a: Area, audit: uuid.UUID) -> None:
 
 
 def no_address(a: Area, audit: uuid.UUID) -> None:
-    a.address = None
+    a.addresses = None
     a.arm(audit)
 
 
@@ -241,7 +257,7 @@ def test_unreadable_directory_is_fail_closed(tmp_path: Path) -> None:
         stand_id="catalog",
         manifest_digest=MANIFEST,
         instance=a.instance,
-        own_address=lambda: EXECUTOR_IP,
+        own_addresses=lambda: frozenset({EXECUTOR_IP, EXECUTOR_CTL_IP}),
         netns_ok=lambda: True,
         now=a.clock,
     )
@@ -391,11 +407,15 @@ def test_runner_gets_verified_plan_and_ticket_stand_address(area: Area) -> None:
     job = make_job()
     area.arm(job.audit_id, job.plan_digest)
     assert submit(engine, job).ok
-    area.arm(uuid.uuid4(), stand_address="172.30.0.9")
+    area.arm(uuid.uuid4(), stand_address="172.30.0.9", zap_address="172.30.0.8")
     finish(engine, runner)
     (ticket,) = runner.tickets
     assert ticket.plan == fake_plan(job)
-    assert ticket.stand_address == "172.30.0.2"
+    assert ticket.stand_address == "172.30.0.18"
+    assert ticket.zap_address == "172.30.0.4"  # T-028 §3: адрес web-zap — из того же снимка
+    assert ticket.gate is not None and ticket.gate.ctl_address == "172.30.0.36"
+    assert ticket.gate.proxy_address == "172.30.0.5" and ticket.gate.boot == BOOT
+    assert (ticket.gate.stand_port, ticket.gate.stand_mac) == (8080, STAND_MAC)
 
 
 def test_commit_refuses_snapshot_without_plan(area: Area) -> None:
@@ -438,37 +458,41 @@ def proc_with(root: Path, *addresses: str) -> Path:
     return root
 
 
-def test_own_ipv4_reads_kernel_table(tmp_path: Path) -> None:
-    assert g.own_ipv4(proc_with(tmp_path / "one", EXECUTOR_IP)) == EXECUTOR_IP
-    assert g.own_ipv4(proc_with(tmp_path / "none")) is None  # только loopback
-    assert g.own_ipv4(proc_with(tmp_path / "two", EXECUTOR_IP, "172.30.0.9")) is None
-    assert g.own_ipv4(tmp_path / "missing") is None  # таблица не прочитана
+def test_own_ipv4s_reads_kernel_table(tmp_path: Path) -> None:
+    assert g.own_ipv4s(proc_with(tmp_path / "one", EXECUTOR_IP)) == frozenset({EXECUTOR_IP})
+    assert g.own_ipv4s(proc_with(tmp_path / "none")) is None  # только loopback
+    two = proc_with(tmp_path / "two", EXECUTOR_IP, EXECUTOR_CTL_IP)
+    assert g.own_ipv4s(two) == frozenset({EXECUTOR_IP, EXECUTOR_CTL_IP})
+    assert g.own_ipv4s(tmp_path / "missing") is None  # таблица не прочитана
     broken = proc_with(tmp_path / "broken")
     (broken / "net/fib_trie").write_text("        |-- not-an-ip\n           /32 host LOCAL\n")
-    assert g.own_ipv4(broken) is None
+    assert g.own_ipv4s(broken) is None
 
 
 def test_own_address_change_after_start_refuses_ticket(area: Area, tmp_path: Path) -> None:
     """Регрессия V2-08: адрес сменился после старта — билет со старым адресом отклоняется."""
-    proc = proc_with(tmp_path / "proc", EXECUTOR_IP)
+    proc = proc_with(tmp_path / "proc", EXECUTOR_IP, EXECUTOR_CTL_IP)
     v = g.TicketVerifier(
         area.dir,
         area="catalog",
         stand_id="catalog",
         manifest_digest=MANIFEST,
         instance=area.instance,
-        own_address=lambda: g.own_ipv4(proc),
+        own_addresses=lambda: g.own_ipv4s(proc),
         netns_ok=lambda: True,
         now=area.clock,
     )
     audit = uuid.uuid4()
     area.arm(audit)
     assert isinstance(v.verify("execute", subject(audit)), Ticket)
-    (proc / "net/fib_trie").write_text(fib_trie("172.30.0.7"))  # переподключение: новый адрес
+    (proc / "net/fib_trie").write_text(fib_trie("172.30.0.7", EXECUTOR_CTL_IP))  # новый адрес
     assert v.verify("execute", subject(audit)) is p.ErrorCode.AREA_UNCONFIRMED
-    (proc / "net/fib_trie").write_text(fib_trie(EXECUTOR_IP, "172.30.0.7"))  # неопределённость
+    (proc / "net/fib_trie").write_text(fib_trie(EXECUTOR_IP))  # потеря ctl-net
     assert v.verify("execute", subject(audit)) is p.ErrorCode.AREA_UNCONFIRMED
-    (proc / "net/fib_trie").write_text(fib_trie(EXECUTOR_IP))
+    extra = fib_trie(EXECUTOR_IP, EXECUTOR_CTL_IP, "172.30.0.20")  # лишняя сеть (stand-net)
+    (proc / "net/fib_trie").write_text(extra)
+    assert v.verify("execute", subject(audit)) is p.ErrorCode.AREA_UNCONFIRMED
+    (proc / "net/fib_trie").write_text(fib_trie(EXECUTOR_IP, EXECUTOR_CTL_IP))
     assert isinstance(v.verify("execute", subject(audit)), Ticket)
 
 

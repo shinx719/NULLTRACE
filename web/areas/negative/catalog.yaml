@@ -9,3 +9,6 @@ services:
     image: nulltrace-stand-negative:v02dev
     environment:
       NEG_SLOW_S: "4"
+      # T-028 шаг 6 §15 (web/scripts/web-zap-negative-check.sh): режим GET /products и вымышленный маркер очистки.
+      NEG_PRODUCTS: "${NEG_PRODUCTS:-slow}"
+      NEG_MARKER: "${NEG_MARKER:-}"

@@ -88,10 +88,10 @@ def test_valid_job_yields_plan_from_the_same_document(stand: TrustedStand) -> No
     assert (plan.stand_id, plan.manifest_digest) == ("catalog", MANIFEST_DIGEST)
     assert (plan.scheme, plan.host, plan.port) == ("http", "stand-catalog", 8080)
     assert plan.max_response_bytes == 65536
-    assert [(r.ordinal, r.route_id, r.method, r.path) for r in plan.requests] == [
-        (1, "home", "GET", "/"),
-        (2, "product", "GET", "/products/3"),
-        (3, "product-head", "HEAD", "/products/4"),
+    assert [(r.ordinal, r.route_id, r.method, r.path, r.template) for r in plan.requests] == [
+        (1, "home", "GET", "/", ROUTES["home"]["path_template"]),
+        (2, "product", "GET", "/products/3", ROUTES["product"]["path_template"]),
+        (3, "product-head", "HEAD", "/products/4", ROUTES["product-head"]["path_template"]),
     ]
 
 

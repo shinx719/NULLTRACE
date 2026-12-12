@@ -1,0 +1,125 @@
+## 0. версия; конфигурация ZAP (обновления, проверки при старте)
+{"version":"2.17.1"}
+autoupdate/view/optionCheckOnStart/ -> {"CheckOnStart":"true"}
+autoupdate/view/optionCheckAddonUpdates/ -> {"CheckAddonUpdates":"true"}
+autoupdate/view/optionDownloadNewRelease/ -> {"DownloadNewRelease":"false"}
+core/view/optionUseProxyChain/ -> {"UseProxyChain":"false"}
+network/view/getHttpProxyExclusions/ -> {"getHttpProxyExclusions":[]}
+pscan/view/recordsToScan/ -> {"recordsToScan":"0"}
+### A. до настройки upstream-прокси (ZAP только запущен)
+numberOfMessages=0 numberOfMessages(baseurl=http://10.231.28.10:8080/)=0 numberOfMessages(baseurl=http://10.231.28.10:8080/exp/)=0
+history_records=0
+sites={"sites":[]}
+urls={"urls":[]}
+hosts={"hosts":[]}
+gate_events_since_last (0):
+### B. upstream-прокси включён, 10 с простоя, запросов нет
+numberOfMessages=0 numberOfMessages(baseurl=http://10.231.28.10:8080/)=0 numberOfMessages(baseurl=http://10.231.28.10:8080/exp/)=0
+history_records=0
+sites={"sites":[]}
+urls={"urls":[]}
+hosts={"hosts":[]}
+gate_events_since_last (0):
+### C. сразу после newSession (3 с)
+numberOfMessages=0 numberOfMessages(baseurl=http://10.231.28.10:8080/)=0 numberOfMessages(baseurl=http://10.231.28.10:8080/exp/)=0
+history_records=0
+sites={"sites":[]}
+urls={"urls":[]}
+hosts={"hosts":[]}
+gate_events_since_last (0):
+request: code=200 client_ms=382 server=1 gate=[ev=permit | ev=admit age_ms=384 | ev=upstream-connect peer_mac=06:27:5b:26:09:e2 | ev=upstream-response | ev=upstream-closed why=complete bytes=59 bytes_up=59 complete=True ms=1]
+### D. после одного запроса с разрешением (5 с)
+numberOfMessages=3 numberOfMessages(baseurl=http://10.231.28.10:8080/)=2 numberOfMessages(baseurl=http://10.231.28.10:8080/exp/)=1
+history_records=3
+  id=1 type=1 rtt=37 tags=[] req=[GET http://10.231.28.10:8080/exp/ok HTTP/1.1] host=10.231.28.10:8080 resp=[HTTP/1.1 200 OK]
+  id=2 type=0 rtt=0 tags=[] req=[GET http://10.231.28.10:8080 HTTP/1.1] host=10.231.28.10:8080 resp=[HTTP/1.0 0]
+  id=3 type=0 rtt=0 tags=[] req=[GET http://10.231.28.10:8080/exp HTTP/1.1] host=10.231.28.10:8080 resp=[HTTP/1.0 0]
+sites={"sites":["http://10.231.28.10:8080"]}
+urls={"urls":["http://10.231.28.10:8080","http://10.231.28.10:8080/exp","http://10.231.28.10:8080/exp/ok"]}
+hosts={"hosts":["10.231.28.10"]}
+gate_events_since_last (5):
+  {"ev": "permit", "permit": "141d4af9"}
+  {"ev": "admit", "permit": "141d4af9"}
+  {"ev": "upstream-connect", "line": "GET http://10.231.28.10:8080/exp/ok", "host": "10.231.28.10:8080", "names": ["Host", "User-Agent", "Accept", "Proxy-Connection", "X-NT-Permit"], "permit": "141d4af9"}
+  {"ev": "upstream-response", "permit": "141d4af9"}
+  {"ev": "upstream-closed", "why": "complete", "permit": "141d4af9"}
+### E. ещё 30 с простоя
+numberOfMessages=3 numberOfMessages(baseurl=http://10.231.28.10:8080/)=2 numberOfMessages(baseurl=http://10.231.28.10:8080/exp/)=1
+history_records=3
+  id=1 type=1 rtt=37 tags=[] req=[GET http://10.231.28.10:8080/exp/ok HTTP/1.1] host=10.231.28.10:8080 resp=[HTTP/1.1 200 OK]
+  id=2 type=0 rtt=0 tags=[] req=[GET http://10.231.28.10:8080 HTTP/1.1] host=10.231.28.10:8080 resp=[HTTP/1.0 0]
+  id=3 type=0 rtt=0 tags=[] req=[GET http://10.231.28.10:8080/exp HTTP/1.1] host=10.231.28.10:8080 resp=[HTTP/1.0 0]
+sites={"sites":["http://10.231.28.10:8080"]}
+urls={"urls":["http://10.231.28.10:8080","http://10.231.28.10:8080/exp","http://10.231.28.10:8080/exp/ok"]}
+hosts={"hosts":["10.231.28.10"]}
+gate_events_since_last (0):
+request (1 МиБ): code=200 client_ms=218 server=1 gate=[ev=permit | ev=admit age_ms=195 | ev=upstream-connect peer_mac=06:27:5b:26:09:e2 | ev=upstream-response | ev=upstream-closed why=complete bytes=1048639 bytes_up=1048639 complete=True ms=6]
+### F. newSession + запрос 1 МиБ (как E25 §5)
+numberOfMessages=4 numberOfMessages(baseurl=http://10.231.28.10:8080/)=3 numberOfMessages(baseurl=http://10.231.28.10:8080/exp/)=2
+history_records=4
+  id=1 type=1 rtt=10 tags=[] req=[GET http://10.231.28.10:8080/exp/size/1048576 HTTP/1.1] host=10.231.28.10:8080 resp=[HTTP/1.1 200 OK]
+  id=2 type=0 rtt=0 tags=[] req=[GET http://10.231.28.10:8080 HTTP/1.1] host=10.231.28.10:8080 resp=[HTTP/1.0 0]
+  id=3 type=0 rtt=0 tags=[] req=[GET http://10.231.28.10:8080/exp HTTP/1.1] host=10.231.28.10:8080 resp=[HTTP/1.0 0]
+  id=4 type=0 rtt=0 tags=[] req=[GET http://10.231.28.10:8080/exp/size HTTP/1.1] host=10.231.28.10:8080 resp=[HTTP/1.0 0]
+sites={"sites":["http://10.231.28.10:8080"]}
+urls={"urls":["http://10.231.28.10:8080","http://10.231.28.10:8080/exp","http://10.231.28.10:8080/exp/size","http://10.231.28.10:8080/exp/size/1048576"]}
+hosts={"hosts":["10.231.28.10"]}
+gate_events_since_last (5):
+  {"ev": "permit", "permit": "ad6d46c9"}
+  {"ev": "admit", "permit": "ad6d46c9"}
+  {"ev": "upstream-connect", "line": "GET http://10.231.28.10:8080/exp/size/1048576", "host": "10.231.28.10:8080", "names": ["Host", "User-Agent", "Accept", "Proxy-Connection", "X-NT-Permit"], "permit": "ad6d46c9"}
+  {"ev": "upstream-response", "permit": "ad6d46c9"}
+  {"ev": "upstream-closed", "why": "complete", "permit": "ad6d46c9"}
+### G. newSession + запрос без разрешения (шлюз 403)
+numberOfMessages=3 numberOfMessages(baseurl=http://10.231.28.10:8080/)=2 numberOfMessages(baseurl=http://10.231.28.10:8080/exp/)=1
+history_records=3
+  id=1 type=1 rtt=2998 tags=[] req=[GET http://10.231.28.10:8080/exp/ok HTTP/1.1] host=10.231.28.10:8080 resp=[HTTP/1.1 403 Gate]
+  id=2 type=0 rtt=0 tags=[] req=[GET http://10.231.28.10:8080 HTTP/1.1] host=10.231.28.10:8080 resp=[HTTP/1.0 0]
+  id=3 type=0 rtt=0 tags=[] req=[GET http://10.231.28.10:8080/exp HTTP/1.1] host=10.231.28.10:8080 resp=[HTTP/1.0 0]
+sites={"sites":["http://10.231.28.10:8080"]}
+urls={"urls":["http://10.231.28.10:8080","http://10.231.28.10:8080/exp","http://10.231.28.10:8080/exp/ok"]}
+hosts={"hosts":["10.231.28.10"]}
+gate_events_since_last (1):
+  {"ev": "deny", "why": "no-permit", "line": "GET http://10.231.28.10:8080/exp/ok", "host": "10.231.28.10:8080", "names": ["Host", "User-Agent", "Accept", "Proxy-Connection"], "permit": null}
+### H. newSession + три запроса с разрешением к одному URL
+numberOfMessages=5 numberOfMessages(baseurl=http://10.231.28.10:8080/)=4 numberOfMessages(baseurl=http://10.231.28.10:8080/exp/)=3
+history_records=5
+  id=1 type=1 rtt=3 tags=[] req=[GET http://10.231.28.10:8080/exp/ok HTTP/1.1] host=10.231.28.10:8080 resp=[HTTP/1.1 200 OK]
+  id=2 type=0 rtt=0 tags=[] req=[GET http://10.231.28.10:8080 HTTP/1.1] host=10.231.28.10:8080 resp=[HTTP/1.0 0]
+  id=3 type=0 rtt=0 tags=[] req=[GET http://10.231.28.10:8080/exp HTTP/1.1] host=10.231.28.10:8080 resp=[HTTP/1.0 0]
+  id=4 type=1 rtt=2 tags=[] req=[GET http://10.231.28.10:8080/exp/ok HTTP/1.1] host=10.231.28.10:8080 resp=[HTTP/1.1 200 OK]
+  id=5 type=1 rtt=3 tags=[] req=[GET http://10.231.28.10:8080/exp/ok HTTP/1.1] host=10.231.28.10:8080 resp=[HTTP/1.1 200 OK]
+sites={"sites":["http://10.231.28.10:8080"]}
+urls={"urls":["http://10.231.28.10:8080","http://10.231.28.10:8080/exp","http://10.231.28.10:8080/exp/ok"]}
+hosts={"hosts":["10.231.28.10"]}
+gate_events_since_last (15):
+  {"ev": "permit", "permit": "aa1b5a02"}
+  {"ev": "admit", "permit": "aa1b5a02"}
+  {"ev": "upstream-connect", "line": "GET http://10.231.28.10:8080/exp/ok", "host": "10.231.28.10:8080", "names": ["Host", "User-Agent", "Accept", "Proxy-Connection", "X-NT-Permit"], "permit": "aa1b5a02"}
+  {"ev": "upstream-response", "permit": "aa1b5a02"}
+  {"ev": "upstream-closed", "why": "complete", "permit": "aa1b5a02"}
+  {"ev": "permit", "permit": "e80eb8b7"}
+  {"ev": "admit", "permit": "e80eb8b7"}
+  {"ev": "upstream-connect", "line": "GET http://10.231.28.10:8080/exp/ok", "host": "10.231.28.10:8080", "names": ["Host", "User-Agent", "Accept", "Proxy-Connection", "X-NT-Permit"], "permit": "e80eb8b7"}
+  {"ev": "upstream-response", "permit": "e80eb8b7"}
+  {"ev": "upstream-closed", "why": "complete", "permit": "e80eb8b7"}
+  {"ev": "permit", "permit": "a4c1f50a"}
+  {"ev": "admit", "permit": "a4c1f50a"}
+  {"ev": "upstream-connect", "line": "GET http://10.231.28.10:8080/exp/ok", "host": "10.231.28.10:8080", "names": ["Host", "User-Agent", "Accept", "Proxy-Connection", "X-NT-Permit"], "permit": "a4c1f50a"}
+  {"ev": "upstream-response", "permit": "a4c1f50a"}
+  {"ev": "upstream-closed", "why": "complete", "permit": "a4c1f50a"}
+## журнал ZAP: исходящие обращения ZAP
+      1 1155 [ZAP-daemon] INFO  org.zaproxy.zap.control.ExtensionFactory - Installed add-ons: [[id=callhome, version=0.23.0], [id=commonlib, version=1.45.0], [id=database, version=0.9.0], [id=network, version
+      1 1537 [ZAP-daemon] INFO  org.parosproxy.paros.extension.ExtensionLoader - Initializing Auto-update Extension - Allows ZAP to check for updates
+      1 22696 [ZAP-IO-Server-1-1] INFO  org.zaproxy.addon.callhome.ExtensionCallHome - Shh! Silent mode or telemetry turned off
+      1 22720 [ZAP-IO-Server-1-1] INFO  org.zaproxy.addon.callhome.ExtensionCallHome - Shh! Silent mode or telemetry turned off
+      1 2379 [ZAP-daemon] INFO  org.zaproxy.zap.extension.autoupdate.ExtensionAutoUpdate - Shh! No check-for-update - silent mode enabled
+      1 2381 [ZAP-daemon] INFO  org.zaproxy.addon.callhome.ExtensionCallHome - Shh! Silent mode or telemetry turned off
+      1 72333 [ZAP-IO-Server-1-1] INFO  org.zaproxy.addon.callhome.ExtensionCallHome - Shh! Silent mode or telemetry turned off
+      1 72338 [ZAP-IO-Server-1-1] INFO  org.zaproxy.addon.callhome.ExtensionCallHome - Shh! Silent mode or telemetry turned off
+      1 81738 [ZAP-IO-Server-1-1] INFO  org.zaproxy.addon.callhome.ExtensionCallHome - Shh! Silent mode or telemetry turned off
+      1 81742 [ZAP-IO-Server-1-1] INFO  org.zaproxy.addon.callhome.ExtensionCallHome - Shh! Silent mode or telemetry turned off
+      1 93580 [ZAP-IO-Server-1-1] INFO  org.zaproxy.addon.callhome.ExtensionCallHome - Shh! Silent mode or telemetry turned off
+      1 93583 [ZAP-IO-Server-1-1] INFO  org.zaproxy.addon.callhome.ExtensionCallHome - Shh! Silent mode or telemetry turned off
+final: {"active": 0} conns=0 {}
+left: containers=0 networks=0

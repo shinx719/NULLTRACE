@@ -1,0 +1,64 @@
+zap=172.20.0.1 srv=172.20.0.2
+api core/view/version -> 200 20B {"version":"2.17.1"}
+## E0. Опции сети/тайм-аутов, доступные через API
+api network/view/getConnectionTimeoutInSecs -> 400 40B {"code":"bad_view","message":"Bad View"}
+api core/view/optionTimeoutInSecs -> 200 22B {"TimeoutInSecs":"20"}
+api network/view/getHttpProxy -> 200 88B {"getHttpProxy":{"host":"localhost","port":8090,"realm":"","username":"","password":""}}
+api pscan/view/maxAlertsPerRule -> 200 24B {"maxAlertsPerRule":"0"}
+api core/view/optionMaximumResponseSize -> 400 40B {"code":"bad_view","message":"Bad View"}
+## E1. Привязка к IP: URL с IP стенда и Host=имя
+api core/action/newSession -> 200 15B {"Result":"OK"}
+proxy http://172.20.0.2:8080/a -> ('HTTP/1.1 200 OK', 114, 0.08)
+95.482 answered /a
+messages reply 669B
+  id=1 type=1 req='GET http://172.20.0.2:8080/a HTTP/1.1' ['Host: 172.20.0.2:8080'] res='HTTP/1.1 200 OK' rtt=41 resBodyLen=2 keys=['cookieParams', 'id', 'note', 'requestBody', 'requestHeader', 'respo
+  id=2 type=0 req='GET http://172.20.0.2:8080 HTTP/1.1' ['Host: 172.20.0.2:8080'] res='HTTP/1.0 0' rtt=0 resBodyLen=0 keys=['cookieParams', 'id', 'note', 'requestBody', 'requestHeader', 'responseBody'
+## E2. Имя хоста в URL (разрешает сам ZAP)
+proxy http://srv:8080/b -> ('HTTP/1.1 200 OK', 114, 0.02)
+97.975 answered /b
+## E3. Обрыв клиентом во время ответа стенда (slow 6 с, клиент закрывает через 1 с)
+api core/action/newSession -> 200 15B {"Result":"OK"}
+proxy http://172.20.0.2:8080/slow/6 -> ('', 0, 1.01)
+97.975 answered /b
+100.710 begin GET /slow/6 host=172.20.0.2:8080
+106.725 answered /slow/6
+api core/view/numberOfMessages -> 200 24B {"numberOfMessages":"3"}
+messages reply 955B
+  id=1 type=1 req='GET http://172.20.0.2:8080/slow/6 HTTP/1.1' ['Host: 172.20.0.2:8080'] res='HTTP/1.1 200 OK' rtt=6864 resBodyLen=9 keys=['cookieParams', 'id', 'note', 'requestBody', 'requestHeader',
+  id=2 type=0 req='GET http://172.20.0.2:8080 HTTP/1.1' ['Host: 172.20.0.2:8080'] res='HTTP/1.0 0' rtt=0 resBodyLen=0 keys=['cookieParams', 'id', 'note', 'requestBody', 'requestHeader', 'responseBody'
+  id=3 type=0 req='GET http://172.20.0.2:8080/slow HTTP/1.1' ['Host: 172.20.0.2:8080'] res='HTTP/1.0 0' rtt=0 resBodyLen=0 keys=['cookieParams', 'id', 'note', 'requestBody', 'requestHeader', 'response
+## E4. Редирект: ZAP-прокси не следует 302
+api core/action/newSession -> 200 15B {"Result":"OK"}
+proxy http://172.20.0.2:8080/redir -> ('HTTP/1.1 302 Found', 151, 0.01)
+114.202 begin GET /redir host=172.20.0.2:8080
+114.202 answered /redir
+messages reply 711B
+  id=1 type=1 req='GET http://172.20.0.2:8080/redir HTTP/1.1' ['Host: 172.20.0.2:8080'] res='HTTP/1.1 302 Found' rtt=2 resBodyLen=0 keys=['cookieParams', 'id', 'note', 'requestBody', 'requestHeader', 
+  id=2 type=0 req='GET http://172.20.0.2:8080 HTTP/1.1' ['Host: 172.20.0.2:8080'] res='HTTP/1.0 0' rtt=0 resBodyLen=0 keys=['cookieParams', 'id', 'note', 'requestBody', 'requestHeader', 'responseBody'
+## E5. Большие ответы: 1 МиБ, 32 МиБ (клиент читает 64 КиБ), 300 МиБ
+proxy http://172.20.0.2:8080/size/1048576 -> ('HTTP/1.1 200 OK', 65536, 0.05)
+118.039 sent /size/1048576 1048576
+api core/view/numberOfMessages -> 200 24B {"numberOfMessages":"3"}
+api core/view/messages -> 200 1049020B {"messages":[{"note":"","rtt":"8","respon
+38840	/home/zap 32	/tmp 
+288169984
+running oom=false
+proxy http://172.20.0.2:8080/size/33554432 -> ('HTTP/1.1 200 OK', 65536, 0.21)
+128.902 sent /size/33554432 33554432
+api core/view/numberOfMessages -> 200 24B {"numberOfMessages":"0"}
+api core/view/messages -> 200 15B {"messages":[]}
+36784	/home/zap 32	/tmp 
+411283456
+running oom=false
+proxy http://172.20.0.2:8080/size/314572800 -> ('HTTP/1.1 200 OK', 65536, 1.24)
+139.704 sent /size/314572800 314572800
+api core/view/numberOfMessages -> 200 24B {"numberOfMessages":"0"}
+api core/view/messages -> 200 15B {"messages":[]}
+36784	/home/zap 32	/tmp 
+1331617792
+running oom=false
+## E6. Маркер в tmpfs: до и после newSession
+files-with-marker before: 1
+files-with-marker after: 0
+api core/view/numberOfMessages -> 200 24B {"numberOfMessages":"0"}
+DONE

@@ -405,8 +405,8 @@ class AuditRunner:
             else None
         )
         if isinstance(job, WebExecutionJob) and fin.status is AuditStatus.COMPLETED:
-            # Приём результатов веб-аудита (сверка с планом, нормализация v2) — T-028/T-029.
-            # До этого успешный итог веб-задания не принимается: отказ без результатов.
+            # Снимок наблюдений загружен и проверен адаптером (T-028 ред. 4 §6, §8); сохранение и
+            # нормализация v2 — T-029. До этого итог не принимается: отказ без данных (Q2, §8.6).
             fin, observations = Finalization(AuditStatus.FAILED, ErrorCode.EXECUTOR_ERROR), None
         hook = self.before_finalize
         if hook is not None:

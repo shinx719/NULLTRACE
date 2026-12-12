@@ -31,6 +31,7 @@ class PlannedRequest:
     route_id: str
     method: str
     path: str
+    template: str  # `path_template` манифеста (T-028 §5: сверка записи ZAP)
 
 
 @dataclass(frozen=True, slots=True)
@@ -68,6 +69,7 @@ class TrustedStand:
         self._paths = {
             r["route_id"]: _concrete_path(r["path_template"], r["params"]) for r in doc["routes"]
         }
+        self._templates = {r["route_id"]: str(r["path_template"]) for r in doc["routes"]}
 
     @classmethod
     def load(cls, path: Path, policy_versions: tuple[str, ...]) -> TrustedStand:
@@ -113,7 +115,13 @@ class TrustedStand:
             return ErrorCode.PLAN_MISMATCH
         scheme, host, port = self._origin
         requests = tuple(
-            PlannedRequest(s.ordinal, s.route_id, s.method, self._paths[s.route_id])
+            PlannedRequest(
+                s.ordinal,
+                s.route_id,
+                s.method,
+                self._paths[s.route_id],
+                self._templates[s.route_id],
+            )
             for s in built.steps
             if s.route_id is not None
         )

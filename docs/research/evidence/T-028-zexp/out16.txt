@@ -1,0 +1,77 @@
+## 1. Запуск
+PASS boot: журнал = /v1/state: b7abe320-9b9e-4c33-a228-b67ccf9792e7
+PASS quiesced до прогона: True
+PASS run/begin: 200 1 None
+## 2. GATE-S01: лишние байты и ошибка разметки после начала передачи — не complete, не О1
+  Content-Length: 0 + лишние байты (тот же recv): ZAP исполнителю (код/выход curl) = 200/0
+PASS Content-Length: 0 + лишние байты (тот же recv): учёт gate: ev=upstream-response status=200 framing=length:0;ev=upstream-closed why=framing-error complete=False;
+PASS Content-Length: 0 + лишние байты (тот же recv): стенд — запросов: 1
+  HEAD + тело: ZAP исполнителю (код/выход curl) = 200/0
+PASS HEAD + тело: учёт gate: ev=upstream-response status=200 framing=none;ev=upstream-closed why=framing-error complete=False;
+PASS HEAD + тело: стенд — запросов: 1
+  204 + байт: ZAP исполнителю (код/выход curl) = 204/0
+PASS 204 + байт: учёт gate: ev=upstream-response status=204 framing=none;ev=upstream-closed why=framing-error complete=False;
+PASS 204 + байт: стенд — запросов: 1
+  304 + байт: ZAP исполнителю (код/выход curl) = 304/0
+PASS 304 + байт: учёт gate: ev=upstream-response status=304 framing=none;ev=upstream-closed why=framing-error complete=False;
+PASS 304 + байт: стенд — запросов: 1
+  chunked с завершающим блоком + байт: ZAP исполнителю (код/выход curl) = 200/0
+PASS chunked с завершающим блоком + байт: учёт gate: ev=upstream-response status=200 framing=chunked;ev=upstream-closed why=framing-error complete=False;
+PASS chunked с завершающим блоком + байт: стенд — запросов: 1
+  Content-Length, лишние байты вторым сегментом: ZAP исполнителю (код/выход curl) = 200/0
+PASS Content-Length, лишние байты вторым сегментом: учёт gate: ev=upstream-response status=200 framing=length:5;ev=upstream-closed why=framing-error complete=False;
+PASS Content-Length, лишние байты вторым сегментом: стенд — запросов: 1
+  chunked: неверный размер блока после начала передачи: ZAP исполнителю (код/выход curl) = 502/0
+PASS chunked: неверный размер блока после начала передачи: учёт gate: ev=upstream-response status=200 framing=chunked;ev=upstream-closed why=framing-error complete=False;
+PASS chunked: неверный размер блока после начала передачи: стенд — запросов: 1
+  chunked: блок без CRLF после начала передачи: ZAP исполнителю (код/выход curl) = 502/0
+PASS chunked: блок без CRLF после начала передачи: учёт gate: ev=upstream-response status=200 framing=chunked;ev=upstream-closed why=framing-error complete=False;
+PASS chunked: блок без CRLF после начала передачи: стенд — запросов: 1
+  100 Continue, затем два Content-Length: ZAP исполнителю (код/выход curl) = 502/0
+PASS 100 Continue, затем два Content-Length: учёт gate: ev=upstream-response status=200 framing=ambiguous:content-length-multiple;ev=upstream-closed complete=False;
+PASS 100 Continue, затем два Content-Length: стенд — запросов: 1
+## 3. GATE-S03: неоднозначный токен — без допуска; затем тот же токен верно — допуск
+  токен дважды: ZAP = 403/0
+  токен заглавными: ZAP = 403/0
+  токен и лишний символ: ZAP = 403/0
+PASS стенд — запросов после трёх неоднозначных: 0
+PASS unbound_denies +3: 3
+PASS затем тот же токен верно: 200/0
+PASS стенд: запрос, полей X-NT-Permit в нём: 1 tok-fields 0
+  curl -H 'Host: other.example' через ZAP: ZAP = 200/0
+  стенд получил: host ['10.231.36.10:8080']
+PASS Host, полученный стендом, = цель (ZAP заменяет Host по URL): host ['10.231.36.10:8080']
+PASS учёт gate: допуск по совпавшему запросу: ev=upstream-response status=200 framing=length:2;ev=upstream-closed why=complete complete=True;
+PASS однозначный токен, HEAD по разрешению GET — отказ: 403/0
+PASS затем тот же токен верно — разрешение израсходовано: 403/0 0
+## 4. GATE-S02: run/end во время ACTIVE; quiesced; потеря ответа run/end
+PASS run/end во время обмена: 200 CLOSING 1
+PASS повтор run/end новым op_id (как после потери ответа): 200 CLOSING 1
+PASS quiesced во время обмена: False
+  ZAP исполнителю (медленное тело, D_gate = 6 с) = 502/0
+PASS учёт gate: ev=upstream-response status=200 framing=length:100;ev=upstream-closed why=deadline complete=False;
+PASS после обмена: run_state active upstream downstream handlers quiesced: CLOSED 0 0 0 0 True
+  events=78 rseq_closed=78 admits=12 connects=12 connect_failed=0 closed=12 problems=[] outcome=COMPLETED
+PASS целостность учёта: problems=[] outcome=COMPLETED
+PASS стенд — всего запросов = допусков: 12
+## 4a. DRAINING: ZAP непрерывно обращается после CLOSED во время проверки quiesced
+PASS до бури: proxy_mode proxy_listening quiesced: DRAINING 0 True
+PASS различных снимков во время бури (30): 1
+PASS снимок во время бури: True 0 DRAINING
+  ответы ZAP на 80 запросов бури (код/выход curl):  80 502/0;
+PASS сброшено принятых в DRAINING (обработчиков не создано): 0
+PASS стенд — новых запросов: 0
+## 5. GATE-S02: остановка gate (SIGKILL) посреди ACTIVE
+PASS run/begin e16k: 200 1 None
+  ZAP исполнителю после остановки gate = 200/28
+PASS стенд: передача тела прервана (сокет gate закрыт ядром): 1
+PASS boot сменился: changed
+PASS учёт прервавшегося прогона: 404 run-unknown
+PASS после перезапуска: run_id proxy_mode quiesced (неактивна новая загрузка, не прежний прогон): None DRAINING True
+PASS run/begin e16r: 200 1 None
+PASS прежний токен — отказ, стенд без нового запроса: 403/0 1
+## 6. Журнал gate
+PASS токен/ключ в журнале: 0
+PASS строк журнала, кроме ready: 0
+## Итог: FAIL = 0
+left: containers=0 networks=0
