@@ -112,9 +112,11 @@ class RunnerLimits:
     clean_reserve_s: float = 30.0  # R_clean: резерв очистки до T_end (§19.4)
     cleanup_s: float = 60.0  # ZAP-11: бюджет очистки §8 (отдельно от срока стадий, и за T_end)
     api_timeout_s: float = zap.API_TIMEOUT_S  # тайм-аут вызова ZAP API (≤ 10 с), урезается остатком
-    gate_end_s: float = (
-        egress.END_WAIT_S
-    )  # T-028 §28.7.4: CLOSED/quiesced после run/end (D_gate + 2)
+    # T-028 §28.7.4, GATE-I01: фаза gate после шагов — run/end и quiesced (D_gate + 2), затем учёт.
+    # Фаза начинается не позже `work_end`, поэтому gate_end_s + gate_ledger_s ≤ clean_reserve_s:
+    # она укладывается в R_clean до T_end (очистка ZAP — свой бюджет `cleanup_s`).
+    gate_end_s: float = egress.END_WAIT_S
+    gate_ledger_s: float = egress.LEDGER_WAIT_S
 
 
 # Разрешение имени: (имя, срок, с) → IPv4 или None (неверное имя или ответ, ошибка сокета, не одна
@@ -313,6 +315,7 @@ class HttpRunner:
             boot=binding.boot,
             target=f"{address}:{plan.port}",
             end_wait_s=self._limits.gate_end_s,
+            ledger_wait_s=self._limits.gate_ledger_s,
             clock=self._clock,
             sleep=self._sleep,
         )

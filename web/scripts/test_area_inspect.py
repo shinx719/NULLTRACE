@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import copy
 import unittest
-from typing import Any
+from typing import Any, ClassVar
 
 from area_inspect import (
     GATE_IMAGE,
@@ -18,6 +18,7 @@ from area_inspect import (
     boot_from_log,
     config_problems,
     gate_problems,
+    idle_state_problems,
     listener_problems,
     started_ns,
     zap_problems,
@@ -274,6 +275,75 @@ class ListenerProblemsTest(unittest.TestCase):
         self.assertTrue(self.check("== net/tcp\n" + HEAD + "\n" + CTL))
         self.assertTrue(self.check(dump("garbage")))
         self.assertTrue(self.check(dump(CTL), "WEIRD"))
+
+
+class IdleTest(unittest.TestCase):
+    """GATE-I03: verify неактивной области — слушатели DRAINING и ни одного TCP-соединения gate."""
+
+    def check(self, text: str) -> list[str]:
+        return listener_problems(text, "IDLE", "10.231.32.35", "10.231.40.4")
+
+    def test_idle_only_listeners_and_time_wait(self) -> None:
+        self.assertEqual(self.check(dump(CTL, DNS)), [])
+        self.assertEqual(self.check(dump(CTL, row("2320E70A:0C39", "06"))), [])  # TIME_WAIT
+
+    def test_idle_rejects_any_connection(self) -> None:
+        for state in ("01", "02", "03", "04", "05", "07", "08", "09", "0B"):
+            with self.subTest(state=state):
+                got = self.check(dump(CTL, row("1328E70A:9C40", state)))
+                self.assertTrue(got and "TCP-соединения" in got[0], got)
+        self.assertTrue(self.check(dump(CTL, tcp6=(row("0" * 32 + ":0C38", "01"),))))
+
+    def test_idle_rejects_proxy_listener_and_bad_state(self) -> None:
+        self.assertTrue(self.check(dump(CTL, PROXY)))
+        self.assertTrue(self.check(dump(CTL, row("1328E70A:9C40", "zz"))))
+
+
+class IdleStateTest(unittest.TestCase):
+    GOOD: ClassVar[dict[str, object]] = {
+        "boot": "b1",
+        "run_id": "r1",
+        "run_state": "CLOSED",
+        "proxy_mode": "DRAINING",
+        "proxy_listening": 0,
+        "active": 0,
+        "permits_open": 0,
+        "proxy_handlers": 0,
+        "upstream_sockets": 0,
+        "downstream_sockets": 0,
+        "quiesced": True,
+    }
+
+    def test_idle_state_ok(self) -> None:
+        self.assertEqual(idle_state_problems(self.GOOD, "b1"), [])
+        self.assertEqual(
+            idle_state_problems(self.GOOD | {"run_id": None, "run_state": None}, "b1"), []
+        )
+
+    def test_each_violation_fails_closed(self) -> None:
+        spoils: list[dict[str, object]] = [
+            {"boot": "b2"},
+            {"run_state": "OPEN"},
+            {"proxy_mode": "ACCEPTING"},
+            {"proxy_listening": 1},
+            {"proxy_listening": -1},  # /proc недоступен gate
+            {"active": 1},
+            {"permits_open": 1},
+            {"proxy_handlers": 1},
+            {"upstream_sockets": 1},
+            {"downstream_sockets": -1},
+            {"quiesced": False},
+            {"quiesced": 1},  # иной тип
+        ]
+        for spoil in spoils:
+            with self.subTest(spoil=spoil):
+                self.assertTrue(idle_state_problems(self.GOOD | spoil, "b1"))
+        for key in self.GOOD:
+            with self.subTest(missing=key):
+                doc = {k: v for k, v in self.GOOD.items() if k != key}
+                self.assertTrue(idle_state_problems(doc, "b1"))
+        self.assertTrue(idle_state_problems(None, "b1"))
+        self.assertTrue(idle_state_problems([], "b1"))
 
 
 B1 = "11111111-1111-4111-8111-111111111111"

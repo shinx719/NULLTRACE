@@ -214,6 +214,7 @@ class Gate:
         self.target = target
         self.key = secrets.token_hex(32)
         self.core = GateCore(target, **(core_kw or {}))
+        self.boot = self.core.boot  # expected_boot для run/begin (GATE-I04)
         self.proxy = Proxy(
             self.core,
             target,
@@ -287,7 +288,14 @@ class Gate:
     def begin(self, run_id: str = "r1") -> dict[str, Any]:
         self.run_id = run_id
         code, obj = self.call(
-            "POST", "/v1/run/begin", {"op_id": op(), "run_id": run_id, "target": self.target}
+            "POST",
+            "/v1/run/begin",
+            {
+                "op_id": op(),
+                "run_id": run_id,
+                "target": self.target,
+                "expected_boot": self.boot,
+            },
         )
         assert code == 200, obj
         return obj

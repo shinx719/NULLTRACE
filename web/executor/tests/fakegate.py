@@ -42,6 +42,7 @@ class FakeGate(egress.GateClient):
         self.current: str | None = None
         self.ops: dict[str, tuple[str, str, dict[str, Any]]] = {}  # op_id → (путь, тело, ответ)
         self.calls: list[str] = []
+        self.deadlines: list[tuple[str, float | None]] = []  # срок каждого вызова (GATE-I01)
         self.fail: set[str] = set()  # пути без ответа (GateUnavailableError)
         self.refuse: dict[str, tuple[int, str]] = {}  # путь → отказ
         self.boot_after: dict[str, str] = {}  # путь → иной boot в ответе
@@ -55,9 +56,17 @@ class FakeGate(egress.GateClient):
 
     # --- управление -------------------------------------------------------------------------
 
-    def call(self, method: str, target: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
+    def call(
+        self,
+        method: str,
+        target: str,
+        body: dict[str, Any] | None = None,
+        *,
+        deadline: float | None = None,
+    ) -> dict[str, Any]:
         path = urlsplit(target).path
         self.calls.append(path)
+        self.deadlines.append((path, deadline))
         if path in self.fail:
             raise egress.GateUnavailableError(path)
         if path in self.refuse:
@@ -66,6 +75,8 @@ class FakeGate(egress.GateClient):
             op = body.get("op_id")
             if not isinstance(op, str) or str(uuid.UUID(op)) != op:  # как gate: канонический UUID
                 raise egress.GateRefusedError(400, "bad-request")
+            if path == "/v1/run/begin" and body.get("expected_boot") != self.boot:
+                raise egress.GateRefusedError(409, "boot-mismatch")  # GATE-I04: до изменений
             raw = json.dumps(body, sort_keys=True)
             if op in self.ops:
                 prev_path, prev_raw, reply = self.ops[op]
@@ -82,8 +93,8 @@ class FakeGate(egress.GateClient):
             return self._boot(path, self._ledger(q))
         raise AssertionError(path)
 
-    def state(self) -> dict[str, Any]:
-        return self.call("GET", "/v1/state")
+    def state(self, deadline: float | None = None) -> dict[str, Any]:
+        return self.call("GET", "/v1/state", deadline=deadline)
 
     def _boot(self, path: str, reply: dict[str, Any]) -> dict[str, Any]:
         return {**reply, "boot": self.boot_after.get(path, self.boot)}

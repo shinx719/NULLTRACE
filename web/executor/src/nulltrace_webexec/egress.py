@@ -43,6 +43,7 @@ LEDGER_PAGE = 200
 D_GATE_S = 6.0  # §28.7.7: срок обмена в gate (допущен для испытаний)
 END_WAIT_S = D_GATE_S + 2.0  # §28.7.4: ожидание CLOSED/quiesced после run/end
 END_RETRY_S = 0.2  # пауза между повторами run/end (тот же op_id)
+LEDGER_WAIT_S = 4.0  # GATE-I01: срок чтения учёта (все страницы и повторы)
 KEY_RE = re.compile(r"[0-9a-f]{64}")
 STATUS_RE = re.compile(rb"HTTP/1\.1 ([1-5][0-9]{2}) [\x20-\x7e]*")
 FINAL_STATES = frozenset({"REVOKED", "EXPIRED", "DENIED", "CLOSED"})
@@ -111,9 +112,20 @@ class GateClient:
         self._clock = clock
         self._new_socket = new_socket
 
-    def call(self, method: str, target: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
+    def call(
+        self,
+        method: str,
+        target: str,
+        body: dict[str, Any] | None = None,
+        *,
+        deadline: float | None = None,
+    ) -> dict[str, Any]:
         """Ответ 200 — тело (dict с `boot`); иной код — `GateRefusedError`; нет ответа за срок
-        (все попытки) — `GateUnavailableError`."""
+        (все попытки) — `GateUnavailableError`.
+
+        GATE-I01: срок вызова — абсолютный монотонный (`clock() + timeout_s`, не позже `deadline`)
+        на всё: соединение, отправку, чтение и повторы. Ответ, полученный после срока, не
+        принимается."""
         payload = b"" if body is None else json.dumps(body, sort_keys=True).encode()
         head = (
             f"{method} {target} HTTP/1.1\r\nHost: {self._addr[0]}:{self._addr[1]}\r\n"
@@ -123,27 +135,40 @@ class GateClient:
             head += f"Content-Type: application/json\r\nContent-Length: {len(payload)}\r\n"
         request = (head + "\r\n").encode("ascii") + payload
         end = self._clock() + self._timeout
+        if deadline is not None:
+            end = min(end, deadline)
         for _ in range(self._attempts):
-            left = end - self._clock()
-            if left <= 0:
+            if end - self._clock() <= 0:
                 break
             try:
-                status, doc = self._exchange(request, left)
+                status, doc = self._exchange(request, end)
             except (OSError, ValueError):
                 continue  # транспорт или искажённый ответ: повтор с тем же телом (op_id)
+            if self._clock() > end:
+                break  # поздний ответ (в т. ч. отказ) не принимается: итог неизвестен
             if status != 200:
                 raise GateRefusedError(status, str(doc.get("error", "")))
             return doc
         raise GateUnavailableError(target.split("?", 1)[0])
 
-    def _exchange(self, request: bytes, timeout: float) -> tuple[int, dict[str, Any]]:
+    def _left(self, end: float) -> float:
+        left = end - self._clock()
+        if left <= 0:
+            raise TimeoutError("gate call deadline")
+        return left
+
+    def _exchange(self, request: bytes, end: float) -> tuple[int, dict[str, Any]]:
+        """Один обмен до абсолютного срока `end`: остаток пересчитывается перед каждой
+        блокирующей операцией (медленная передача частями не продлевает срок)."""
         sock = self._new_socket()
         try:
-            sock.settimeout(timeout)
+            sock.settimeout(self._left(end))
             sock.connect(self._addr)
+            sock.settimeout(self._left(end))
             sock.sendall(request)
             buf = b""
             while len(buf) <= MAX_RESPONSE:
+                sock.settimeout(self._left(end))
                 chunk = sock.recv(65536)
                 if not chunk:
                     break
@@ -169,8 +194,8 @@ class GateClient:
             raise ValueError("body")
         return int(match.group(1)), doc
 
-    def state(self) -> dict[str, Any]:
-        return self.call("GET", "/v1/state")
+    def state(self, deadline: float | None = None) -> dict[str, Any]:
+        return self.call("GET", "/v1/state", deadline=deadline)
 
 
 @dataclass(frozen=True, slots=True)
@@ -191,6 +216,7 @@ class GateRun:
         target: str,
         run_id: str | None = None,
         end_wait_s: float = END_WAIT_S,
+        ledger_wait_s: float = LEDGER_WAIT_S,
         clock: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], None] = time.sleep,
     ) -> None:
@@ -199,6 +225,7 @@ class GateRun:
         self.target = target
         self.run_id = run_id or str(uuid.uuid4())
         self._end_wait = end_wait_s
+        self._ledger_wait = ledger_wait_s
         self._clock = clock
         self._sleep = sleep
         self._end_op = str(uuid.uuid4())
@@ -211,8 +238,21 @@ class GateRun:
         return doc
 
     def begin(self) -> None:
-        body = {"op_id": str(uuid.uuid4()), "run_id": self.run_id, "target": self.target}
-        self._checked(self._client.call("POST", "/v1/run/begin", body))
+        """GATE-I04: `expected_boot` — загрузка из билета; gate сверяет её до изменения состояния
+        (409 `boot-mismatch` — прогон не открыт, `BootChangedError`)."""
+        body = {
+            "op_id": str(uuid.uuid4()),
+            "run_id": self.run_id,
+            "target": self.target,
+            "expected_boot": self.boot,
+        }
+        try:
+            doc = self._client.call("POST", "/v1/run/begin", body)
+        except GateRefusedError as exc:
+            if exc.reason == "boot-mismatch":
+                raise BootChangedError("boot") from None
+            raise
+        self._checked(doc)
 
     def permit(self, step: int, method: str, path: str) -> Permit:
         token = secrets.token_bytes(16).hex()
@@ -238,39 +278,44 @@ class GateRun:
 
     def end(self) -> bool:
         """`run/end` (тот же `op_id` при повторах) и подтверждение `quiesced` этого `boot` и
-        `run_id` до срока `END_WAIT_S`. False — прекращение не доказано (О6)."""
+        `run_id` до срока `END_WAIT_S`. False — прекращение не доказано (О6).
+
+        GATE-I01: один абсолютный срок на все вызовы `run/end`, паузы и опрос `/v1/state`; каждый
+        вызов ограничен остатком, подтверждение после срока не принимается."""
         self.ended = True
         body = {"op_id": self._end_op, "run_id": self.run_id}
         deadline = self._clock() + self._end_wait
         while True:
             try:
-                self._checked(self._client.call("POST", "/v1/run/end", body))
+                self._checked(self._client.call("POST", "/v1/run/end", body, deadline=deadline))
                 break
             except (BootChangedError, GateRefusedError):
                 return False
             except GateUnavailableError:
-                if self._clock() >= deadline:
+                left = deadline - self._clock()
+                if left <= 0:
                     return False
-                self._sleep(END_RETRY_S)  # быстрый отказ соединения не превращается в цикл
-        left = max(deadline - self._clock(), 0.0)
+                self._sleep(min(END_RETRY_S, left))  # отказ соединения не превращается в цикл
         verdict = gateledger.await_quiesced(
-            self._client.state,
+            lambda: self._client.state(deadline),
             boot=self.boot,
             run_id=self.run_id,
-            timeout_s=left,
+            timeout_s=max(deadline - self._clock(), 0.0),
             clock=self._clock,
             sleep=self._sleep,
         )
         return verdict == "QUIESCED"
 
     def ledger(self) -> tuple[gateledger.LedgerRead, list[str]]:
-        """Учёт прогона страницами с фиксированной границей и критерии 1–9 (§28.7.3)."""
+        """Учёт прогона страницами с фиксированной границей и критерии 1–9 (§28.7.3); все страницы
+        — до одного абсолютного срока `LEDGER_WAIT_S` (GATE-I01)."""
+        deadline = self._clock() + self._ledger_wait
 
         def fetch(after: int, upto: int | None) -> dict[str, Any]:
             q = f"run_id={self.run_id}&after={after}&limit={LEDGER_PAGE}"
             if upto is not None:
                 q += f"&upto={upto}"
-            return self._client.call("GET", f"/v1/ledger?{q}")
+            return self._client.call("GET", f"/v1/ledger?{q}", deadline=deadline)
 
         read = gateledger.read_ledger(fetch)
         return read, gateledger.verify_ledger(read, boot=self.boot)

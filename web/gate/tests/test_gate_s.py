@@ -416,7 +416,9 @@ class DrainingTest(unittest.TestCase):
             other.bind(("127.0.0.1", g.proxy_port))
             other.listen(1)
             code, obj = g.call(
-                "POST", "/v1/run/begin", {"op_id": op(), "run_id": "r2", "target": g.target}
+                "POST",
+                "/v1/run/begin",
+                {"op_id": op(), "run_id": "r2", "target": g.target, "expected_boot": g.core.boot},
             )
             self.assertEqual((code, obj["error"]), (503, "proxy-unavailable"))
             st = g.state()
@@ -429,6 +431,31 @@ class DrainingTest(unittest.TestCase):
         self.assertTrue(self.wait_quiesced()["quiesced"])
         g.begin("r2")
         self.assertEqual(g.state()["proxy_mode"], "ACCEPTING")
+
+    def test_run_begin_with_previous_boot_changes_nothing(self) -> None:
+        """GATE-I04: перезапуск gate между `arm` и `run/begin` — билет прежней загрузки. Новый
+        процесс отказывает 409 `boot-mismatch` до изменения состояния: прогона нет, DRAINING,
+        слушатель 3128 закрыт, учёт и кэш `op_id` пусты; затем верная загрузка открывает прогон."""
+        g2 = Gate(self.stand.addr)
+        try:
+            before = g2.state()
+            begin = {"op_id": op(), "run_id": "r9", "target": g2.target}
+            for stale in ("0" * 8 + "-0000-4000-8000-" + "0" * 12, self.gate.core.boot):
+                code, obj = g2.call("POST", "/v1/run/begin", begin | {"expected_boot": stale})
+                self.assertEqual(
+                    (code, obj["error"], obj["boot"]), (409, "boot-mismatch", g2.core.boot)
+                )
+            st = g2.state()
+            self.assertEqual(
+                (st["run_id"], st["proxy_mode"], st["proxy_listening"]), (None, "DRAINING", 0)
+            )
+            self.assertTrue(st["quiesced"])
+            self.assertEqual(g2.core.events, [])
+            self.assertEqual(st, before)
+            code, obj = g2.call("POST", "/v1/run/begin", begin | {"expected_boot": g2.core.boot})
+            self.assertEqual((code, obj["run_state"]), (200, "OPEN"))  # тот же op_id не занят
+        finally:
+            g2.close()
 
     def test_boot_without_run_is_draining(self) -> None:
         g2 = Gate(self.stand.addr)
@@ -544,7 +571,8 @@ class ProcessStopTest(unittest.TestCase):
         client.target, client.key = self.stand.addr, self.key
         client.proxy_port, client.ctl_port = ports
         client.run_id, client.step = None, 0
-        return client, str(ready["boot"])
+        client.boot = str(ready["boot"])
+        return client, client.boot
 
     def run_case(self, path: str, wait_stand: bool, **env: str) -> None:
         g, boot = self.start(**env)

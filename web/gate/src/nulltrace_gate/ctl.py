@@ -231,12 +231,16 @@ class Ctl:
             return 404, {"error": "not-found"}
         doc = self._read_body(c, req, deadline)
         if url.path == "/v1/run/begin":
-            d = _body(doc, {"op_id", "run_id", "target"})
+            d = _body(doc, {"op_id", "run_id", "target", "expected_boot"})
             args = (
                 _op_id(d["op_id"]),
                 _match(d["run_id"], _RUN_ID, "run_id"),
                 _str(d["target"], "target", 64),
             )
+            # GATE-I04: билет прежней загрузки gate не открывает прогон в новой — сверка до
+            # любого изменения состояния (слушатель, прогон, кэш op_id, учёт).
+            if _str(d["expected_boot"], "expected_boot", 64) != core.boot:
+                return 409, {"error": "boot-mismatch"}
             with self.proxy.lock:  # выход из DRAINING и открытие прогона — атомарно для приёма
                 try:
                     self.proxy.resume_locked()

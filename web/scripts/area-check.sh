@@ -348,7 +348,7 @@ ensure_secrets() {  # локальные секреты областей (вне
 gate_probe() {
   docker exec -i -e "GATE_CTL=$2" "$1" python3 - "${@:3}" <web/scripts/gate_probe.py 2>/dev/null || true
 }
-# Слушающие сокеты gate (/proc/net/tcp, tcp6) по режиму: контейнер gate, DRAINING|OPEN, ctl IP, proxy IP.
+# Слушающие сокеты gate (/proc/net/tcp, tcp6) по режиму: контейнер gate, DRAINING|OPEN|IDLE (GATE-I03: и без TCP-соединений), ctl IP, proxy IP.
 gate_listeners() {
   docker exec "$1" python3 -c 'for f in ("net/tcp", "net/tcp6"):
     print("== " + f)
@@ -996,7 +996,7 @@ for p in json.load(sys.stdin)["participants"]: print(p["role"], p["name"])' <<<"
       total=$((total + 1))
       if [[ "$3" == *"$2"* ]]; then echo "OK:   gate: $1"; else echo "FAIL: gate: $1 — ${3:-нет ответа}"; fails=$((fails + 1)); gate_ok=0; fi
     }
-    gout="$(gate_probe "${ex_name}" "${gw_ctl}" begin "${run_id}" "${st_ip}:${origin_port}")"
+    gout="$(gate_probe "${ex_name}" "${gw_ctl}" begin "${run_id}" "${st_ip}:${origin_port}" "${boot}")"
     gstep "run/begin (цель ${st_ip}:${origin_port})" '"rseq_begin": 1' "${gout}"
     gstep "в OPEN слушают ровно ctl:${GATE_CTL_PORT} и zap-net:${GATE_PROXY_PORT}" LISTENERS_OK       "$(gate_listeners "${gw_name}" OPEN "${gw_ctl}" "${gw_zap}")"
     gout="$(gate_probe "${ex_name}" "${gw_ctl}" upstream "${zap_ip}" "${gw_zap}")"
@@ -1012,7 +1012,11 @@ for p in json.load(sys.stdin)["participants"]: print(p["role"], p["name"])' <<<"
     gstep "учёт полон (критерии 1–9)" '"problems": []' "${gout}"
     gstep "учёт: один допуск, одно полное соединение" '"admits": 1, "complete": 1, "connects": 1' "${gout}"
     gstep "учёт: peer_mac = MAC стенда ${st_mac}" "\"peer_macs\": [\"${st_mac}\"]" "${gout}"
-    n1="$(stand_requests "${sd_name}")"
+    # Стенд пишет строку `request` после отправки ответа, docker logs отдаёт её с задержкой: ждём первую
+    # строку (до 3 с), затем ещё 0,5 с на лишние — счёт должен быть ровно +1.
+    n1="${n0}"
+    for _ in $(seq 1 30); do n1="$(stand_requests "${sd_name}")"; [ "${n1}" -gt "${n0}" ] && break; sleep 0.1; done
+    sleep 0.5; n1="$(stand_requests "${sd_name}")"
     gstep "независимый счётчик стенда: +$((n1 - n0)) (ожидается +1)" "+1" "+$((n1 - n0))"
   fi
   cleanup_check
@@ -1158,13 +1162,24 @@ cmd_verify() {
     fi
   done < <(python3 -c 'import json,sys
 for p in json.load(sys.stdin)["participants"]: print(p["role"], p["name"])' <<<"${json}")
-  # gate: DRAINING — слушает только управление (T-028 §28.7.6); во время прогона verify не выполняется.
-  local ex_name zp_name gw_name sd_name st_ip gw_st gw_zap gw_ctl rest lout
+  # gate неактивен (T-028 §28.7.6, GATE-I03); во время прогона verify не выполняется. Два независимых
+  # источника: снимок /proc/net/tcp{,6} пространства gate (слушает только управление, TCP-соединений
+  # нет; снимок — до вызова управления, чтобы не видеть своё соединение) и /v1/state той же загрузки
+  # (boot — из журнала контейнера, хостовый путь AG-04). Любой источник недоступен — INVALID.
+  local ex_name zp_name gw_name sd_name st_ip gw_st gw_zap gw_ctl rest lout gboot gstate sout
   read -r ex_name zp_name gw_name sd_name st_ip gw_st gw_zap gw_ctl rest < <(area_addresses <<<"${json}" 2>/dev/null) || true
-  lout="$(gate_listeners "${gw_name:-none}" DRAINING "${gw_ctl:--}" "${gw_zap:--}")"
+  lout="$(gate_listeners "${gw_name:-none}" IDLE "${gw_ctl:--}" "${gw_zap:--}")"
   if [ "${lout}" != LISTENERS_OK ]; then
     annul "${a}" || true
     echo "INVALID: gate: ${lout:-снимок /proc не получен}"
+    return 1
+  fi
+  gboot="$(python3 web/scripts/area_inspect.py gate-boot "$(project "${a}")" "${a}" 2>/dev/null)" || gboot=""
+  gstate="$(gate_probe "${ex_name:-none}" "${gw_ctl:--}" state 2>/dev/null)" || gstate=""
+  sout="$(python3 web/scripts/area_inspect.py idle-state "${gboot:-none}" <<<"${gstate}")"
+  if [ "${sout}" != IDLE_STATE_OK ]; then
+    annul "${a}" || true
+    echo "INVALID: gate: ${sout:-состояние не получено}"
     return 1
   fi
   echo "${out}"

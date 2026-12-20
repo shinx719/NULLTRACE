@@ -300,19 +300,22 @@ def await_quiesced(
     `boot`
     или иной текущий прогон: подтвердить прежний прогон больше нельзя. Ошибка чтения состояния —
     повтор
-    до срока."""
+    до срока. GATE-I01: состояние, полученное после срока, не подтверждает прекращение; пауза не
+    выходит за срок."""
     deadline = clock() + timeout_s
     while True:
         try:
             st: dict[str, Any] | None = get_state()
-
         except Exception:
             st = None
+        if clock() > deadline:
+            return "UNPROVEN"
         if st is not None:
             if confirm_quiesced(st, boot=boot, run_id=run_id):
                 return "QUIESCED"
             if st.get("boot") != boot or st.get("run_id") != run_id:
                 return "UNPROVEN"
-        if clock() >= deadline:
+        left = deadline - clock()
+        if left <= 0:
             return "UNPROVEN"
-        sleep(interval_s)
+        sleep(min(interval_s, left))

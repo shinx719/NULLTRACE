@@ -24,6 +24,22 @@ TCP_STATES = {
 }
 
 
+def _tcp_rows(tcp: Path) -> list[list[str]] | None:
+    """Строки `/proc/net/tcp` без заголовка; None — файл недоступен или не похож на таблицу ядра
+    (нет заголовка `sl local_address …`, строка короче четырёх полей). GATE-I03: пустой или
+    искажённый снимок — не «сокетов нет», а отсутствие доказательства (fail-closed)."""
+    try:
+        lines = tcp.read_text().splitlines()
+    except OSError:
+        return None
+    if not lines or lines[0].split()[:2] != ["sl", "local_address"]:
+        return None
+    rows = [ln.split() for ln in lines[1:] if ln.strip()]
+    if any(len(x) < 4 for x in rows):
+        return None
+    return rows
+
+
 def peer_mac(ip: str, arp: Path = ARP) -> str | None:
     """MAC соседа по `/proc/net/arp` (после соединения запись есть, если сосед ответил на ARP)."""
     try:
@@ -45,13 +61,11 @@ def upstream_sockets(target: str, tcp: Path = TCP) -> dict[str, int]:
     ip, port = target.rsplit(":", 1)
     want = f"{struct.unpack('<I', socket.inet_aton(ip))[0]:08X}:{int(port):04X}"
     states: dict[str, int] = {}
-    try:
-        lines = tcp.read_text().splitlines()[1:]
-    except OSError:
+    rows = _tcp_rows(tcp)
+    if rows is None:
         return {"upstream_sockets": -1, "time_wait": -1}
-    for ln in lines:
-        x = ln.split()
-        if len(x) > 3 and x[2] == want and x[3] not in ("0A", "07"):
+    for x in rows:
+        if x[2] == want and x[3] not in ("0A", "07"):
             name = TCP_STATES.get(x[3], x[3])
             states[name] = states.get(name, 0) + 1
     tw = states.pop("TIME_WAIT", 0)
@@ -69,22 +83,16 @@ def downstream_sockets(listen: str, tcp: Path = TCP) -> int:
     TIME_WAIT: незавершённые обмены с web-zap независимо от счёта обработчиков (GATE-S02). Нет
     `/proc` — −1."""
     want = _hex_addr(listen)
-    try:
-        lines = tcp.read_text().splitlines()[1:]
-    except OSError:
+    rows = _tcp_rows(tcp)
+    if rows is None:
         return -1
-    return sum(
-        1
-        for ln in lines
-        if len(x := ln.split()) > 3 and x[1] == want and x[3] not in ("0A", "07", "06")
-    )
+    return sum(1 for x in rows if x[1] == want and x[3] not in ("0A", "07", "06"))
 
 
 def listening(listen: str, tcp: Path = TCP) -> int:
     """Число слушающих сокетов (LISTEN) на `listen`; нет `/proc` — −1. DRAINING требует 0."""
     want = _hex_addr(listen)
-    try:
-        lines = tcp.read_text().splitlines()[1:]
-    except OSError:
+    rows = _tcp_rows(tcp)
+    if rows is None:
         return -1
-    return sum(1 for ln in lines if len(x := ln.split()) > 3 and x[1] == want and x[3] == "0A")
+    return sum(1 for x in rows if x[1] == want and x[3] == "0A")

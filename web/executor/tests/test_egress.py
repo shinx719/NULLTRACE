@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import socket
 import threading
+import time
 from collections.abc import Callable, Iterator
 from contextlib import closing, suppress
 from typing import Any
@@ -31,9 +32,10 @@ KEY = "f" * 64
 
 
 class CtlServer:
-    """TCP-сервер управления на 127.0.0.1: `script` — ответы по порядку (None — без ответа)."""
+    """TCP-сервер управления на 127.0.0.1: `script` — ответы по порядку (None — без ответа;
+    функция — своё поведение на соединении: медленная передача, поздний ответ)."""
 
-    def __init__(self, script: list[bytes | None]) -> None:
+    def __init__(self, script: list[Any]) -> None:
         self.script = script
         self.bodies: list[bytes] = []
         self.heads: list[bytes] = []
@@ -74,7 +76,10 @@ class CtlServer:
                 self.heads.append(head)
                 self.bodies.append(body)
                 answer = self.script.pop(0) if self.script else None
-                if answer is not None:
+                if callable(answer):
+                    with suppress(OSError):
+                        answer(conn)
+                elif answer is not None:
                     with suppress(OSError):
                         conn.sendall(answer)
 
@@ -164,9 +169,10 @@ def gate_run(g: FakeGate, **kw: Any) -> egress.GateRun:
 
 def test_begin_with_other_boot_is_boot_changed() -> None:
     g = FakeGate()
-    g.boot = "other-boot"
+    g.boot = "other-boot"  # GATE-I04: перезапуск gate между arm и run/begin
     with pytest.raises(egress.BootChangedError):
         gate_run(g).begin()
+    assert g.runs == {} and g.ops == {}  # gate отказал до изменения состояния
 
 
 def test_permit_token_only_as_sha256() -> None:
@@ -187,12 +193,14 @@ def test_end_retries_same_op_id_and_confirms_quiesced() -> None:
     calls = {"n": 0}
     real = g.call
 
-    def flaky(method: str, target: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
+    def flaky(
+        method: str, target: str, body: dict[str, Any] | None = None, **kw: Any
+    ) -> dict[str, Any]:
         if target == "/v1/run/end" and calls["n"] == 0:
             calls["n"] += 1
-            real(method, target, body)  # выполнено, ответ потерян
+            real(method, target, body, **kw)  # выполнено, ответ потерян
             raise egress.GateUnavailableError(target)
-        return real(method, target, body)
+        return real(method, target, body, **kw)
 
     g.call = flaky  # type: ignore[method-assign]
     assert gr.end() is True
@@ -218,6 +226,191 @@ def test_end_not_proven(spoil: Callable[[FakeGate], None]) -> None:
     gr.begin()
     spoil(g)
     assert gr.end() is False
+
+
+# --- GATE-I01: абсолютный срок вызова и подтверждения ---------------------------------------------
+
+
+def trickle(data: bytes, every: float) -> Callable[[socket.socket], None]:
+    """Ответ по одному байту с паузой: каждая операция чтения успевает, весь ответ — нет."""
+
+    def send(conn: socket.socket) -> None:
+        for i in range(len(data)):
+            conn.sendall(data[i : i + 1])
+            time.sleep(every)
+
+    return send
+
+
+def late(data: bytes, after: float) -> Callable[[socket.socket], None]:
+    def send(conn: socket.socket) -> None:
+        time.sleep(after)
+        conn.sendall(data)
+
+    return send
+
+
+def test_slow_chunked_reply_does_not_extend_deadline(ctl: Any) -> None:
+    """Медленная передача частями: срок абсолютный, а не на каждую операцию чтения."""
+    ok = reply(200, {"boot": BOOT})
+    srv = ctl([trickle(ok, 0.05)] * 3)  # весь ответ ≈ 0,05 × len > 1 с; каждый байт — 0,05 с
+    gc = egress.GateClient("127.0.0.1", KEY, port=srv.port, timeout_s=0.6)
+    t0 = time.monotonic()
+    with pytest.raises(egress.GateUnavailableError):
+        gc.call("GET", "/v1/state")
+    assert time.monotonic() - t0 < 0.6 + 0.3
+    assert len(srv.bodies) == 1  # повтора нет: срок исчерпан первой попыткой
+
+
+def test_late_reply_is_not_accepted(ctl: Any) -> None:
+    srv = ctl([late(reply(200, {"boot": BOOT}), 0.8)])
+    gc = egress.GateClient("127.0.0.1", KEY, port=srv.port, timeout_s=0.4)
+    t0 = time.monotonic()
+    with pytest.raises(egress.GateUnavailableError):
+        gc.call("POST", "/v1/run/end", {"op_id": "e", "run_id": "r"})
+    assert time.monotonic() - t0 < 0.7
+
+
+def test_caller_deadline_caps_call_timeout(ctl: Any) -> None:
+    """Срок фазы (`deadline`) раньше собственного срока вызова — действует срок фазы."""
+    srv = ctl([late(reply(200, {"boot": BOOT}), 0.6)])
+    gc = egress.GateClient("127.0.0.1", KEY, port=srv.port, timeout_s=5.0)
+    t0 = time.monotonic()
+    with pytest.raises(egress.GateUnavailableError):
+        gc.call("GET", "/v1/state", deadline=time.monotonic() + 0.25)
+    assert time.monotonic() - t0 < 0.55
+
+
+def test_budget_exhausted_between_retries(ctl: Any) -> None:
+    """Попытка съела бюджет — следующей нет (не 3 попытки по полному сроку)."""
+
+    def hang(conn: socket.socket) -> None:
+        time.sleep(0.35)  # закрывает без ответа
+
+    srv = ctl([hang, hang, hang])
+    gc = egress.GateClient("127.0.0.1", KEY, port=srv.port, timeout_s=0.5)
+    t0 = time.monotonic()
+    with pytest.raises(egress.GateUnavailableError):
+        gc.call("POST", "/v1/run/end", {"op_id": "e", "run_id": "r"})
+    assert time.monotonic() - t0 < 0.5 + 0.25
+    assert len(srv.bodies) <= 2
+
+
+def test_late_refusal_is_not_accepted_as_refusal(ctl: Any) -> None:
+    """Отказ после срока — итог вызова неизвестен (недоступность), а не отказ gate."""
+    srv = ctl([late(reply(409, {"boot": BOOT, "error": "run-open"}), 0.6)])
+    gc = egress.GateClient("127.0.0.1", KEY, port=srv.port, timeout_s=0.3)
+    with pytest.raises(egress.GateUnavailableError):
+        gc.call("POST", "/v1/run/begin", {"op_id": "o", "run_id": "r", "target": "t"})
+
+
+class SlowGate(FakeGate):
+    """Поддельный gate с общими часами: каждый вызов (и неудачный) занимает `cost[path]` секунд.
+    `honor_deadline` — как настоящий клиент: вызов не длится дольше срока (иначе — недоступность);
+    False — ответ приходит после срока (проверка, что поздний ответ не принимается выше)."""
+
+    def __init__(
+        self, clock: list[float], cost: dict[str, float], honor_deadline: bool = True
+    ) -> None:
+        super().__init__()
+        self.clock, self.cost, self.honor = clock, cost, honor_deadline
+
+    def call(
+        self,
+        method: str,
+        target: str,
+        body: dict[str, Any] | None = None,
+        *,
+        deadline: float | None = None,
+    ) -> dict[str, Any]:
+        cost = self.cost.get(target.split("?", 1)[0], 0.0)
+        if self.honor and deadline is not None and self.clock[0] + cost > deadline:
+            self.clock[0] = max(self.clock[0], deadline)
+            raise egress.GateUnavailableError(target)
+        self.clock[0] += cost
+        return super().call(method, target, body, deadline=deadline)
+
+
+def slow_run(
+    cost: dict[str, float], honor: bool = True, **kw: Any
+) -> tuple[SlowGate, egress.GateRun, list[float]]:
+    clock = [0.0]
+    g = SlowGate(clock, cost, honor)
+
+    def tick(s: float) -> None:
+        assert s >= 0
+        clock[0] += s
+
+    gr = egress.GateRun(
+        g, boot=BOOT, target="127.0.0.1:8080", clock=lambda: clock[0], sleep=tick, **kw
+    )
+    return g, gr, clock
+
+
+def test_end_late_quiesced_is_not_accepted() -> None:
+    """`/v1/state` с `quiesced = true` получен после срока `END_WAIT_S` — не доказано."""
+    _, gr, _ = slow_run({"/v1/state": 9.0}, honor=False, end_wait_s=8.0)
+    gr.begin()
+    assert gr.end() is False
+
+
+def test_end_calls_carry_one_absolute_deadline() -> None:
+    g, gr, clock = slow_run({"/v1/run/end": 1.0, "/v1/state": 0.5}, end_wait_s=8.0)
+    gr.begin()
+    start = clock[0]
+    assert gr.end() is True
+    used = {d for path, d in g.deadlines if path in {"/v1/run/end", "/v1/state"}}
+    assert used == {start + 8.0}  # каждый вызов ограничен остатком того же срока
+
+
+def test_end_retries_stop_at_deadline() -> None:
+    """Потеря ctl-net: повторы `run/end` с паузами не выходят за срок."""
+    g, gr, clock = slow_run({"/v1/run/end": 0.7}, end_wait_s=2.0)
+    gr.begin()
+    g.fail.add("/v1/run/end")
+    start = clock[0]
+    assert gr.end() is False
+    assert clock[0] - start <= 2.0 + 1e-9
+    assert 1 < g.calls.count("/v1/run/end") <= 3  # 0,7 с вызов + 0,2 с пауза
+
+
+def test_ledger_pages_share_one_deadline() -> None:
+    g, gr, clock = slow_run({}, ledger_wait_s=4.0)
+    gr.begin()
+    assert gr.end() is True
+    start = clock[0]
+    gr.ledger()
+    assert {d for path, d in g.deadlines if path == "/v1/ledger"} == {start + 4.0}
+
+
+def test_await_quiesced_rejects_state_after_deadline() -> None:
+    from nulltrace_webcore import gateledger
+
+    clock = [0.0]
+    doc = {"boot": BOOT, "run_id": "r", "run_state": "CLOSED", "quiesced": True}
+
+    def get_state() -> dict[str, Any]:
+        clock[0] += 3.0  # ответ пришёл после срока
+        return doc
+
+    verdict = gateledger.await_quiesced(
+        get_state,
+        boot=BOOT,
+        run_id="r",
+        timeout_s=2.0,
+        clock=lambda: clock[0],
+        sleep=lambda s: None,
+    )
+    assert verdict == "UNPROVEN"
+
+
+def test_gate_phase_fits_clean_reserve() -> None:
+    """GATE-I01: фаза gate после шагов (run/end, quiesced, учёт) укладывается в R_clean до T_end."""
+    from nulltrace_webexec.runner import RunnerLimits
+
+    lim = RunnerLimits()
+    assert lim.gate_end_s + lim.gate_ledger_s <= lim.clean_reserve_s
+    assert lim.gate_end_s >= egress.D_GATE_S  # обмен, начатый до run/end, успевает закончиться
 
 
 def test_ledger_gap_is_reported() -> None:

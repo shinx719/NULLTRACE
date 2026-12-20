@@ -36,8 +36,10 @@ verify — проверка ТЕКУЩЕГО состояния, а не док�
         записать подтверждение (только если отпечаток не изменился с начала проверки и BOOT —
         `boot` gate из `/v1/state` — равен `boot` из журнала контейнера gate, AG-04)
     python3 area_inspect.py gate-boot PROJECT AREA
+        `boot` из последней строки `{"ev": "ready", "boot": …}` журнала контейнера gate; код 1 — нет
     python3 area_inspect.py listeners MODE CTL_IP PROXY_IP  < снимок /proc/net/tcp{,6} gate
-        `boot` из первой строки журнала контейнера gate (`{"ev": "ready", "boot": …}`); код 1 — нет
+        MODE: DRAINING, OPEN или IDLE (GATE-I03: как DRAINING и без TCP-соединений)
+    python3 area_inspect.py idle-state BOOT  < /v1/state gate (GATE-I03: неактивный gate)
     python3 area_inspect.py verify PROJECT AREA MANIFEST_DIGEST ФАЙЛ
         VALID | INVALID (недействительное подтверждение удаляется); код 0 | 1
 """
@@ -516,12 +518,22 @@ def _hex_endpoint(text: str) -> tuple[str, int]:
     return ip, int(port, 16)
 
 
+# GATE-I03: в неактивной области у gate нет TCP-соединений. Допустимы только слушатели и TIME_WAIT
+# (06: сокета и процесса нет, данных не несёт — след закрытых им вызовов управления).
+TCP_LISTEN, TCP_TIME_WAIT = "0A", "06"
+
+
 def listener_problems(dump: str, mode: str, ctl: str, proxy: str) -> list[str]:
     """Слушающие TCP-сокеты gate по снимку `/proc/net/tcp` и `/proc/net/tcp6` (строки `== файл`).
 
     DRAINING: ровно `ctl`:3129 и не более одного сокета Docker DNS (`127.0.0.11`, любой порт);
-    OPEN: дополнительно ровно `proxy`:3128. В `tcp6` слушающих сокетов нет. Снимок не разобран —
-    проблема (fail-closed)."""
+    OPEN: дополнительно ровно `proxy`:3128. В `tcp6` слушающих сокетов нет. IDLE (GATE-I03,
+    `verify` неактивной области) — слушатели как DRAINING и, кроме того, ни одного TCP-соединения
+    (любое состояние, кроме LISTEN и TIME_WAIT, в `tcp` и `tcp6`). Снимок не разобран — проблема
+    (fail-closed)."""
+    idle = mode == "IDLE"
+    if idle:
+        mode = "DRAINING"
     if mode not in ("DRAINING", "OPEN"):
         return [f"режим {mode}"]
     files: dict[str, list[str]] = {}
@@ -535,13 +547,25 @@ def listener_problems(dump: str, mode: str, ctl: str, proxy: str) -> list[str]:
     if set(files) != {"net/tcp", "net/tcp6"}:
         return ["снимок /proc/net/tcp не получен"]
     found: list[tuple[str, int]] = []
+    connections: list[str] = []
     try:
         for name, rows in files.items():
             if not rows or rows[0].split()[:2] != ["sl", "local_address"]:
                 return [f"{name}: формат"]
             for row in rows[1:]:
                 cols = row.split()
-                if cols[3] != "0A":
+                if not re.fullmatch(r"[0-9A-F]{2}", cols[3]):
+                    raise ValueError(cols[3])
+                if cols[3] != TCP_LISTEN:
+                    if cols[3] != TCP_TIME_WAIT:
+                        if name == "net/tcp6":
+                            connections.append(f"tcp6 состояние {cols[3]}")
+                        else:
+                            (lip, lport), (rip, rport) = (
+                                _hex_endpoint(cols[1]),
+                                _hex_endpoint(cols[2]),
+                            )
+                            connections.append(f"{lip}:{lport}→{rip}:{rport} состояние {cols[3]}")
                     continue
                 if name == "net/tcp6":
                     return ["слушающий сокет IPv6"]
@@ -557,6 +581,38 @@ def listener_problems(dump: str, mode: str, ctl: str, proxy: str) -> list[str]:
     if rest != want:
         got = ", ".join(f"{ip}:{port}" for ip, port in rest) or "нет"
         problems.append(f"слушающие сокеты ({mode}): {got}")
+    if idle and connections:
+        problems.append("TCP-соединения gate в неактивной области: " + ", ".join(connections))
+    return problems
+
+
+def idle_state_problems(doc: object, boot: str) -> list[str]:
+    """GATE-I03: состояние неактивного gate по `/v1/state` (сверяется вместе со снимком `/proc`,
+    независимым от gate): та же загрузка, прогона нет или CLOSED, DRAINING, слушатель прокси
+    закрыт, нет допущенных операций, открытых разрешений, обработчиков прокси, сокетов к стенду и
+    от web-zap, `quiesced = true`. Нет поля или иной тип — проблема (fail-closed)."""
+    if not isinstance(doc, dict):
+        return ["состояние gate не получено"]
+    want: dict[str, object] = {
+        "boot": boot,
+        "proxy_mode": "DRAINING",
+        "proxy_listening": 0,
+        "active": 0,
+        "permits_open": 0,
+        "proxy_handlers": 0,
+        "upstream_sockets": 0,
+        "downstream_sockets": 0,
+        "quiesced": True,
+    }
+    problems = [
+        f"gate {k}={doc.get(k)!r} (нужно {v!r})"
+        for k, v in want.items()
+        if k not in doc or type(doc[k]) is not type(v) or doc[k] != v
+    ]
+    if "run_id" not in doc:
+        problems.append("gate run_id отсутствует")
+    if "run_state" not in doc or doc["run_state"] not in (None, "CLOSED"):
+        problems.append(f"gate run_state={doc.get('run_state')!r} (нужно None или 'CLOSED')")
     return problems
 
 
@@ -794,6 +850,14 @@ def main(argv: list[str]) -> int:
         if len(argv) == 4 and argv[0] == "listeners":
             problems = listener_problems(sys.stdin.read(), argv[1], argv[2], argv[3])
             print("; ".join(problems) or "LISTENERS_OK")
+            return 1 if problems else 0
+        if len(argv) == 2 and argv[0] == "idle-state":
+            try:
+                doc = json.loads(sys.stdin.read())
+            except ValueError:
+                doc = None
+            problems = idle_state_problems(doc, argv[1])
+            print("; ".join(problems) or "IDLE_STATE_OK")
             return 1 if problems else 0
         if len(argv) == 5 and argv[0] == "verify":
             return verify(*argv[1:])

@@ -289,6 +289,17 @@ jobs:
       # ACTIVE и DRAINING, потеря ctl-net, замена стенда с тем же IP, SIGKILL gate; независимый счёт по журналу стенда.
       - name: Gate integration — one permit one stand access, refusals, DRAINING, ctl-net loss, stand replace, SIGKILL
         run: bash web/scripts/gate-integration-check.sh
+      # T-028 §28.7.13 (checkpoint интегрированной области): распространение критических отказов через backend и
+      # настоящий исполнитель (нормальный прогон, замена стенда, занятый слушатель, квота, поздний ответ, перезапуск
+      # gate до run/begin, соединение при verify, /proc, ctl-net, SIGKILL). Отказы внедряются в пространства имён
+      # контейнеров области (nsenter, tc netem) — нужен root; владелец файлов рабочего дерева восстанавливается.
+      - name: Gate end-to-end — failure propagation through backend and the real executor (gate-e2e-check)
+        run: |
+          set -uo pipefail
+          sudo modprobe sch_netem || true
+          rc=0; sudo -E env "PATH=${PATH}" bash web/scripts/gate-e2e-check.sh || rc=$?
+          sudo chown -R "$(id -u):$(id -g)" .
+          exit "${rc}"
       # T-027 (review #15, V2-13): переключение lab/web — fail-closed при ошибках чтения Docker и журналов backend.
       # Секреты лаборатории v02dev — синтетические, создаются и удаляются в задании.
       - name: Executor mode switch — fail-closed on Docker read errors, none state, normal switching (V2-13)

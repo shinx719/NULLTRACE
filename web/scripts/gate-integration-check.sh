@@ -21,9 +21,9 @@
 #      тот же op_id закрывает прогон;
 #   N6 замена контейнера стенда с сохранением IP: verify отказывает, peer_mac учёта ≠ MAC прежнего стенда (билет);
 #   N7 SIGKILL gate: новый boot, прежний прогон не доказан (UNPROVEN), verify отказывает.
-# Не покрываются здесь (unit-тесты): квоты gate и сбой чтения /proc (web/gate/tests/test_service.py,
-# test_gate_s.py), невозможность открыть слушатель до создания прогона (test_gate_s.py, 503 proxy-unavailable),
-# классификация О1–О6 исполнителем (web/executor/tests/test_egress.py).
+# Сквозные проверки через backend и настоящий исполнитель (квота, /proc, занятый слушатель, поздний ответ,
+# перезапуск gate до run/begin, ctl-net, SIGKILL, замена стенда) — web/scripts/gate-e2e-check.sh; классификация
+# О1–О6 исполнителем — web/executor/tests/test_egress.py.
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 AC=(bash web/scripts/area-check.sh)
@@ -73,7 +73,7 @@ gp upstream "${ZAP_IP}" "${GW_ZAP}" >/dev/null
 
 echo "## N1. Повтор ZAP после RST стенда: одно разрешение — одно обращение"
 R="${TAG}-n1"; h0="$(hits)"
-check "$(gp begin "${R}" "${ST_IP}:8080")" '"rseq_begin": 1' "run/begin"
+check "$(gp begin "${R}" "${ST_IP}:8080" "${BOOT}")" '"rseq_begin": 1' "run/begin"
 out="$(gp fetch "${R}" 1 "${ZAP_IP}" "${ST_IP}" 8080 /products token)"
 echo "     ответ web-zap: $(field 'd["codes"]' <<<"${out}")"
 check "$(gp end "${R}" "${BOOT}")" '"quiesced": true' "run/end, quiesced"
@@ -88,10 +88,10 @@ load
 
 echo "## N2. run/begin: идемпотентность и отказы"
 R="${TAG}-n2"; OP="$(python3 -c 'import uuid; print(uuid.uuid4())')"
-b1="$(gp begin "${R}" "${ST_IP}:8080" "${OP}")"; b2="$(gp begin "${R}" "${ST_IP}:8080" "${OP}")"
+b1="$(gp begin "${R}" "${ST_IP}:8080" "${BOOT}" "${OP}")"; b2="$(gp begin "${R}" "${ST_IP}:8080" "${BOOT}" "${OP}")"
 check "${b2}" "${b1}" "повтор тем же op_id для OPEN — тот же ответ (${b1})"
-check "$(gp begin "${R}" "${ST_IP}:8080" "$(python3 -c 'import uuid; print(uuid.uuid4())')")" '"status": 409' "тот же прогон, другой op_id — 409"
-check "$(gp begin "${TAG}-other" "${ST_IP}:8080")" '"status": 409' "другой прогон при OPEN — 409"
+check "$(gp begin "${R}" "${ST_IP}:8080" "${BOOT}" "$(python3 -c 'import uuid; print(uuid.uuid4())')")" '"status": 409' "тот же прогон, другой op_id — 409"
+check "$(gp begin "${TAG}-other" "${ST_IP}:8080" "${BOOT}")" '"status": 409' "другой прогон при OPEN — 409"
 check "$(listeners OPEN)" LISTENERS_OK "OPEN: слушают ctl:3129 и zap-net:3128"
 
 echo "## N3. Неверные запросы и кадрирование — без обращений к стенду"
@@ -127,7 +127,7 @@ rm -f "${bg}"
 led="$(gp ledger "${R}" "${BOOT}")"
 check "${led}" '"problems": []' "учёт полон"
 check "$(gp permit "${R}" 99 GET /)" '"status": 409' "разрешение после CLOSED — отказ"
-b3="$(gp begin "${R}" "${ST_IP}:8080" "${OP}")"
+b3="$(gp begin "${R}" "${ST_IP}:8080" "${BOOT}" "${OP}")"
 check "$(field '"%s %s %s" % (d["boot"], d["rseq_begin"], d["run_state"])' <<<"${b3}")" "${BOOT} 1 CLOSED" \
   "повтор run/begin тем же op_id после CLOSED — тот же rseq_begin, прогон не открыт заново"
 check "$(listeners DRAINING)" LISTENERS_OK "DRAINING: 3128 закрыт, слушает только ctl:3129"
@@ -138,7 +138,7 @@ check "$(( $(hits) - h0 ))" 1 "стенд: одно обращение за N4 (
 
 echo "## N5. Потеря ctl-net исполнителем"
 R="${TAG}-n5"
-check "$(gp begin "${R}" "${ST_IP}:8080")" '"rseq_begin": 1' "run/begin"
+check "$(gp begin "${R}" "${ST_IP}:8080" "${BOOT}")" '"rseq_begin": 1' "run/begin"
 docker network disconnect "${PROJECT}_ctl-net" "${EX}"
 check "$(gp end "${R}" "${BOOT}")" '"quiesced": false' "run/end без ctl-net — не подтверждён (нет ложного CLOSED)"
 docker network connect --ip "${EX_CTL}" "${PROJECT}_ctl-net" "${EX}"
@@ -151,7 +151,7 @@ load
 check "${ST_IP}" 10.231.40.18 "адрес стенда сохранён"
 [ "${ST_MAC}" != "${OLD_MAC}" ] && ok "MAC стенда изменился (${OLD_MAC} → ${ST_MAC})" || fail "MAC стенда не изменился"
 R="${TAG}-n6"
-gp begin "${R}" "${ST_IP}:8080" >/dev/null
+gp begin "${R}" "${ST_IP}:8080" "${BOOT}" >/dev/null
 gp fetch "${R}" 1 "${ZAP_IP}" "${ST_IP}" 8080 / token >/dev/null
 gp end "${R}" "${BOOT}" >/dev/null
 led="$(gp ledger "${R}" "${BOOT}")"
@@ -164,7 +164,7 @@ echo "## N7. SIGKILL gate: новый boot, прежний прогон не д�
 area_up slow "replaced-${TAG}"; "${AC[@]}" check catalog >/dev/null 2>&1 && ok "новая проверка" || fail "новая проверка"
 load
 R="${TAG}-n7"; OLD_BOOT="${BOOT}"
-gp begin "${R}" "${ST_IP}:8080" >/dev/null
+gp begin "${R}" "${ST_IP}:8080" "${BOOT}" >/dev/null
 check "$(gp permit "${R}" 1 GET /)" '"state": "ISSUED"' "разрешение выдано"
 docker kill -s KILL "${GW}" >/dev/null && docker start "${GW}" >/dev/null
 sleep 1

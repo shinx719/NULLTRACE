@@ -4,7 +4,7 @@
 (`nulltrace_webexec.egress`, `nulltrace_webexec.zap`). Вывод — строка JSON (без секретов и тел).
 
     state                                   # /v1/state: boot, режим прокси, quiesced, прогон
-    begin RUN TARGET [OP]                    # run/begin (повтор с тем же OP — тот же результат)
+    begin RUN TARGET BOOT [OP]              # run/begin, expected_boot = BOOT (повтор OP — тот же)
     upstream ZAP_IP GATE_IP                  # upstream web-zap = gate:3128 (как init §4.1 п. 6)
     noupstream ZAP_IP                        # upstream-прокси web-zap выключен
     fetch RUN STEP ZAP_IP HOST PORT PATH MODE  # запрос через web-zap; MODE: token | notoken | twice
@@ -12,6 +12,8 @@
     end RUN BOOT                             # run/end и подтверждение quiesced (≤ 8 с)
     ledger RUN BOOT                          # учёт: критерии 1–9 и счётчики допусков
     permit RUN STEP METHOD PATH              # разрешение без запроса (истечение, квоты)
+    cycle N PREFIX TARGET BOOT               # до N пар run/begin + run/end — до первого отказа
+                                            # (заполнение квоты прогонов gate)
     raw RUN STEP GATE_IP HOST PORT PATH KIND  # напрямую в gate:3128 (кадрирование): ok | te | cl
                                             # | clte | cldup | badhost
 
@@ -102,12 +104,13 @@ def main(argv: list[str]) -> int:
     try:
         if cmd == "state" and not args:
             return _out(_client().state())
-        if cmd == "begin" and len(args) in (2, 3):
+        if cmd == "begin" and len(args) in (3, 4):
             body = {
-                "op_id": args[2] if len(args) == 3 else _op("begin", args[0]),
+                "op_id": args[3] if len(args) == 4 else _op("begin", args[0]),
                 "run_id": args[0],
+                "target": args[1],
+                "expected_boot": args[2],  # GATE-I04: сверка загрузки на стороне gate
             }
-            body["target"] = args[1]
             return _out(_client().call("POST", "/v1/run/begin", body))
         if cmd == "upstream" and len(args) == 2:
             api = _zap(args[0])
@@ -181,6 +184,21 @@ def main(argv: list[str]) -> int:
             revoke = {"op_id": _op("revoke", run, step), "run_id": run, "permit_id": permit_id}
             state = client.call("POST", "/v1/revoke", revoke).get("state")
             return _out({"codes": [code], "permit_id": permit_id, "permit_state": state})
+        if cmd == "cycle" and len(args) == 4:
+            client, done, err = _client(), 0, None
+            for i in range(int(args[0])):
+                run = f"{args[1]}-{i}"
+                body = {"op_id": _op("cycle", run), "run_id": run, "target": args[2]}
+                try:
+                    client.call("POST", "/v1/run/begin", body | {"expected_boot": args[3]})
+                    client.call(
+                        "POST", "/v1/run/end", {"op_id": _op("cycle-end", run), "run_id": run}
+                    )
+                except egress.GateRefusedError as exc:
+                    err = f"{exc.status} {exc.reason}"
+                    break
+                done += 1
+            return _out({"cycles": done, "refused": err})
         if cmd == "end" and len(args) == 2:
             gr = egress.GateRun(_client(), boot=args[1], target="-", run_id=args[0])
             t0 = time.monotonic()

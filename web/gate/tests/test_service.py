@@ -154,12 +154,16 @@ class ControlTest(Base):
     def test_target_mismatch_and_run_open(self) -> None:
         g = self.gate
         code, obj = g.call(
-            "POST", "/v1/run/begin", {"op_id": op(), "run_id": "r2", "target": g.target}
+            "POST",
+            "/v1/run/begin",
+            {"op_id": op(), "run_id": "r2", "target": g.target, "expected_boot": g.core.boot},
         )
         self.assertEqual((code, obj["error"]), (409, "run-open"))
         g.end()
         code, obj = g.call(
-            "POST", "/v1/run/begin", {"op_id": op(), "run_id": "r2", "target": "10.0.0.1:80"}
+            "POST",
+            "/v1/run/begin",
+            {"op_id": op(), "run_id": "r2", "target": "10.0.0.1:80", "expected_boot": g.core.boot},
         )
         self.assertEqual((code, obj["error"]), (409, "target-mismatch"))
 
@@ -479,7 +483,7 @@ class RecoveryTest(Base):
         self.assertEqual(
             g.call("POST", "/v1/permit", body)[1]["state"], "REVOKED"
         )  # повтор после run/end
-        begin = {"op_id": op(), "run_id": "r2", "target": g.target}
+        begin = {"op_id": op(), "run_id": "r2", "target": g.target, "expected_boot": g.core.boot}
         self.lost("/v1/run/begin", begin)
         b1 = g.call("POST", "/v1/run/begin", begin)
         self.assertEqual((b1[0], b1[1]["rseq_begin"]), (200, 1))
@@ -634,7 +638,9 @@ class LifecycleTest(Base):
         self.assertEqual((code, obj["error"]), (409, "steps-limit"))
         g.end()
         code, obj = g.call(
-            "POST", "/v1/run/begin", {"op_id": op(), "run_id": "q3", "target": g.target}
+            "POST",
+            "/v1/run/begin",
+            {"op_id": op(), "run_id": "q3", "target": g.target, "expected_boot": g.core.boot},
         )
         self.assertEqual((code, obj["error"]), (409, "runs-limit"))
         self.assertEqual(self.stand.connections, 0)
