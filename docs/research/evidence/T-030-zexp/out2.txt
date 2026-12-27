@@ -1,0 +1,30 @@
+login 303 set-cookie 1
+phase1 login+verify total 3 messages 2 {'3 GET /account': ['10020-1', '10021', '10038-1']}
+deleteAllAlerts {'Result': 'OK'} left {'numberOfAlerts': '0'} messages {'numberOfMessages': '3'}
+phase2 routes total 6 messages 4 {'4 GET /account': ['10020-1', '10021', '10038-1'], '5 GET /tickets': ['10020-1', '10021', '10038-1']}
+deleteAllAlerts {'Result': 'OK'} left {'numberOfAlerts': '0'} messages {'numberOfMessages': '5'}
+after logout 401
+phase3 logout+verify total 1 messages 6 {'7 GET /account': ['10038-1']}
+deleteAllAlerts {'Result': 'OK'} left {'numberOfAlerts': '0'} messages {'numberOfMessages': '7'}
+GET then HEAD same url total 5 messages 8 {'8 GET /login': ['10020-1', '10021', '10038-1', '10202'], '9 HEAD /login': ['10038-1']}
+deleteAllAlerts {'Result': 'OK'} left {'numberOfAlerts': '0'} messages {'numberOfMessages': '9'}
+HEAD then GET same url total 5 messages 10 {'11 GET /login': ['10020-1', '10021', '10038-1', '10202'], '10 HEAD /login': ['10038-1']}
+ДО newSession P files: /home/zap/.ZAP/session/untitled2.log  zap-log: 0 stand-log: 0
+ДО newSession U files: /home/zap/.ZAP/session/untitled2.log  zap-log: 0 stand-log: 0
+ДО newSession C files: /home/zap/.ZAP/session/untitled2.log  zap-log: 0 stand-log: 0
+{"Result":"OK"}
+ПОСЛЕ newSession P files:  zap-log: 0 stand-log: 0
+ПОСЛЕ newSession U files:  zap-log: 0 stand-log: 0
+ПОСЛЕ newSession C files:  zap-log: 0 stand-log: 0
+стенд:
+login-attempt 1 ok
+request POST /login 303 src=172.21.0.3
+request GET /account 200 src=172.21.0.3
+request GET /account 200 src=172.21.0.3
+request GET /tickets 200 src=172.21.0.3
+request POST /logout 303 src=172.21.0.3
+request GET <denied> 401 src=172.21.0.3
+request GET /login 200 src=172.21.0.3
+request HEAD /login 200 src=172.21.0.3
+request HEAD /login 200 src=172.21.0.3
+request GET /login 200 src=172.21.0.3

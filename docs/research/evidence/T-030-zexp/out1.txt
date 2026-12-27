@@ -1,0 +1,31 @@
+login 303 set-cookie 1
+codes [('GET', '/account', 200), ('GET', '/account', 200), ('GET', '/tickets', 200), ('POST', '/logout', 303), ('GET', '/account', 401)]
+msg 1 POST /login 303 hdr ['Host', 'User-Agent', 'Accept', 'Content-Type', 'Content-Length', 'X-NT-Permit', 'Connection'] body==sent True cookie==sent True
+msg 3 GET /account 200 hdr ['Host', 'User-Agent', 'Accept', 'Cookie', 'X-NT-Permit', 'Connection'] body==sent True cookie==sent True
+msg 4 GET /account 200 hdr ['Host', 'User-Agent', 'Accept', 'Cookie', 'X-NT-Permit', 'Connection'] body==sent True cookie==sent True
+msg 5 GET /tickets 200 hdr ['Host', 'User-Agent', 'Accept', 'Cookie', 'X-NT-Permit', 'Connection'] body==sent True cookie==sent True
+msg 6 POST /logout 303 hdr ['Host', 'User-Agent', 'Accept', 'Cookie', 'Content-Length', 'X-NT-Permit', 'Connection'] body==sent True cookie==sent True
+msg 7 GET /account 401 hdr ['Host', 'User-Agent', 'Accept', 'Cookie', 'X-NT-Permit', 'Connection'] body==sent True cookie==sent True
+alerts 1 POST /login []
+alerts 3 GET /account ['10020-1', '10021', '10038-1']
+alerts 4 GET /account []
+alerts 5 GET /tickets ['10020-1', '10021', '10038-1']
+alerts 6 POST /logout []
+alerts 7 GET /account []
+alerts total 6 numberOfAlerts 6
+alert text has password False cookie False
+ДО newSession P files: /home/zap/.ZAP/session/untitled2.log  zap-log: 0 stand-log: 0
+ДО newSession U files: /home/zap/.ZAP/session/untitled2.log  zap-log: 0 stand-log: 0
+ДО newSession C files: /home/zap/.ZAP/session/untitled2.log  zap-log: 0 stand-log: 0
+{"Result":"OK"}
+ПОСЛЕ newSession P files:  zap-log: 0 stand-log: 0
+ПОСЛЕ newSession U files:  zap-log: 0 stand-log: 0
+ПОСЛЕ newSession C files:  zap-log: 0 stand-log: 0
+стенд:
+login-attempt 1 ok
+request POST /login 303 src=172.21.0.3
+request GET /account 200 src=172.21.0.3
+request GET /account 200 src=172.21.0.3
+request GET /tickets 200 src=172.21.0.3
+request POST /logout 303 src=172.21.0.3
+request GET <denied> 401 src=172.21.0.3
