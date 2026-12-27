@@ -8,6 +8,10 @@ HTML, PDF и JSON строятся из одного экземпляра это
 JSON-экспорт (REQ-032) — сериализация этой модели; схема `schema_version` версионируется и
 публикуется файлом `docs/schemas/nulltrace-report-1.schema.json` (тест сверяет его с моделью).
 NaN и бесконечность запрещены (`allow_inf_nan=False`).
+
+Отчёты веб-аудитов (T-031) — `nulltrace-report/2`: те же разделы плюс цель и область веб-аудита,
+состояние сессии, покрытие плана и служебные действия аутентификации. Метрики и основной список —
+только по маршрутам. Схема — `nulltrace-report-2.schema.json`; `nulltrace-report/1` не меняется.
 """
 
 from __future__ import annotations
@@ -19,9 +23,20 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from nulltrace.analysis.comparison_schemas import DiffGroup
-from nulltrace.db.models import AuditMode, AuditStatus, Confidence, HttpMethod, Severity
+from nulltrace.db.models import (
+    AuditMode,
+    AuditStatus,
+    Confidence,
+    HttpMethod,
+    PlanStepRole,
+    RedirectScope,
+    SessionState,
+    Severity,
+    TargetType,
+)
 
 REPORT_SCHEMA_VERSION = "nulltrace-report/1"
+REPORT_SCHEMA_VERSION_WEB = "nulltrace-report/2"
 
 
 class _Model(BaseModel):
@@ -59,6 +74,43 @@ class AuditInfo(_Model):
     engine_version: str | None
     scenario_version: str | None
     normalization_version: str | None
+
+
+class WebTargetInfo(_Model):
+    id: uuid.UUID
+    name: str
+    target_type: TargetType
+    stand_id: str
+
+
+class ScopeInfo(_Model):
+    """Область веб-аудита: ревизия и digest-ы сохранённого плана; без источника и значений."""
+
+    revision_no: int
+    manifest_digest: str
+    policy_version: str
+    route_set_digest: str
+    plan_digest: str
+    auth_context_digest: str | None  # null — BLACK_BOX
+    revoked: bool  # ревизия отозвана после завершения аудита
+
+
+class WebAuditInfo(AuditInfo):
+    session_state: SessionState | None  # null — BLACK_BOX
+    scope: ScopeInfo
+
+
+class CoverageItem(_Model):
+    """Шаг плана и его наблюдение: запланированное и фактическое покрытие."""
+
+    ordinal: int
+    role: PlanStepRole
+    route_id: str | None
+    method: HttpMethod
+    path: str  # шаблон маршрута
+    expected_status: int | None
+    status: int
+    redirect: RedirectScope | None
 
 
 class SeverityCount(_Model):
@@ -131,12 +183,12 @@ class AuditSummary(_Model):
     by_confidence: list[ConfidenceCount]
 
 
-class AuditReport(_Model):
-    schema_version: Literal["nulltrace-report/1"] = "nulltrace-report/1"
+class AuditReportCore(_Model):
+    schema_version: str
     report_type: Literal["audit"] = "audit"
     generated_at: datetime
     versions: Versions
-    target: TargetInfo
+    target: TargetInfo | WebTargetInfo
     audit: AuditInfo
     limited_data: bool  # аудит до T-016: нет вариантов наблюдения
     summary: AuditSummary
@@ -144,6 +196,19 @@ class AuditReport(_Model):
     endpoints: list[EndpointItem]
     recommendations: list[Recommendation]
     notices: list[Notice]
+
+
+class AuditReport(AuditReportCore):
+    schema_version: Literal["nulltrace-report/1"] = "nulltrace-report/1"
+    target: TargetInfo
+
+
+class WebAuditReport(AuditReportCore):
+    schema_version: Literal["nulltrace-report/2"] = "nulltrace-report/2"
+    target: WebTargetInfo
+    audit: WebAuditInfo
+    coverage: list[CoverageItem]
+    service_findings: list[FindingItem]  # шаги AUTH_*; в summary не входят
 
 
 # --- сравнение -----------------------------------------------------------------------------------
@@ -239,13 +304,13 @@ class ComparisonInfo(_Model):
     created_at: datetime
 
 
-class ComparisonReport(_Model):
-    schema_version: Literal["nulltrace-report/1"] = "nulltrace-report/1"
+class ComparisonReportCore(_Model):
+    schema_version: str
     report_type: Literal["comparison"] = "comparison"
     generated_at: datetime
     versions: Versions
     comparison: ComparisonInfo
-    target: TargetInfo
+    target: TargetInfo | WebTargetInfo
     baseline: AuditInfo
     candidate: AuditInfo
     endpoint_metrics: EndpointMetricsItem
@@ -256,4 +321,19 @@ class ComparisonReport(_Model):
     notices: list[Notice]
 
 
+class ComparisonReport(ComparisonReportCore):
+    schema_version: Literal["nulltrace-report/1"] = "nulltrace-report/1"
+    target: TargetInfo
+
+
+class WebComparisonReport(ComparisonReportCore):
+    schema_version: Literal["nulltrace-report/2"] = "nulltrace-report/2"
+    target: WebTargetInfo
+    baseline: WebAuditInfo
+    candidate: WebAuditInfo
+    service_endpoints: list[EndpointDiffItem]  # действия аутентификации; в метрики не входят
+    service_findings: list[FindingDiffItem]
+
+
 Report = Annotated[AuditReport | ComparisonReport, Field(discriminator="report_type")]
+WebReport = Annotated[WebAuditReport | WebComparisonReport, Field(discriminator="report_type")]

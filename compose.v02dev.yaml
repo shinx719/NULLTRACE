@@ -2,7 +2,8 @@
 # Используется только вместе с compose.yaml (и compose.lab.yaml + compose.lab.v02dev.yaml для лаборатории):
 #   bash scripts/v02dev/dc.sh up --build --detach --wait          # предпочтительно (проверка конфигурации)
 # Отличия от v0.1.0: имя проекта nulltrace-v02dev (свои volume и сети), теги образов :v02dev (образы :dev
-# стабильной версии не перезаписываются), порты 127.0.0.1:28000/28080. Остальная конфигурация — без изменений.
+# стабильной версии не перезаписываются), порты 127.0.0.1:28000/28080 и доверенный Origin собственного
+# интерфейса (адрес интерфейса стабильной версии не доверен). Остальная конфигурация — без изменений.
 name: nulltrace-v02dev
 
 services:
@@ -10,6 +11,8 @@ services:
     image: nulltrace-backend:v02dev
   backend:
     image: nulltrace-backend:v02dev
+    environment:
+      NULLTRACE_TRUSTED_ORIGINS: "http://127.0.0.1:28080,http://localhost:28080"
     ports: !override
       - "127.0.0.1:28000:8000"
   frontend:

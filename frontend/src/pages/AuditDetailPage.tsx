@@ -143,6 +143,11 @@ function AuditHeader({ audit, query }: { audit: Audit; query: QueryState<Audit> 
       {audit.status === "QUEUED" && <p className="text-sm text-slate-400">{t.audits.queuedHint}</p>}
       {action.error && <ErrorBox error={action.error} />}
       <SyncNotice guard={guard} />
+      {audit.session_state === "NOT_TERMINATED" && (
+        <Callout tone="warning" testId="session-not-terminated">
+          {t.audits.sessionNotTerminated}
+        </Callout>
+      )}
       <dl className="grid gap-x-6 gap-y-3 text-sm sm:grid-cols-2 xl:grid-cols-4">
         <Field label={t.audits.id} value={<span className="mono break-all">{audit.id}</span>} />
         <Field label={t.audits.created} value={formatDate(audit.created_at)} />
@@ -160,6 +165,16 @@ function AuditHeader({ audit, query }: { audit: Audit; query: QueryState<Audit> 
           label={t.audits.scenario}
           value={<span className="mono break-all">{audit.scenario_version ?? t.common.none}</span>}
         />
+        {audit.session_state && (
+          <Field
+            label={t.audits.session}
+            value={
+              <span data-testid="audit-session" data-state={audit.session_state}>
+                {t.enums.sessionState[audit.session_state]}
+              </span>
+            }
+          />
+        )}
         {audit.error_code && (
           <Field
             label={t.audits.errorCode}

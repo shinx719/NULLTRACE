@@ -7,6 +7,8 @@ export const TARGET: Target = {
   lab_profile_id: "training-lab-v1",
   enabled: true,
   created_at: "2026-12-03T10:00:00Z",
+  target_type: "TRAINING_LAB",
+  stand_id: null,
 };
 
 export function audit(over: Partial<Audit> = {}): Audit {
@@ -21,6 +23,7 @@ export function audit(over: Partial<Audit> = {}): Audit {
     engine_version: null,
     scenario_version: null,
     error_code: null,
+    session_state: null,
     cancel_requested: false,
     ...over,
   };
@@ -57,6 +60,8 @@ export const COMPARISON: Comparison = {
     engine_version: "zap/test",
     scenario_version: "training-lab-v1/scenario-1",
     normalization_version: "nulltrace-norm/1",
+    session_state: null,
+    scope_revoked: false,
   },
   candidate: {
     id: "aaaaaaaa-0000-4000-8000-000000000002",
@@ -64,6 +69,8 @@ export const COMPARISON: Comparison = {
     engine_version: "zap/test",
     scenario_version: "training-lab-v1/scenario-1",
     normalization_version: "nulltrace-norm/1",
+    session_state: null,
+    scope_revoked: false,
   },
   endpoints: {
     unique: set({
@@ -175,6 +182,9 @@ export const COMPARISON: Comparison = {
     }),
   },
   notice: NOTICE,
+  notices: [],
+  service_endpoints: 0,
+  service_findings: 0,
 };
 
 /** Общая находка: в candidate появились варианты с числовым CWE и CWE NULL на одном коде (F1/G1). */

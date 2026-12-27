@@ -11,14 +11,19 @@
   наборы кодов, классы ответов, признаки 2xx и 401/403.
 - Находка: ключ — fingerprint v1. Для общих находок сравниваются атрибуты основного варианта
   (D-020), коды, число вариантов, согласованность и множество вариантов `finding_occurrence`.
+
+Веб-аудиты (`nulltrace-diff/2`, T-031) — `compare_web`: те же правила отдельно для маршрутов
+(`ROUTE`; по ним считаются все метрики) и для служебных действий аутентификации (`AUTH_*`).
 """
 
 from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Callable, Iterable
+from dataclasses import replace
 
 from nulltrace.analysis.comparison_schemas import (
+    ALGORITHM_VERSION_WEB,
     GROUP_ORDER,
     SUPPORTED_NORMALIZATION_VERSIONS,
     AuditMeta,
@@ -37,8 +42,9 @@ from nulltrace.analysis.comparison_schemas import (
 )
 from nulltrace.analysis.deduplication import SEVERITY_RANK
 from nulltrace.analysis.metrics import set_metrics
+from nulltrace.analysis.results import is_service
 from nulltrace.audits.executor import ObservedEndpoint
-from nulltrace.db.models import HttpMethod, Severity
+from nulltrace.db.models import AuditMode, HttpMethod, Severity, TargetType
 
 EndpointKey = tuple[HttpMethod, str]
 
@@ -60,16 +66,44 @@ def incompatibility(baseline: AuditMeta, candidate: AuditMeta) -> tuple[Incompat
         reasons.append(IncompatibilityReason.SAME_AUDIT)
     if baseline.target_id != candidate.target_id:
         reasons.append(IncompatibilityReason.TARGET_MISMATCH)
-    if baseline.scenario_version is None or baseline.scenario_version != candidate.scenario_version:
+    same_type = baseline.target_type is candidate.target_type
+    if not same_type:
+        reasons.append(IncompatibilityReason.TARGET_TYPE_MISMATCH)
+    # У веб-аудита сценария нет: покрытие задаёт план (§10).
+    if baseline.target_type is TargetType.TRAINING_LAB and (
+        baseline.scenario_version is None or baseline.scenario_version != candidate.scenario_version
+    ):
         reasons.append(IncompatibilityReason.SCENARIO_VERSION_MISMATCH)
     if baseline.engine_version is None or baseline.engine_version != candidate.engine_version:
         reasons.append(IncompatibilityReason.ENGINE_VERSION_MISMATCH)
     versions = (baseline.normalization_version, candidate.normalization_version)
-    if any(v not in SUPPORTED_NORMALIZATION_VERSIONS for v in versions):
+    if any(
+        a.normalization_version not in SUPPORTED_NORMALIZATION_VERSIONS[a.target_type]
+        for a in (baseline, candidate)
+    ):
         reasons.append(IncompatibilityReason.NORMALIZATION_VERSION_UNSUPPORTED)
-    elif versions[0] != versions[1]:  # pragma: no cover - сейчас поддерживается одна версия
+    elif versions[0] != versions[1]:
         reasons.append(IncompatibilityReason.NORMALIZATION_VERSION_MISMATCH)
+    if same_type and baseline.target_type is TargetType.WEB_APPLICATION:
+        reasons += _web_incompatibility(baseline, candidate)
     return tuple(reasons)
+
+
+def _web_incompatibility(
+    baseline: AuditMeta, candidate: AuditMeta
+) -> tuple[IncompatibilityReason, ...]:
+    """§10: равные манифест, набор маршрутов и политика; у двух GRAY_BOX — и контекст
+    аутентификации. BLACK_BOX ↔ GRAY_BOX сравнимы."""
+    b, c = baseline.web, candidate.web
+    if b is None or c is None or b.coverage != c.coverage:
+        return (IncompatibilityReason.COVERAGE_MISMATCH,)
+    if (
+        baseline.mode is AuditMode.GRAY_BOX
+        and candidate.mode is AuditMode.GRAY_BOX
+        and b.auth_context_digest != c.auth_context_digest
+    ):
+        return (IncompatibilityReason.AUTH_CONTEXT_MISMATCH,)
+    return ()
 
 
 # --- endpoints ------------------------------------------------------------------------------------
@@ -250,4 +284,22 @@ def compare(baseline: AuditSnapshot, candidate: AuditSnapshot) -> ComparisonResu
         findings=finding_diffs,
         endpoint_metrics=endpoint_metrics(baseline.endpoints, candidate.endpoints, endpoint_diffs),
         finding_metrics=finding_metrics(baseline.findings, candidate.findings, finding_diffs),
+    )
+
+
+def _by_role(snapshot: AuditSnapshot, service: bool) -> AuditSnapshot:
+    return AuditSnapshot(
+        tuple(e for e in snapshot.endpoints if is_service(e) is service),
+        tuple(f for f in snapshot.findings if is_service(f.endpoint) is service),
+    )
+
+
+def compare_web(baseline: AuditSnapshot, candidate: AuditSnapshot) -> ComparisonResult:
+    """`nulltrace-diff/2`: `compare` по шагам `ROUTE`, служебные действия — отдельно, без метрик."""
+    b, c = _by_role(baseline, service=True), _by_role(candidate, service=True)
+    return replace(
+        compare(_by_role(baseline, service=False), _by_role(candidate, service=False)),
+        algorithm_version=ALGORITHM_VERSION_WEB,
+        service_endpoints=compare_endpoints(b.endpoints, c.endpoints),
+        service_findings=compare_findings(b.findings, c.findings),
     )

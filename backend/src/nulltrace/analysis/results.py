@@ -55,6 +55,8 @@ class ResultSummary:
     findings_by_severity: dict[Severity, int]
     findings_by_confidence: dict[Confidence, int]
     unique_rules: int
+    service_endpoints: int = 0  # уникальные endpoints и находки шагов `AUTH_*` (T-031)
+    service_findings: int = 0
 
 
 def is_service(e: ObservedEndpoint) -> bool:
@@ -66,6 +68,8 @@ def is_service(e: ObservedEndpoint) -> bool:
 def summarize(
     endpoints: Sequence[ObservedEndpoint], findings: Sequence[FindingView]
 ) -> ResultSummary:
+    service_endpoints = len(aggregate_endpoints(e for e in endpoints if is_service(e)))
+    service_findings = sum(1 for f in findings if is_service(f.endpoint))
     endpoints = [e for e in endpoints if not is_service(e)]
     findings = [f for f in findings if not is_service(f.endpoint)]
     unique = aggregate_endpoints(endpoints)
@@ -82,4 +86,6 @@ def summarize(
         findings_by_severity={s: severity[s] for s in Severity},
         findings_by_confidence={c: confidence[c] for c in Confidence},
         unique_rules=len({(f.engine, f.rule_id) for f in findings}),
+        service_endpoints=service_endpoints,
+        service_findings=service_findings,
     )

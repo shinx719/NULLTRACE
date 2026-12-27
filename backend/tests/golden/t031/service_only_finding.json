@@ -1,0 +1,134 @@
+{
+ "schema": 1,
+ "description": "Одинаковый fingerprint X: в baseline — на маршруте, в candidate — только на служебном шаге. В метриках маршрутов находка есть только в baseline; в служебной группе — только в candidate. Находок маршрутов: J = 0/1.",
+ "baseline": {
+  "steps": [
+   [
+    1,
+    "ROUTE",
+    "GET",
+    "/account",
+    401
+   ]
+  ],
+  "findings": [
+   {
+    "fp": "X",
+    "rule": "10038-1",
+    "sev": "MEDIUM",
+    "step": 1,
+    "variants": [
+     [
+      1,
+      "MEDIUM"
+     ]
+    ]
+   }
+  ]
+ },
+ "candidate": {
+  "steps": [
+   [
+    1,
+    "AUTH_LOGIN",
+    "POST",
+    "/login",
+    303
+   ],
+   [
+    2,
+    "AUTH_VERIFY",
+    "GET",
+    "/account",
+    200
+   ],
+   [
+    3,
+    "ROUTE",
+    "GET",
+    "/account",
+    200
+   ],
+   [
+    4,
+    "AUTH_LOGOUT",
+    "POST",
+    "/logout",
+    303
+   ],
+   [
+    5,
+    "AUTH_POST_LOGOUT_VERIFY",
+    "GET",
+    "/account",
+    401
+   ]
+  ],
+  "findings": [
+   {
+    "fp": "X",
+    "rule": "10038-1",
+    "sev": "MEDIUM",
+    "step": 5,
+    "variants": [
+     [
+      5,
+      "MEDIUM"
+     ]
+    ]
+   }
+  ]
+ },
+ "expected": {
+  "endpoints": {
+   "BASELINE_ONLY": [],
+   "CANDIDATE_ONLY": [],
+   "COMMON": [
+    "GET /account"
+   ]
+  },
+  "findings": {
+   "BASELINE_ONLY": [
+    "X"
+   ],
+   "CANDIDATE_ONLY": [],
+   "COMMON": []
+  },
+  "service_endpoints": {
+   "BASELINE_ONLY": [],
+   "CANDIDATE_ONLY": [
+    "GET /account",
+    "POST /login",
+    "POST /logout"
+   ],
+   "COMMON": []
+  },
+  "service_findings": {
+   "BASELINE_ONLY": [],
+   "CANDIDATE_ONLY": [
+    "X"
+   ],
+   "COMMON": []
+  },
+  "statuses_changed": 1,
+  "observations": [
+   1,
+   1
+  ],
+  "success": [
+   0,
+   1
+  ],
+  "access_denied": [
+   1,
+   0
+  ],
+  "finding_counts": [
+   1,
+   0
+  ],
+  "changed_findings": {},
+  "endpoint_jaccard": "1",
+  "finding_jaccard": "0"
+ }
+}

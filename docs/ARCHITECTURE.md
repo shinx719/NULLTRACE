@@ -345,8 +345,16 @@ worker (`--workers` не задаётся). Сервис `migrate` выполн�
   выход и контроль прежними cookies. Состояние сессии (`TERMINATED`, `NOT_TERMINATED`, `NOT_OPENED`) сохраняется той же
   транзакцией, что и итог (`web_session_outcome`, миграция 0006), и входит в `result_digest` печати. При отмене сессия
   закрывается, при отзыве области новых запросов нет. Подробно — `docs/architecture/T-030-auth-session.md`.
-- Сравнение (`diff/2`) и отчёты (`report/2`) веб-аудитов — T-031: сейчас 409 `AUDITS_INCOMPATIBLE` и
-  `REPORT_NOT_SUPPORTED`. `TRAINING_LAB` — по-прежнему `nulltrace-norm/1`.
+- **Сравнение** (T-031): `nulltrace-diff/2` для `norm/2`, правила — `docs/architecture/V0.2.0.md` §10. Метрики считает та
+  же функция, что у `diff/1`, но только по шагам `ROUTE`; шаги `AUTH_*` — отдельная группа без метрик. Снимок сторон
+  читается через `ResultsService` с проверкой digest. Производные записи (`endpoint`, `finding`) этим digest полностью не
+  покрываются: проверяется их согласованность с планом и наблюдениями, а не побайтное совпадение.
+- **Отчёты** (T-031): `nulltrace-report/2` — подклассы общей модели v1; рендереры HTML/PDF/JSON и лимиты общие, схема v1 не
+  изменена. `TRAINING_LAB` — по-прежнему `norm/1`, `diff/1`, `report/1`.
+- **Интерфейс** (T-031): веб-цель — выбор стенда и маршрутов манифеста с декларацией; страница области
+  (`/targets/:id`) — ревизии, утверждение, отзыв с подтверждением; профиль GRAY_BOX — только имя слота. Стенд подключается
+  конфигурацией (манифест, область, слот), кода для отдельного стенда в backend и frontend нет.
+- Golden `diff/2` — `backend/tests/golden/t031/*.json` (ручной расчёт).
 - Миграция 0005 только добавляет две таблицы; понижение отклоняется, если есть результаты веб-аудитов.
 - Golden v2: `backend/tests/golden/t029/*.json`; golden v1 (`t016`) не изменены.
 
@@ -387,7 +395,7 @@ GET  /v1/comparisons/{id}[/endpoints|/findings] ─▶ ComparisonService.get:
 ## 13. Отчёты (T-019, D-023, ACCEPTED)
 
 - `nulltrace.reports`: модель отчёта → HTML (встроенный CSS, inline SVG), PDF (`fpdf2` + DejaVu), JSON
-  (`nulltrace-report/1`, схема `docs/schemas/nulltrace-report-1.schema.json`). Все три формата строятся из одного
+  (`nulltrace-report/1`, схема `docs/schemas/nulltrace-report-1.schema.json`; веб-аудиты — `nulltrace-report/2`, §10.1). Все три формата строятся из одного
   объекта модели — данные совпадают.
 - Источник данных — только сохранённые результаты: `ResultsService` (T-016) и `ComparisonService` (T-017); метрики,
   группы и fingerprint не пересчитываются. ZAP, лаборатория и новые аудиты не вызываются, сети нет.

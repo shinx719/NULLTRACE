@@ -24,15 +24,17 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, aliased, sessionmaker
 
 from nulltrace.analysis.comparison_schemas import (
-    ALGORITHM_VERSION,
+    ALGORITHM_BY_TYPE,
     AuditMeta,
     AuditSnapshot,
     ComparisonResult,
     FindingSnapshot,
     Variant,
+    WebScope,
 )
-from nulltrace.analysis.differential import SnapshotError, compare, incompatibility
+from nulltrace.analysis.differential import SnapshotError, compare, compare_web, incompatibility
 from nulltrace.audits.executor import ObservedEndpoint
+from nulltrace.audits.results import ResultsService, read_web_scope
 from nulltrace.audits.service import Page
 from nulltrace.core.errors import AppError, ErrorCode
 from nulltrace.db.engine import session_scope
@@ -43,6 +45,8 @@ from nulltrace.db.models import (
     Endpoint,
     Finding,
     FindingOccurrence,
+    Target,
+    TargetType,
 )
 
 CACHE_SIZE = 8  # результатов сравнения в памяти (аудиты неизменяемы)
@@ -58,7 +62,7 @@ class ComparisonRecord:
     candidate: AuditMeta
 
 
-def _meta(audit: Audit) -> AuditMeta:
+def audit_meta(audit: Audit, target: Target, web: WebScope | None) -> AuditMeta:
     return AuditMeta(
         id=audit.id,
         target_id=audit.target_id,
@@ -67,17 +71,27 @@ def _meta(audit: Audit) -> AuditMeta:
         engine_version=audit.engine_version,
         scenario_version=audit.scenario_version,
         normalization_version=audit.normalization_version,
+        target_type=target.target_type,
+        web=web,
+        session_state=audit.session_state,
     )
 
 
-def _record(c: Comparison, baseline: Audit, candidate: Audit) -> ComparisonRecord:
+def _meta(s: Session, audit: Audit) -> AuditMeta:
+    target = s.get(Target, audit.target_id)
+    if target is None:  # pragma: no cover - FK RESTRICT
+        raise AppError(ErrorCode.INTERNAL_ERROR)
+    return audit_meta(audit, target, read_web_scope(s, audit.id))
+
+
+def _record(s: Session, c: Comparison, baseline: Audit, candidate: Audit) -> ComparisonRecord:
     return ComparisonRecord(
         id=c.id,
         algorithm_version=c.algorithm_version,
         created_at=c.created_at,
         target_id=baseline.target_id,
-        baseline=_meta(baseline),
-        candidate=_meta(candidate),
+        baseline=_meta(s, baseline),
+        candidate=_meta(s, candidate),
     )
 
 
@@ -126,6 +140,7 @@ def load_snapshot(s: Session, audit_id: uuid.UUID) -> AuditSnapshot:
 class ComparisonService:
     def __init__(self, factory: sessionmaker[Session]) -> None:
         self._factory = factory
+        self._results = ResultsService(factory)
         self._cache: OrderedDict[uuid.UUID, ComparisonResult] = OrderedDict()
         self._lock = threading.Lock()
 
@@ -144,8 +159,10 @@ class ComparisonService:
             baseline, candidate = s.get(Audit, baseline_id), s.get(Audit, candidate_id)
             if baseline is None or candidate is None:
                 raise AppError(ErrorCode.NOT_FOUND)
-            check_comparable(_meta(baseline), _meta(candidate))
-        existing = self._find(baseline_id, candidate_id)
+            meta = _meta(s, baseline)
+            check_comparable(meta, _meta(s, candidate))
+        algorithm = ALGORITHM_BY_TYPE[meta.target_type]
+        existing = self._find(baseline_id, candidate_id, algorithm)
         if existing is not None:
             return existing, False
         try:
@@ -154,28 +171,30 @@ class ComparisonService:
                     Comparison(
                         baseline_audit_id=baseline_id,
                         candidate_audit_id=candidate_id,
-                        algorithm_version=ALGORITHM_VERSION,
+                        algorithm_version=algorithm,
                     )
                 )
         except IntegrityError:
             pass  # конкурентное создание той же пары: вернуть запись победителя
         else:
-            created = self._find(baseline_id, candidate_id)
+            created = self._find(baseline_id, candidate_id, algorithm)
             if created is None:  # pragma: no cover - запись только что зафиксирована
                 raise AppError(ErrorCode.INTERNAL_ERROR)
             return created, True
-        existing = self._find(baseline_id, candidate_id)
+        existing = self._find(baseline_id, candidate_id, algorithm)
         if existing is None:  # IntegrityError не из-за дубликата
             raise AppError(ErrorCode.INTERNAL_ERROR)
         return existing, False
 
-    def _find(self, baseline_id: uuid.UUID, candidate_id: uuid.UUID) -> ComparisonRecord | None:
+    def _find(
+        self, baseline_id: uuid.UUID, candidate_id: uuid.UUID, algorithm: str
+    ) -> ComparisonRecord | None:
         with session_scope(self._factory) as s:
             c = s.scalar(
                 select(Comparison).where(
                     Comparison.baseline_audit_id == baseline_id,
                     Comparison.candidate_audit_id == candidate_id,
-                    Comparison.algorithm_version == ALGORITHM_VERSION,
+                    Comparison.algorithm_version == algorithm,
                 )
             )
             return None if c is None else self._to_record(s, c)
@@ -185,7 +204,7 @@ class ComparisonService:
         baseline, candidate = s.get(Audit, c.baseline_audit_id), s.get(Audit, c.candidate_audit_id)
         if baseline is None or candidate is None:  # pragma: no cover - FK RESTRICT
             raise AppError(ErrorCode.INTERNAL_ERROR)
-        return _record(c, baseline, candidate)
+        return _record(s, c, baseline, candidate)
 
     # --- чтение --------------------------------------------------------------------------------
 
@@ -195,7 +214,7 @@ class ComparisonService:
             if c is None:
                 raise AppError(ErrorCode.NOT_FOUND)
             record = self._to_record(s, c)
-            if record.algorithm_version != ALGORITHM_VERSION:
+            if record.algorithm_version != ALGORITHM_BY_TYPE[record.baseline.target_type]:
                 raise AppError(ErrorCode.COMPARISON_VERSION_UNSUPPORTED)
             # Защита в глубину: аудиты неизменяемы, но совместимость проверяется и при чтении.
             check_comparable(record.baseline, record.candidate)
@@ -205,9 +224,15 @@ class ComparisonService:
                     self._cache.move_to_end(comparison_id)
                     return record, cached
             try:
-                result = compare(
-                    load_snapshot(s, record.baseline.id), load_snapshot(s, record.candidate.id)
-                )
+                if record.baseline.target_type is TargetType.WEB_APPLICATION:
+                    result = compare_web(
+                        self._web_snapshot(record.baseline.id),
+                        self._web_snapshot(record.candidate.id),
+                    )
+                else:
+                    result = compare(
+                        load_snapshot(s, record.baseline.id), load_snapshot(s, record.candidate.id)
+                    )
             except SnapshotError:
                 raise AppError(ErrorCode.INTERNAL_ERROR) from None
         with self._lock:
@@ -215,6 +240,27 @@ class ComparisonService:
             while len(self._cache) > CACHE_SIZE:
                 self._cache.popitem(last=False)
         return record, result
+
+    def _web_snapshot(self, audit_id: uuid.UUID) -> AuditSnapshot:
+        """Результаты веб-аудита с ролями шагов; digest сохранённого снимка проверяет чтение."""
+        r = self._results.load(audit_id)
+        return AuditSnapshot(
+            tuple(r.endpoints),
+            tuple(
+                FindingSnapshot(
+                    fingerprint=f.fingerprint,
+                    engine=f.engine,
+                    rule_id=f.rule_id,
+                    title=f.title,
+                    severity=f.severity,
+                    confidence=f.confidence,
+                    cwe_id=f.cwe_id,
+                    endpoint=f.endpoint,
+                    variants=frozenset(r.variants[f.id]),
+                )
+                for f in r.findings
+            ),
+        )
 
     def list(
         self,

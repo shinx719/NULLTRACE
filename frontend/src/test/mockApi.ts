@@ -54,7 +54,10 @@ export function mockApi(routes: Record<string, Handler | Reply>) {
       body: typeof init?.body === "string" ? JSON.parse(init.body) : undefined,
     };
     calls.push(call);
-    const route = routes[`${method} ${path}`];
+    // Страница целей всегда запрашивает стенды; по умолчанию манифестов нет.
+    const route =
+      routes[`${method} ${path}`] ??
+      (method === "GET" && path === "/v1/web-stands" ? (json(200, []) as Payload) : undefined);
     const reply = typeof route === "function" ? route(call) : route;
     if (reply === undefined) throw new Error(`unexpected request ${method} ${path}`);
     const signal = init?.signal;

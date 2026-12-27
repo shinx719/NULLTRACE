@@ -7,7 +7,7 @@
 #   bash web/scripts/check.sh full                  # все интеграционные проверки (многочасовой; обычно — CI)
 #   bash web/scripts/check.sh run ИМЯ...            # проверки по именам (так вызывает CI)
 #   bash web/scripts/check.sh list
-# Компоненты: area (area-check, стенды), gate, executor (исполнитель, web-zap), seal.
+# Компоненты: area (area-check, стенды), gate, executor (исполнитель, web-zap), seal, session (GRAY_BOX), ui.
 #
 # Интеграционные проверки — Linux с Docker, последовательно: у них общие сети и блокировка области. Первый провал
 # останавливает прогон (KEEP_GOING=1 — продолжить); повторов нет. Итог — таблица и TSV (CHECK_RESULTS, по умолчанию
@@ -22,7 +22,7 @@ if [ -n "${WSL_DISTRO_NAME:-}" ] || grep -qi microsoft /proc/sys/kernel/osreleas
   PATH="$(tr ':' '\n' <<<"${PATH}" | grep -v '^/mnt/' | paste -sd:)"; export PATH
 fi
 
-ALL=(selftest selftest-interrupt interrupt zap-quiesce selftest-arm web-mode gate-integration gate-e2e seal zap-negative gray)
+ALL=(selftest selftest-interrupt interrupt zap-quiesce selftest-arm web-mode gate-integration gate-e2e seal zap-negative gray ui)
 command_of() {
   case "$1" in
     selftest|selftest-interrupt|selftest-arm) echo "web/scripts/area-check.sh $1" ;;
@@ -34,6 +34,7 @@ command_of() {
     seal) echo "web/scripts/area-seal-check.sh" ;;
     zap-negative) echo "web/scripts/web-zap-negative-check.sh" ;;
     gray) echo "web/scripts/gray-check.sh" ;;
+    ui) echo "web/scripts/web-ui-check.sh" ;;
     *) return 1 ;;
   esac
 }
@@ -133,6 +134,7 @@ level_of() {  # уровень, компонент → проверки
     "smoke gate") echo gate-integration ;;
     "smoke executor") echo web-mode ;;
     "smoke session"|"regression session") echo gray ;;
+    "smoke ui"|"regression ui") echo ui ;;
     "smoke seal") echo seal ;;
     "regression area") echo zap-quiesce selftest selftest-arm interrupt ;;
     "regression gate") echo gate-integration gate-e2e zap-negative ;;

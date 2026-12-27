@@ -74,7 +74,7 @@ EMPTY = dict.fromkeys(TABLES, 0)
 def test_web_audit_completed_with_results(db_url: str, manifests: Path, db: Path) -> None:  # noqa: F811
     web = FakeWebExecutor(snapshot=with_findings)
     client = client_for(db_url, manifests, web)
-    done, target = run(client, web)
+    done, _ = run(client, web)
     assert (done["status"], done["error_code"]) == ("COMPLETED", None)
     assert done["engine_version"] == FAKE_WEB_ENGINE
     aid = done["id"]
@@ -104,16 +104,6 @@ def test_web_audit_completed_with_results(db_url: str, manifests: Path, db: Path
         ).fetchall()
         assert rows == [(1, 1), (2, 1), (3, 1)]
         assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
-
-    # Отчёт и сравнение веб-аудитов — T-031: явный отказ, а не внутренняя ошибка.
-    assert_error(client.get(f"/v1/audits/{aid}/report?format=json"), 409, "REPORT_NOT_SUPPORTED")
-    second = create_audit(client, target["id"]).json()
-    assert client.post(f"/v1/audits/{second['id']}/start").status_code == 202
-    assert service_of(client.app).runner.wait_idle(10)  # type: ignore[arg-type]
-    r = client.post(
-        "/v1/comparisons", json={"baseline_audit_id": aid, "candidate_audit_id": second["id"]}
-    )
-    assert_error(r, 409, "AUDITS_INCOMPATIBLE")
 
 
 def test_downgrade_refused_when_results_exist(db_url: str, manifests: Path, db: Path) -> None:  # noqa: F811

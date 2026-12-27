@@ -321,12 +321,30 @@ jobs:
           # T-030: GRAY_BOX на catalog и helpdesk, отмена и отзыв после входа, отказ входа, маркерная проверка секретов.
           - group: gray
             checks: gray
+          # T-031: сценарий веб-аудита в браузере и через API, сравнение и отчёты на catalog и helpdesk.
+          - group: ui
+            checks: ui
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - run: docker build --quiet -t nulltrace-zap:v02dev lab/zap
       - run: bash web/scripts/area-check.sh build
+      - if: ${{ matrix.group == 'ui' }}
+        uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
+        with:
+          version: "0.13.6"
+          python-version: "3.12"
+          enable-cache: false
+      - if: ${{ matrix.group == 'ui' }}
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26"
+      - if: ${{ matrix.group == 'ui' }}
+        working-directory: frontend
+        run: |
+          npm ci --no-audit --no-fund
+          npx playwright install --with-deps chromium
       - if: ${{ !matrix.root }}
         run: bash web/scripts/check.sh run ${{ matrix.checks }}
       # Владелец файлов рабочего дерева восстанавливается.
@@ -343,6 +361,14 @@ jobs:
         with:
           name: gray-evidence
           path: web/.check-results/gray
+          if-no-files-found: error
+          retention-days: 14
+      # Синтетические стенды: снимки экрана и отчёты; маркеры проверены web/scripts/web-ui-check.sh.
+      - if: ${{ success() && matrix.group == 'ui' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: web-ui-evidence
+          path: web/.check-results/ui
           if-no-files-found: error
           retention-days: 14
       - if: always()

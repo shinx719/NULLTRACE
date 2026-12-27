@@ -15,6 +15,7 @@ from fastapi import APIRouter, Depends, Query, Request, Response, status
 from nulltrace.analysis.comparison_schemas import (
     ABSENCE_NOTICE_CODE,
     ABSENCE_NOTICE_MESSAGE,
+    WEB_NOTICES,
     AuditMeta,
     ComparisonResult,
     DiffGroup,
@@ -24,6 +25,7 @@ from nulltrace.analysis.comparison_schemas import (
     FindingSnapshot,
     Variant,
     variant_order,
+    web_notices,
 )
 from nulltrace.analysis.metrics import SetMetrics, to_float
 from nulltrace.api.schemas import (
@@ -97,6 +99,8 @@ def _audit(meta: AuditMeta) -> AuditRefOut:
         engine_version=meta.engine_version,
         scenario_version=meta.scenario_version,
         normalization_version=meta.normalization_version,
+        session_state=meta.session_state,
+        scope_revoked=meta.web is not None and meta.web.revoked,
     )
 
 
@@ -147,6 +151,12 @@ def _summary(record: ComparisonRecord, result: ComparisonResult) -> ComparisonOu
             unique_rules=_set(fm.unique_rules),
         ),
         notice=NOTICE,
+        notices=[
+            NoticeOut(code=code, message=WEB_NOTICES[code])
+            for code in web_notices(record.baseline, record.candidate)
+        ],
+        service_endpoints=len(result.service_endpoints),
+        service_findings=len(result.service_findings),
     )
 
 
@@ -272,13 +282,15 @@ def get_comparison_endpoints(
     offset: Offset = 0,
     group: Groups = None,
     changed: bool | None = None,
+    service: bool = False,
 ) -> EndpointDiffPage:
-    """Фильтры: `group` (повторяемый), `changed` — изменился набор кодов общего endpoint."""
+    """Фильтры: `group` (повторяемый), `changed` — изменился набор кодов общего endpoint;
+    `service` — служебные действия аутентификации вместо маршрутов (diff/2)."""
     _, result = comparisons.get(comparison_id)
     groups = frozenset(group) if group else None
     selected = [
         d
-        for d in result.endpoints
+        for d in (result.service_endpoints if service else result.endpoints)
         if (groups is None or d.group in groups)
         and (changed is None or d.statuses_changed is changed)
     ]
@@ -300,16 +312,17 @@ def get_comparison_findings(
     group: Groups = None,
     severity: Annotated[list[Severity] | None, Query(max_length=5)] = None,
     changed: bool | None = None,
+    service: bool = False,
 ) -> FindingDiffPage:
     """Фильтры: `group` (повторяемый); `severity` (повторяемый) — находка подходит, если её
     severity хотя бы в одном аудите, где она наблюдается, входит в набор; `changed` — у общей
-    находки изменились атрибуты."""
+    находки изменились атрибуты; `service` — находки служебных действий (diff/2)."""
     _, result = comparisons.get(comparison_id)
     groups = frozenset(group) if group else None
     severities = frozenset(severity) if severity else None
     selected = [
         d
-        for d in result.findings
+        for d in (result.service_findings if service else result.findings)
         if (groups is None or d.group in groups)
         and (severities is None or d.severities() & severities)
         and (changed is None or bool(d.changed_fields) is changed)

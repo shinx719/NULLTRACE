@@ -291,7 +291,7 @@ POST /v1/comparisons  (аудиты разных целей)
 |---|---|---|
 | `html` | `text/html; charset=utf-8` | самодостаточный документ без JavaScript и внешних ресурсов |
 | `pdf` | `application/pdf` | A4, вложенные шрифты DejaVu (кириллица), номера страниц |
-| `json` | `application/json` | `schema_version: "nulltrace-report/1"`, схема `docs/schemas/nulltrace-report-1.schema.json` |
+| `json` | `application/json` | учебные цели — `nulltrace-report/1`, веб-цели — `nulltrace-report/2` (`schema_version`); схемы — `docs/schemas/nulltrace-report-{1,2}.schema.json` |
 
 Заголовки ответа: `Content-Disposition: inline|attachment; filename="nulltrace-{audit|comparison}-report-{uuid}.{html|pdf|json}"`,
 `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `Content-Security-Policy` (HTML: `default-src 'none';
@@ -306,7 +306,6 @@ style-src 'sha256-…'; img-src data:; base-uri 'none'; form-action 'none'; fram
 | 409 | `RESULTS_NOT_AVAILABLE` | аудит не `COMPLETED` |
 | 409 | `COMPARISON_VERSION_UNSUPPORTED` | сравнение построено неподдерживаемой версией алгоритма |
 | 422 | `VALIDATION_ERROR` | неизвестный `format`, неверный `download` или идентификатор |
-| 409 | `REPORT_NOT_SUPPORTED` | аудит веб-цели: отчёт `nulltrace-report/2` — T-031 |
 | 422 | `REPORT_TOO_LARGE` | отчёт превышает лимит выбранного формата (D-023 п. 8); выберите другой формат |
 | 429 | `REPORT_BUSY` | одновременно формируется максимальное число отчётов (2); повторите позже |
 
@@ -374,5 +373,15 @@ GET /v1/audits/{id}/report?format=docx
 - **Результаты** (T-029): `COMPLETED` записывается одной транзакцией с проверенным снимком наблюдений и находками.
   `endpoints`, `findings`, `summary` — как у учебных аудитов, но `path` — шаблон маршрута (`/products/{id:int}`),
   `normalization_version` = `nulltrace-norm/2`, `fingerprint` — `zap:v2:…`. Снимок не прошёл проверку целостности или не
-  соответствует плану — `FAILED / ANALYSIS_FAILED` без данных. Отчёт — 409 `REPORT_NOT_SUPPORTED`, сравнение — 409
-  `AUDITS_INCOMPATIBLE` (до T-031).
+  соответствует плану — `FAILED / ANALYSIS_FAILED` без данных. Digest снимка
+  проверяется при чтении; производные записи (`endpoint`, `finding`) этим digest полностью не покрываются.
+- **Служебные действия** (T-031). `endpoints`, `findings` и показатели `summary` — только маршруты области. Шаги `AUTH_*`
+  возвращаются при `?service=true` (аудит и сравнение), их число — `service_endpoints`, `service_findings`. Находка,
+  наблюдавшаяся и на маршруте, и на служебном шаге, относится к маршруту.
+- **Сравнение** (T-031): `nulltrace-diff/2`. Обязательны одна цель, движок и нормализация. Дополнительные причины
+  `AUDITS_INCOMPATIBLE`: `TARGET_TYPE_MISMATCH`; `COVERAGE_MISMATCH` — разные манифест, набор маршрутов или политика;
+  `AUTH_CONTEXT_MISMATCH` — GRAY_BOX с разным контекстом аутентификации. BLACK_BOX и GRAY_BOX сравнимы. `notices` —
+  пояснения без влияния на метрики: `ACCESS_LEVEL_DIFFERENCE`, `SCOPE_REVOKED_AFTER_AUDIT`, `SESSION_NOT_TERMINATED`;
+  `notice` (`ABSENCE_IS_NOT_REMEDIATION`) обязателен, как и в v0.1.0.
+- **Отчёт** (T-031): `nulltrace-report/2` — разделы v1 плюс стенд, область (ревизия и digest-ы плана), состояние сессии,
+  покрытие плана по шагам и служебные действия отдельной группой. Источник, значения параметров и секреты не выводятся.

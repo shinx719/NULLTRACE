@@ -726,3 +726,4 @@ def test_pdf_cell_split_preserves_every_line() -> None:
     assert "\n".join(p[1] for p in parts).split("\n") == lines
     assert "".join(lines).replace(" ", "") == value.replace(" ", "")
     assert doc._fit(["a", "b"], cols, fonts) == [["a", "b"]]
+    doc.output()  # закрывает файлы шрифтов: иначе ResourceWarning всплывает в случайном тесте

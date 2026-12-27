@@ -87,7 +87,7 @@ def test_gray_audit_is_stored_with_session(
     assert (summary["session_state"], summary["http_observations"]) == ("TERMINATED", 1)
     (finding,) = client.get(f"/v1/audits/{audit['id']}/findings").json()["items"]
     assert finding["severity"] == "LOW"  # приоритет ROUTE над AUTH_*
-    assert finding["occurrences"] == 2
+    assert finding["occurrences"] == 1  # T-031: варианты находки маршрута — только с шагов ROUTE
 
 
 def test_not_terminated_is_a_sign_not_an_error(db_url: str, manifests: Path) -> None:  # noqa: F811

@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { ChevronDown } from "lucide-react";
-import { api } from "../api/endpoints";
+import { api, MAX_PAGE_LIMIT } from "../api/endpoints";
 import { ClassChip, ConfidenceBadge, MethodChip, SeverityBadge } from "../components/Badges";
 import { SEVERITY_FILL } from "../components/severity";
 import { DistributionBars } from "../components/charts/Charts";
@@ -20,7 +20,7 @@ import {
 import { formatCwe, formatInt, formatStatuses } from "../utils/format";
 
 const PAGE = 25;
-const TABS = ["endpoints", "findings"] as const;
+const TABS = ["endpoints", "findings", "service"] as const;
 
 export function AuditResults({ auditId }: { auditId: string }) {
   const summary = useApiQuery(`summary:${auditId}`, (s) => api.auditSummary(auditId, s));
@@ -123,10 +123,21 @@ export function AuditResults({ auditId }: { auditId: string }) {
           options={[
             { value: "findings", label: t.results.tabFindings, count: s.findings },
             { value: "endpoints", label: t.results.tabEndpoints, count: s.unique_endpoints },
+            ...(s.service_endpoints > 0
+              ? [
+                  {
+                    value: "service" as const,
+                    label: t.results.tabService,
+                    count: s.service_endpoints,
+                  },
+                ]
+              : []),
           ]}
         />
         {tab === "endpoints" ? (
           <EndpointsTab auditId={auditId} />
+        ) : tab === "service" ? (
+          <ServiceTab auditId={auditId} />
         ) : (
           <FindingsTab auditId={auditId} />
         )}
@@ -139,7 +150,7 @@ function EndpointsTab({ auditId }: { auditId: string }) {
   const { getOffset, update } = useSearchState();
   const offset = getOffset("eoff");
   const page = useApiQuery(`endpoints:${auditId}?o=${offset}`, (s) =>
-    api.auditEndpoints(auditId, PAGE, offset, s),
+    api.auditEndpoints(auditId, { limit: PAGE, offset }, s),
   );
   return (
     <div className="space-y-3" data-testid="audit-endpoints">
@@ -147,26 +158,7 @@ function EndpointsTab({ auditId }: { auditId: string }) {
       {page.loading && <Loading />}
       {page.error && <ErrorBox error={page.error} onRetry={page.reload} />}
       {page.data && page.data.total === 0 && <Empty>{t.results.noEndpoints}</Empty>}
-      {page.data && page.data.items.length > 0 && (
-        <div className="overflow-x-auto">
-          <table className="table">
-            <thead>
-              <tr>
-                <th>{t.results.method}</th>
-                <th>{t.results.path}</th>
-                <th>{t.results.statuses}</th>
-                <th>{t.results.classes}</th>
-                <th>{t.results.flags}</th>
-              </tr>
-            </thead>
-            <tbody>
-              {page.data.items.map((e) => (
-                <EndpointRow key={`${e.method} ${e.path}`} e={e} />
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
+      {page.data && page.data.items.length > 0 && <EndpointTable items={page.data.items} />}
       {page.data && (
         <Pagination
           total={page.data.total}
@@ -176,6 +168,59 @@ function EndpointsTab({ auditId }: { auditId: string }) {
           disabled={page.refreshing}
         />
       )}
+    </div>
+  );
+}
+
+function EndpointTable({ items }: { items: EndpointResult[] }) {
+  return (
+    <div className="overflow-x-auto">
+      <table className="table">
+        <thead>
+          <tr>
+            <th>{t.results.method}</th>
+            <th>{t.results.path}</th>
+            <th>{t.results.statuses}</th>
+            <th>{t.results.classes}</th>
+            <th>{t.results.flags}</th>
+          </tr>
+        </thead>
+        <tbody>
+          {items.map((e) => (
+            <EndpointRow key={`${e.method} ${e.path}`} e={e} />
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+/** Служебные действия GRAY_BOX: шагов не больше восьми, поэтому без постраничного вывода. */
+function ServiceTab({ auditId }: { auditId: string }) {
+  const q = { limit: MAX_PAGE_LIMIT, offset: 0, service: true };
+  const endpoints = useApiQuery(`service-endpoints:${auditId}`, (s) =>
+    api.auditEndpoints(auditId, q, s),
+  );
+  const findings = useApiQuery(`service-findings:${auditId}`, (s) =>
+    api.auditFindings(auditId, { ...q, severity: [], confidence: [] }, s),
+  );
+  return (
+    <div className="space-y-3" data-testid="audit-service">
+      <Callout>{t.results.serviceHelp}</Callout>
+      {(endpoints.loading || findings.loading) && <Loading />}
+      {endpoints.error && <ErrorBox error={endpoints.error} onRetry={endpoints.reload} />}
+      {findings.error && <ErrorBox error={findings.error} onRetry={findings.reload} />}
+      {endpoints.data && <EndpointTable items={endpoints.data.items} />}
+      {findings.data &&
+        (findings.data.items.length === 0 ? (
+          <Empty>{t.results.serviceNoFindings}</Empty>
+        ) : (
+          <ul className="space-y-2">
+            {findings.data.items.map((f) => (
+              <FindingItem key={f.id} f={f} />
+            ))}
+          </ul>
+        ))}
     </div>
   );
 }

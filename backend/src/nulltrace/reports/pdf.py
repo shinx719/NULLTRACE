@@ -33,8 +33,9 @@ from nulltrace.db.models import Severity
 from nulltrace.reports import texts
 from nulltrace.reports.report_schemas import (
     AuditInfo,
-    AuditReport,
-    ComparisonReport,
+    AuditReportCore,
+    ComparisonReportCore,
+    EndpointDiffItem,
     FindingDiffItem,
     FindingItem,
     FindingSideItem,
@@ -43,6 +44,8 @@ from nulltrace.reports.report_schemas import (
     SetMetricsItem,
     VariantItem,
     Versions,
+    WebAuditReport,
+    WebComparisonReport,
 )
 
 ACCENT = (14, 116, 144)
@@ -335,13 +338,14 @@ class _Pdf(FPDF):
                 self.grid(VARIANT_HEAD, [_variant_row(v) for v in items], [1, 1.2, 1.2, 1])
 
 
-def _versions(v: Versions) -> list[tuple[str, str]]:
+def _versions(v: Versions, web: bool) -> list[tuple[str, str]]:
     rows = [
         ("Версия платформы", v.platform),
         ("Версия движка", texts.fmt_version(v.engine)),
-        ("Версия сценария", texts.fmt_version(v.scenario)),
         ("Версия нормализации", texts.fmt_version(v.normalization)),
     ]
+    if not web:
+        rows.insert(2, ("Версия сценария", texts.fmt_version(v.scenario)))
     if v.comparison_algorithm is not None:
         rows.append(("Версия алгоритма сравнения", v.comparison_algorithm))
     return rows
@@ -355,6 +359,7 @@ def _audit_rows(a: AuditInfo) -> list[tuple[str, str]]:
         ("Создан", texts.fmt_dt(a.created_at)),
         ("Начало", texts.fmt_dt(a.started_at)),
         ("Завершение", texts.fmt_dt(a.finished_at)),
+        *texts.session_rows(a),
     ]
 
 
@@ -435,18 +440,46 @@ def _finding(pdf: _Pdf, f: FindingItem, number: str) -> None:
     )
 
 
-def render_audit_pdf(r: AuditReport) -> bytes:
-    a, s = r.audit, r.summary
+def _coverage(pdf: _Pdf, r: WebAuditReport) -> None:
+    pdf.h3("4.1. Покрытие плана")
+    pdf.grid(
+        ["Шаг", "Действие", "Метод", "Путь", "Ожидался", "Получен"],
+        [
+            [
+                str(x.ordinal),
+                texts.ROLE[x.role],
+                x.method.value,
+                x.path,
+                "—" if x.expected_status is None else str(x.expected_status),
+                str(x.status),
+            ]
+            for x in r.coverage
+        ],
+        [0.7, 2, 1.1, 4.4, 1.3, 1.1],
+        mono=(2, 3),
+    )
+    if r.audit.session_state is None:
+        return
+    pdf.h3("4.2. Находки служебных действий аутентификации")
+    pdf.para(texts.SERVICE_INTRO)
+    if not r.service_findings:
+        pdf.para("Таких находок нет.")
+    for i, f in enumerate(r.service_findings, 1):
+        _finding(pdf, f, f"4.2.{i}")
+
+
+def render_audit_pdf(r: AuditReportCore) -> bytes:
+    a, s, w = r.audit, r.summary, texts.wording(r.target)
+    web = isinstance(r, WebAuditReport)
     pdf = _Pdf(f"Отчёт по аудиту {a.id}")
     _cover(
         pdf,
         "Отчёт по аудиту",
         [
-            ("Учебная цель", r.target.name),
-            ("Учебный профиль", r.target.lab_profile_id),
+            *texts.target_rows(r.target),
             *_audit_rows(a),
             ("Отчёт сформирован", texts.fmt_dt(r.generated_at)),
-            *_versions(r.versions),
+            *_versions(r.versions, web),
         ],
         (1, 2),
     )
@@ -478,10 +511,13 @@ def render_audit_pdf(r: AuditReport) -> bytes:
         if n.code != texts.PASSIVE_NOTICE.code:
             pdf.notice(n)
     pdf.h2("2. Методология")
-    pdf.para(texts.METHODOLOGY)
-    pdf.para(texts.MODE_PURPOSE[a.mode])
-    pdf.para(texts.COVERAGE_LIMITS)
-    pdf.notice(texts.PASSIVE_NOTICE)
+    pdf.para(w.methodology)
+    pdf.para(w.mode_purpose[a.mode])
+    pdf.para(w.coverage_limits)
+    pdf.notice(w.passive)
+    if isinstance(r, WebAuditReport):
+        pdf.h3("2.1. Область аудита")
+        pdf.meta(texts.scope_rows(r.audit.scope), (2, 3, 4))
     pdf.h2("3. Детальные находки")
     if not r.findings:
         pdf.para("Находок нет.")
@@ -504,6 +540,8 @@ def render_audit_pdf(r: AuditReport) -> bytes:
         [1.2, 5, 2, 0.8, 0.8, 1.1],
         mono=(0, 1),
     )
+    if isinstance(r, WebAuditReport):
+        _coverage(pdf, r)
     pdf.h2("5. Рекомендации")
     _recommendations(pdf, r.recommendations, "5")
     pdf.h2("6. Заключение")
@@ -522,7 +560,7 @@ def render_audit_pdf(r: AuditReport) -> bytes:
         )
     else:
         pdf.para("Находок не выявлено.")
-    pdf.para(texts.COVERAGE_LIMITS)
+    pdf.para(w.coverage_limits)
     for n in r.notices:
         pdf.notice(n)
     return bytes(pdf.output())
@@ -595,24 +633,45 @@ def _findings_block(pdf: _Pdf, items: Sequence[FindingDiffItem], number: str, em
         _diff_finding(pdf, f, f"{number}.{i}")
 
 
-def render_comparison_pdf(r: ComparisonReport) -> bytes:
+def _endpoint_diffs(pdf: _Pdf, items: Sequence[EndpointDiffItem]) -> None:
+    pdf.grid(
+        ["Группа", "Метод", "Путь", "Baseline", "Candidate", "Изменение кодов"],
+        [
+            [
+                texts.GROUP[x.group],
+                x.method.value,
+                x.path,
+                texts.fmt_statuses(x.baseline_statuses),
+                texts.fmt_statuses(x.candidate_statuses),
+                texts.fmt_bool(x.statuses_changed),
+            ]
+            for x in items
+        ],
+        [2.2, 0.9, 3.2, 1.3, 1.3, 1.1],
+        mono=(1, 2),
+    )
+
+
+def render_comparison_pdf(r: ComparisonReportCore) -> bytes:
     em, fm = r.endpoint_metrics, r.finding_metrics
-    b, c = r.baseline, r.candidate
+    b, c, w = r.baseline, r.candidate, texts.wording(r.target)
+    web = isinstance(r, WebComparisonReport)
     pdf = _Pdf(f"Отчёт по сравнению {r.comparison.id}")
     _cover(
         pdf,
         "Отчёт по дифференциальному сравнению",
         [
             ("Идентификатор сравнения", str(r.comparison.id)),
-            ("Учебная цель", r.target.name),
-            ("Учебный профиль", r.target.lab_profile_id),
+            *texts.target_rows(r.target),
             ("Baseline", f"{b.mode.value} · {b.id}"),
             ("Candidate", f"{c.mode.value} · {c.id}"),
             ("Baseline завершён", texts.fmt_dt(b.finished_at)),
             ("Candidate завершён", texts.fmt_dt(c.finished_at)),
+            *texts.session_rows(b, "Baseline: "),
+            *texts.session_rows(c, "Candidate: "),
             ("Сравнение создано", texts.fmt_dt(r.comparison.created_at)),
             ("Отчёт сформирован", texts.fmt_dt(r.generated_at)),
-            *_versions(r.versions),
+            *_versions(r.versions, web),
         ],
         (0, 2, 3, 4),
     )
@@ -651,11 +710,11 @@ def render_comparison_pdf(r: ComparisonReport) -> bytes:
         ]
     )
     pdf.h2("2. Методология сравнения")
-    pdf.para(texts.COMPARISON_METHOD)
+    pdf.para(w.comparison_method)
     pdf.para(texts.JACCARD_DEFINITION)
-    pdf.para(texts.MODE_PURPOSE[b.mode])
+    pdf.para(w.mode_purpose[b.mode])
     if c.mode != b.mode:
-        pdf.para(texts.MODE_PURPOSE[c.mode])
+        pdf.para(w.mode_purpose[c.mode])
     pdf.h2("3. Дифференциальный анализ")
     pdf.h3("3.1. Метрики множеств")
     pdf.grid(
@@ -772,22 +831,12 @@ def render_comparison_pdf(r: ComparisonReport) -> bytes:
         "и 4.3 (поле «Изменившиеся атрибуты»)."
     )
     pdf.h3("4.5. Различия endpoints")
-    pdf.grid(
-        ["Группа", "Метод", "Путь", "Baseline", "Candidate", "Изменение кодов"],
-        [
-            [
-                texts.GROUP[x.group],
-                x.method.value,
-                x.path,
-                texts.fmt_statuses(x.baseline_statuses),
-                texts.fmt_statuses(x.candidate_statuses),
-                texts.fmt_bool(x.statuses_changed),
-            ]
-            for x in r.endpoints
-        ],
-        [2.2, 0.9, 3.2, 1.3, 1.3, 1.1],
-        mono=(1, 2),
-    )
+    _endpoint_diffs(pdf, r.endpoints)
+    if isinstance(r, WebComparisonReport) and r.service_endpoints:
+        pdf.h3("4.6. Служебные действия аутентификации")
+        pdf.para(texts.SERVICE_INTRO)
+        _endpoint_diffs(pdf, r.service_endpoints)
+        _findings_block(pdf, r.service_findings, "4.6", "Находок на этих действиях нет.")
     pdf.h2("5. Рекомендации")
     pdf.para(
         "Рекомендации утверждённого каталога по правилам находок обоих аудитов. Находка, не "
@@ -797,11 +846,11 @@ def render_comparison_pdf(r: ComparisonReport) -> bytes:
     pdf.h2("6. Ограничения")
     for n in r.notices:
         pdf.notice(n)
-    pdf.para(texts.COVERAGE_LIMITS)
+    pdf.para(w.coverage_limits)
     return bytes(pdf.output())
 
 
-def render_pdf(report: AuditReport | ComparisonReport) -> bytes:
-    if isinstance(report, AuditReport):
+def render_pdf(report: AuditReportCore | ComparisonReportCore) -> bytes:
+    if isinstance(report, AuditReportCore):
         return render_audit_pdf(report)
     return render_comparison_pdf(report)

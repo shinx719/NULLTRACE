@@ -118,16 +118,30 @@ function CreateAudit({
   const enabled = targets.filter((x) => x.enabled);
   const [targetId, setTargetId] = useState(initialTarget);
   const [mode, setMode] = useState<AuditMode>("BLACK_BOX");
+  const [profileId, setProfileId] = useState("");
   const guard = useSyncGuard(listQuery);
-  const create = useMutation((body: { target_id: string; mode: AuditMode }) =>
-    api.createAudit(body),
+  const create = useMutation(
+    (body: { target_id: string; mode: AuditMode; auth_profile_id?: string }) =>
+      api.createAudit(body),
   );
+  const target = enabled.find((x) => x.id === targetId);
+  const web = target?.target_type === "WEB_APPLICATION";
+  // Профиль выбирается только для GRAY_BOX веб-цели; значений секретов в API нет.
+  const needsProfile = web && mode === "GRAY_BOX";
+  const profiles = useApiQuery(needsProfile ? `auth-profiles:${targetId}` : null, (s) =>
+    api.authProfiles(targetId, s),
+  );
+  const profile = profiles.data?.find((p) => p.id === profileId) ?? profiles.data?.[0];
   const chosen = enabled.some((x) => x.id === targetId) ? targetId : "";
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
-    if (!chosen) return;
-    const result = await create.run({ target_id: chosen, mode });
+    if (!chosen || (needsProfile && !profile)) return;
+    const result = await create.run({
+      target_id: chosen,
+      mode,
+      ...(needsProfile && profile ? { auth_profile_id: profile.id } : {}),
+    });
     // Пользователь ушёл со страницы: перехода и обновления состояния нет. Запрос мог быть
     // выполнен — результат виден в списке при повторном открытии (H2).
     if (result === null || !result.current) return;
@@ -194,7 +208,9 @@ function CreateAudit({
                   />
                   <span>
                     <span className="font-semibold">{t.enums.mode[m]}</span>
-                    <span className="block text-xs text-slate-400">{t.audits.modeHint[m]}</span>
+                    <span className="block text-xs text-slate-400">
+                      {web ? t.audits.webModeHint[m] : t.audits.modeHint[m]}
+                    </span>
                   </span>
                 </label>
               ))}
@@ -203,12 +219,48 @@ function CreateAudit({
           <button
             type="submit"
             className="btn btn-primary"
-            disabled={!chosen || create.pending || guard.unknownOutcome}
+            disabled={
+              !chosen || (needsProfile && !profile) || create.pending || guard.unknownOutcome
+            }
           >
             <Plus className="size-4" aria-hidden />
             {create.pending ? t.common.sending : t.audits.createSubmit}
           </button>
         </form>
+      )}
+      {needsProfile && (
+        <div className="max-w-sm space-y-1" data-testid="auth-profile">
+          {profiles.loading && <Loading />}
+          {profiles.error && <ErrorBox error={profiles.error} onRetry={profiles.reload} />}
+          {profiles.data && !profile && <Callout tone="warning">{t.audits.noAuthProfile}</Callout>}
+          {profile && (
+            <>
+              <label htmlFor="audit-auth-profile" className="label">
+                {t.audits.authProfile}
+              </label>
+              <select
+                id="audit-auth-profile"
+                className="input"
+                value={profile.id}
+                onChange={(e) => setProfileId(e.target.value)}
+              >
+                {profiles.data?.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.secret_slot} ({p.auth_kind})
+                  </option>
+                ))}
+              </select>
+              <p className="text-xs text-slate-400">{t.audits.authProfileHint}</p>
+            </>
+          )}
+        </div>
+      )}
+      {web && (
+        <p className="text-sm">
+          <Link className="link" to={`/targets/${targetId}`}>
+            {t.audits.scopeLink}
+          </Link>
+        </p>
       )}
       <Callout>{t.audits.createdHint}</Callout>
       {create.error && <ErrorBox error={create.error} />}

@@ -309,6 +309,8 @@ def test_summary_api(app: tuple[TestClient, AnalysisRunner]) -> None:
             "UNKNOWN": 0,
         },
         "unique_rules": 4,
+        "service_endpoints": 0,
+        "service_findings": 0,
     }
     assert summary["scenario_version"]
 

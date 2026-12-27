@@ -31,7 +31,6 @@ class ErrorCode(enum.StrEnum):
     AUDITS_INCOMPATIBLE = "AUDITS_INCOMPATIBLE"  # аудиты нельзя сравнивать (T-017, D-021)
     COMPARISON_VERSION_UNSUPPORTED = "COMPARISON_VERSION_UNSUPPORTED"  # неизвестный алгоритм
     REPORT_TOO_LARGE = "REPORT_TOO_LARGE"  # отчёт превышает лимит формата (T-019, D-023)
-    REPORT_NOT_SUPPORTED = "REPORT_NOT_SUPPORTED"  # веб-аудит: nulltrace-report/2 — T-031
     REPORT_BUSY = "REPORT_BUSY"  # превышено число одновременных генераций отчётов
     INTERNAL_ERROR = "INTERNAL_ERROR"
     # Контроль области веб-целей (T-026, D-025)
@@ -80,7 +79,6 @@ ERROR_STATUS: dict[ErrorCode, HTTPStatus] = {
     ErrorCode.AUDITS_INCOMPATIBLE: HTTPStatus.CONFLICT,
     ErrorCode.COMPARISON_VERSION_UNSUPPORTED: HTTPStatus.CONFLICT,
     ErrorCode.REPORT_TOO_LARGE: HTTPStatus.UNPROCESSABLE_ENTITY,
-    ErrorCode.REPORT_NOT_SUPPORTED: HTTPStatus.CONFLICT,
     ErrorCode.REPORT_BUSY: HTTPStatus.TOO_MANY_REQUESTS,
     ErrorCode.INTERNAL_ERROR: HTTPStatus.INTERNAL_SERVER_ERROR,
     ErrorCode.UNKNOWN_STAND: HTTPStatus.UNPROCESSABLE_ENTITY,
@@ -123,7 +121,6 @@ ERROR_MESSAGE: dict[ErrorCode, str] = {
     ErrorCode.COMPARISON_VERSION_UNSUPPORTED: (
         "Сравнение создано другой версией алгоритма; текущая версия его не пересчитывает."
     ),
-    ErrorCode.REPORT_NOT_SUPPORTED: "Отчёты для веб-аудитов пока не поддерживаются.",
     ErrorCode.REPORT_TOO_LARGE: (
         "Отчёт в выбранном формате превышает допустимый размер; выберите другой формат."
     ),
