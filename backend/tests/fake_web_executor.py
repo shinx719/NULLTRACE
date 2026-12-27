@@ -8,12 +8,31 @@ from __future__ import annotations
 
 import threading
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass, field
+from typing import Any
 
-from nulltrace.audits.executor import ExecutionOutcome, ExecutionResult
+from nulltrace_webcore import observations as obs
+
+from nulltrace.audits.executor import ExecutionOutcome, ExecutionResult, WebSnapshot
+from nulltrace.db.models import PlanStepRole
 from nulltrace.web.executor import AdmitRequest, AdmitResult, WebExecutionJob
 
 FAKE_WEB_ENGINE = "fake-web-engine/1.0"
+
+
+def snapshot_for(
+    job: WebExecutionJob, findings: list[dict[str, Any]] | None = None, status: int = 200
+) -> WebSnapshot:
+    """Синтетический снимок `nulltrace-obs/1` по шагам `ROUTE` задания (как у исполнителя)."""
+    steps = [
+        obs.step_item(i, s.route_id or "", s.method, s.path_template, status, None)
+        for i, s in enumerate(s for s in job.steps if s.role is PlanStepRole.ROUTE)
+    ]
+    header = obs.Header(job.audit_id, job.plan_digest, FAKE_WEB_ENGINE)
+    built = obs.build(header, steps, findings or [])
+    items = tuple(data for page in built.pages for data in page)
+    return WebSnapshot(job.plan_digest, FAKE_WEB_ENGINE, obs.ZAP_VERSION, built.digest, items)
 
 
 @dataclass
@@ -24,6 +43,8 @@ class FakeWebExecutor:
     hold_stop: bool = False  # подтверждение остановки ждёт ack_stop
     not_running: bool = True  # ответ confirm_not_running при восстановлении
     grace_s: float = 2.0
+    # Снимок итога COMPLETED; None — исполнитель вернул итог без снимка.
+    snapshot: Callable[[WebExecutionJob], WebSnapshot | None] = snapshot_for
 
     started: threading.Event = field(default_factory=threading.Event)
     finish: threading.Event = field(default_factory=threading.Event)
@@ -61,7 +82,12 @@ class FakeWebExecutor:
                     self.ack_stop.wait(10)
                 return ExecutionResult(ExecutionOutcome.STOPPED, FAKE_WEB_ENGINE)
             if self.finish.is_set():
-                return ExecutionResult(self.outcome, FAKE_WEB_ENGINE)
+                done = self.outcome is ExecutionOutcome.COMPLETED
+                return ExecutionResult(
+                    self.outcome,
+                    FAKE_WEB_ENGINE,
+                    observations=self.snapshot(job) if done else None,
+                )
 
     def confirm_not_running(self, audit_id: uuid.UUID, stand_id: str) -> bool:
         with self._lock:

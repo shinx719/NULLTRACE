@@ -83,7 +83,7 @@ if launch; then
   "${AC[@]}" arm catalog execute "$(python3 -c 'import uuid; print(uuid.uuid4())')" "sha256:$(printf '0%.0s' {1..64})" >"${TMPD}/arm" 2>&1
   check "$? $(grep -c 'прогон ждёт печати' "${TMPD}/arm")" "2 1" "S1 область не передаётся следующему заданию: arm — отказ"
   t0="${SECONDS}"; seal_audit "${A}"; check "$?" 0 "S1 seal: $(tail -n 1 "${TMPD}/seal") — $((SECONDS - t0)) с"
-  wait_final "${A}" >/dev/null
+  check "$(wait_final "${A}")" "COMPLETED None" "S1 аудит: COMPLETED после печати (T-029)"
   check "$(backend_result "${A}")" "COMPLETED/None 1/1" "S1 исполнитель: COMPLETED по печати"
   sum="$(sha256sum "${SEAL}")"; seal_audit "${A}"; check "$?" 0 "S1 повторный seal — код 0"
   check "$(sha256sum "${SEAL}")" "${sum}" "S1 повторный seal файл не меняет"

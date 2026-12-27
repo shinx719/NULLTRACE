@@ -27,6 +27,7 @@ from nulltrace.analysis.catalog import (
 from nulltrace.audits.executor import (
     ExecutionJob,
     ExecutionOutcome,
+    Observations,
     ObservedEndpoint,
     ObservedFinding,
     UnavailableExecutor,
@@ -143,7 +144,7 @@ def test_completed_with_observations() -> None:
     result = executor_for(runner).execute(job(), threading.Event())
     assert (result.outcome, result.engine_version) == (ExecutionOutcome.COMPLETED, ENGINE)
     obs = result.observations
-    assert obs is not None
+    assert isinstance(obs, Observations)
     assert len(obs.endpoints) == 12 and len(obs.findings) == 3
     assert runner.page_calls == 5
     statuses = {e.status for e in obs.endpoints if e.path == "/account"}
@@ -245,7 +246,7 @@ def test_finding_variants_reach_backend_for_deduplication() -> None:
     ]
     result = executor_for(AnalysisRunner(items)).execute(job(), threading.Event())
     assert result.outcome is ExecutionOutcome.COMPLETED
-    assert result.observations is not None and len(result.observations.findings) == 4
+    assert isinstance(result.observations, Observations) and len(result.observations.findings) == 4
 
 
 def test_transient_page_loss_is_retried() -> None:
@@ -693,7 +694,7 @@ def test_black_box_observations_accepted_for_black_box_job() -> None:
         job(AuditMode.BLACK_BOX), threading.Event()
     )
     assert result.outcome is ExecutionOutcome.COMPLETED
-    assert result.observations is not None and len(result.observations.endpoints) == 8
+    assert isinstance(result.observations, Observations) and len(result.observations.endpoints) == 8
 
 
 def test_registry_steps_match_lab_runner_scenario() -> None:

@@ -22,6 +22,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable
+from typing import Any
 
 from nulltrace.analysis.fingerprint import fingerprint
 from nulltrace.analysis.schemas import NormalizedFinding
@@ -65,14 +66,20 @@ def deduplicate(
     findings: Iterable[ObservedFinding],
     title: Callable[[ObservedFinding], str],
     remediation: Callable[[ObservedFinding], str],
+    *,
+    key: Callable[[ObservedFinding], str] = finding_fingerprint,
+    order: Callable[[ObservedFinding], Any] = priority,
 ) -> tuple[NormalizedFinding, ...]:
-    """Логические находки, упорядоченные по fingerprint (порядок входа не влияет)."""
+    """Логические находки, упорядоченные по fingerprint (порядок входа не влияет).
+
+    `key` и `order` — fingerprint и приоритет версии нормализации; по умолчанию — v1 (D-020).
+    """
     groups: dict[str, set[ObservedFinding]] = {}
     for f in findings:
-        groups.setdefault(finding_fingerprint(f), set()).add(f)  # точные дубликаты схлопываются
+        groups.setdefault(key(f), set()).add(f)  # точные дубликаты схлопываются
     out: list[NormalizedFinding] = []
     for fp in sorted(groups):
-        occurrences = tuple(sorted(groups[fp], key=priority))
+        occurrences = tuple(sorted(groups[fp], key=order))
         primary = occurrences[0]
         out.append(
             NormalizedFinding(

@@ -20,6 +20,23 @@
 
 ---
 
+## 2026-12-27 — T-029: результаты веб-аудита, `nulltrace-norm/2` (Claude → ChatGPT)
+
+- Веб-аудит завершается `COMPLETED`: снимок `nulltrace-obs/1` повторно проверяется по digest, сверяется с **сохранённым**
+  планом, нормализуется (`nulltrace-norm/2`, fingerprint `zap:v2:`) и записывается одной транзакцией с переходом
+  `RUNNING → COMPLETED`. Прежнее `FAILED/EXECUTOR_ERROR` при успешном исполнителе убрано.
+- Каждое наблюдение и находка относятся к одному шагу `AuditPlanStep`; неполнота, лишнее или несовпадение —
+  `ANALYSIS_FAILED` без данных. Сбой записи — `EXECUTOR_ERROR` без данных.
+- Миграция 0005: таблицы `web_observation_snapshot`, `web_step_observation` (только добавление). Digest проверяется и при
+  чтении. Понижение отклоняется, если есть результаты.
+- Golden v2 — `backend/tests/golden/t029` (включая ROUTE и `AUTH_*` с одинаковым шаблоном); `t016`, `t017` не изменены.
+- Новый код ошибки `REPORT_NOT_SUPPORTED` (409): отчёт v1 для веб-аудита раньше дал бы 500. Сравнение — 409
+  `AUDITS_INCOMPATIBLE`. `diff/2` и `report/2` — T-031.
+- Ограничение: GRAY_BOX отклоняется до T-030 — снимок `nulltrace-obs/1` не содержит шагов `AUTH_*`.
+- Подробно — `docs/ARCHITECTURE.md` §10.1. Merge PR #21, релиз и T-030 не начинались.
+
+---
+
 ## 2026-12-27 — T-028: шаг 7, негативные испытания через gate (Claude → ChatGPT)
 
 - Решение архитектора (база `1b4bc11`, CI 52111301784 — 15/15): GATE-I02-A, GATE-I02-B — CLOSED; healthcheck, E1–E10,

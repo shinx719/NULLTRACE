@@ -7,6 +7,10 @@
 Аудиты, завершённые до T-016 (`normalization_version IS NULL`), читаются как есть: у их находок
 нет строк `finding_occurrence`, наблюдаемый код — код основного endpoint. Задним числом они не
 изменяются.
+
+Веб-аудит (T-029): наблюдения endpoint связаны с шагами плана, а digest сохранённого снимка
+пересчитывается при чтении. Нет снимка, есть не все шаги или digest не совпал — целостность
+нарушена, результаты не выдаются (`INTERNAL_ERROR`).
 """
 
 from __future__ import annotations
@@ -22,12 +26,15 @@ from nulltrace.analysis.comparison_schemas import Variant, variant_order
 from nulltrace.analysis.normalization import aggregate_endpoints, endpoint_order
 from nulltrace.analysis.results import ResultSummary, select_findings, summarize
 from nulltrace.analysis.schemas import EndpointSummary, FindingView
-from nulltrace.audits.executor import ObservedEndpoint
+from nulltrace.analysis.web_normalization import snapshot_digest
+from nulltrace.audits.executor import ObservedEndpoint, StepEndpoint, WebSnapshot
 from nulltrace.audits.service import Page
 from nulltrace.core.errors import AppError, ErrorCode
 from nulltrace.db.engine import session_scope
 from nulltrace.db.models import (
     Audit,
+    AuditPlan,
+    AuditPlanStep,
     AuditStatus,
     Confidence,
     Endpoint,
@@ -35,6 +42,8 @@ from nulltrace.db.models import (
     FindingOccurrence,
     Severity,
     Target,
+    WebObservationSnapshot,
+    WebStepObservation,
 )
 
 
@@ -46,6 +55,41 @@ class AuditResults:
     findings: list[FindingView]
     # Уникальные варианты наблюдения по id находки (T-016); пусто для аудитов до T-016.
     variants: dict[str, tuple[Variant, ...]]
+
+
+def _web_endpoints(
+    s: Session, plan: AuditPlan, rows: dict[uuid.UUID, ObservedEndpoint]
+) -> dict[uuid.UUID, ObservedEndpoint]:
+    """Наблюдения веб-аудита с шагами плана; снимок и полнота проверяются."""
+    saved = s.get(WebObservationSnapshot, plan.audit_id)
+    if saved is None:
+        raise AppError(ErrorCode.INTERNAL_ERROR)
+    snapshot = WebSnapshot(
+        plan.plan_digest,
+        saved.engine_version,
+        saved.zap_version,
+        saved.digest,
+        tuple(saved.items.encode("utf-8").split(b"\n")),
+    )
+    if snapshot_digest(plan.audit_id, snapshot) != saved.digest:
+        raise AppError(ErrorCode.INTERNAL_ERROR)
+    out: dict[uuid.UUID, ObservedEndpoint] = {}
+    for o, step in s.execute(
+        select(WebStepObservation, AuditPlanStep)
+        .join(
+            AuditPlanStep,
+            (AuditPlanStep.audit_id == WebStepObservation.audit_id)
+            & (AuditPlanStep.ordinal == WebStepObservation.ordinal),
+        )
+        .where(WebStepObservation.audit_id == plan.audit_id)
+    ):
+        e = rows[o.endpoint_id]
+        out[o.endpoint_id] = StepEndpoint(
+            e.method, e.path, e.status, step.ordinal, step.role, o.redirect_scope
+        )
+    if out.keys() != rows.keys() or len(out) != len(plan.steps):
+        raise AppError(ErrorCode.INTERNAL_ERROR)
+    return out
 
 
 class ResultsService:
@@ -64,7 +108,12 @@ class ResultsService:
             if audit.status is not AuditStatus.COMPLETED:
                 raise AppError(ErrorCode.RESULTS_NOT_AVAILABLE)
             rows = s.scalars(select(Endpoint).where(Endpoint.audit_id == audit_id)).all()
-            by_id = {r.id: ObservedEndpoint(r.method, r.path, r.status_code) for r in rows}
+            by_id: dict[uuid.UUID, ObservedEndpoint] = {
+                r.id: ObservedEndpoint(r.method, r.path, r.status_code) for r in rows
+            }
+            plan = s.get(AuditPlan, audit_id)
+            if plan is not None:
+                by_id = _web_endpoints(s, plan, by_id)
             occurrences: dict[uuid.UUID, list[FindingOccurrence]] = defaultdict(list)
             for row in s.scalars(
                 select(FindingOccurrence).where(FindingOccurrence.audit_id == audit_id)

@@ -190,7 +190,7 @@ T-028 §19.3).
 | `result`: `FAILED/TIMEOUT` | `FAILED` / `AUDIT_TIMEOUT` (как T-027) |
 | `result`: прочие `FAILED` | `FAILED` / `EXECUTOR_ERROR` (как T-027) |
 | `COMPLETED`, ошибка загрузки или проверки страниц (§6, §8.1, §8.4), смена экземпляра, `EXPIRED` | `FAILED` / `ANALYSIS_FAILED` |
-| `COMPLETED`, наблюдения загружены и проверены | до T-029 — `FAILED` / `EXECUTOR_ERROR` (Q2), в журнал — сводка |
+| `COMPLETED`, наблюдения загружены и проверены | T-029: сверка с сохранённым планом, norm/2 и запись одной транзакцией → `COMPLETED` (до T-029 было `FAILED` / `EXECUTOR_ERROR`, Q2) |
 | сигнал остановки во время загрузки | `STOPPED` (§8.5) |
 
 Новых кодов backend не вводится: `ANALYSIS_FAILED` и `LIMIT_EXCEEDED` существуют с T-015.

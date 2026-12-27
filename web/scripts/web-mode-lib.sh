@@ -53,6 +53,18 @@ sealed_ok() {  # аудит — печать выпущена и принята;
   seal_audit "$1" || fail "seal: $(tail -n 1 "${TMPD}/seal")"
 }
 
+# Сохранённые результаты веб-аудита через API (T-029): версия нормализации, наблюдения шагов, находки; `v2` — у всех
+# находок fingerprint v2 и путь — из шаблонов сохранённого плана. Число находок зависит от правил ZAP — печатается отдельно.
+stored_results() {  # аудит → «nulltrace-norm/2 steps=N findings>0 v2»
+  local id="$1" norm n http total ok2
+  call GET "/v1/audits/${id}/summary" >/dev/null || return 1
+  norm="$(field 'd["normalization_version"]')"; http="$(field 'd["http_observations"]')"; total="$(field 'd["findings"]')"
+  call GET "/v1/audits/${id}/plan" >/dev/null; n="$(field 'sorted({s["path_template"] for s in d["steps"]})')"
+  call GET "/v1/audits/${id}/findings?limit=100" >/dev/null
+  ok2="$(field "\"v2\" if all(f[\"fingerprint\"].startswith(\"zap:v2:\") and f[\"endpoint\"][\"path\"] in ${n} for f in d[\"items\"]) else \"mismatch\"")"
+  echo "${norm} steps=${http} findings$([ "${total}" -gt 0 ] && echo '>0' || echo '=0') ${ok2}"
+}
+
 # --- журналы ---------------------------------------------------------------------------------------------------------
 stand_id() { docker ps -q --filter "label=org.nulltrace.area=$1" --filter label=org.nulltrace.area.role=stand | head -n 1; }
 # Штатный healthcheck образа стенда (HEALTHCHECK: GET /healthz с 127.0.0.1 внутри контейнера) — единственная строка

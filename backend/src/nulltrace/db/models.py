@@ -60,6 +60,15 @@ class AuditStatus(enum.StrEnum):
     CANCELLED = "CANCELLED"
 
 
+class RedirectScope(enum.StrEnum):
+    """Куда указывает `Location` ответа 3xx (T-028 ред. 4 §8.3); сам адрес не сохраняется."""
+
+    IN_SCOPE = "IN_SCOPE"
+    OUT_OF_SCOPE = "OUT_OF_SCOPE"
+    AMBIGUOUS = "AMBIGUOUS"
+    NONE = "NONE"
+
+
 class Severity(enum.StrEnum):
     HIGH = "HIGH"
     MEDIUM = "MEDIUM"
@@ -715,3 +724,63 @@ class AuditPlanStep(Base):
     expected_status: Mapped[int | None] = mapped_column(Integer)
 
     plan: Mapped[AuditPlan] = relationship(back_populates="steps")
+
+
+class WebObservationSnapshot(Base):
+    """Проверенный снимок наблюдений веб-аудита `nulltrace-obs/1` (T-029); 1:1 с планом.
+
+    Записывается в одной транзакции с переходом в COMPLETED. `items` — канонические элементы снимка
+    через перевод строки: по ним `digest` пересчитывается при чтении. Только шаблоны маршрутов,
+    `route_id`, коды и перечисления (REQ-114).
+    """
+
+    __tablename__ = "web_observation_snapshot"
+    __table_args__ = (
+        CheckConstraint(_digest_check("digest"), name="digest_format"),
+        CheckConstraint(
+            f"length(engine_version) BETWEEN 1 AND {VERSION_MAX}", name="engine_version_length"
+        ),
+        CheckConstraint(
+            f"length(zap_version) BETWEEN 1 AND {VERSION_MAX}", name="zap_version_length"
+        ),
+        CheckConstraint("length(items) >= 1", name="items_not_empty"),
+    )
+
+    audit_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("audit_plan.audit_id", ondelete="CASCADE"), primary_key=True
+    )
+    digest: Mapped[str] = mapped_column(String(DIGEST_LEN))
+    engine_version: Mapped[str] = mapped_column(String(VERSION_MAX))
+    zap_version: Mapped[str] = mapped_column(String(VERSION_MAX))
+    items: Mapped[str] = mapped_column(Text)
+
+
+class WebStepObservation(Base):
+    """Наблюдение шага плана (T-029): ровно одна строка на `AuditPlanStep` (первичный ключ и FK).
+
+    Метод, шаблон и код — в `endpoint` того же аудита; у каждого шага — своя строка `endpoint`.
+    """
+
+    __tablename__ = "web_step_observation"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["audit_id", "ordinal"],
+            ["audit_plan_step.audit_id", "audit_plan_step.ordinal"],
+            name="fk_web_step_observation_plan_step",
+            ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            ["endpoint_id", "audit_id"],
+            ["endpoint.id", "endpoint.audit_id"],
+            name="fk_web_step_observation_endpoint_same_audit",
+            ondelete="CASCADE",
+        ),
+        Index("uq_web_step_observation_endpoint_id", "endpoint_id", unique=True),
+    )
+
+    audit_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
+    ordinal: Mapped[int] = mapped_column(Integer, primary_key=True)
+    endpoint_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    redirect_scope: Mapped[RedirectScope | None] = mapped_column(
+        _enum(RedirectScope, "redirect_scope")
+    )

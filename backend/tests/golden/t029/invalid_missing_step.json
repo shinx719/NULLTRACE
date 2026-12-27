@@ -1,0 +1,54 @@
+{
+  "schema": 1,
+  "case": "invalid_missing_step",
+  "description": "Шаг плана не наблюдался.",
+  "plan": [
+    {
+      "ordinal": 1,
+      "role": "ROUTE",
+      "route_id": "home",
+      "method": "GET",
+      "path_template": "/",
+      "expected_status": null
+    },
+    {
+      "ordinal": 2,
+      "role": "ROUTE",
+      "route_id": "product",
+      "method": "GET",
+      "path_template": "/products/{id:int}",
+      "expected_status": null
+    },
+    {
+      "ordinal": 3,
+      "role": "ROUTE",
+      "route_id": "product-head",
+      "method": "HEAD",
+      "path_template": "/products/{id:int}",
+      "expected_status": null
+    }
+  ],
+  "input": {
+    "steps": [
+      [
+        1,
+        "GET",
+        "/",
+        200,
+        null
+      ],
+      [
+        2,
+        "GET",
+        "/products/{id:int}",
+        200,
+        null
+      ]
+    ],
+    "findings": []
+  },
+  "expected": {
+    "error": "ANALYSIS_FAILED",
+    "reason": "plan coverage"
+  }
+}

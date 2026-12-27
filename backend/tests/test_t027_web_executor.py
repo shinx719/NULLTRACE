@@ -29,7 +29,7 @@ from nulltrace_webcore.protocol import (
 )
 from nulltrace_webcore.transport import TransportError
 
-from nulltrace.audits.executor import ExecutionOutcome, UnavailableExecutor
+from nulltrace.audits.executor import ExecutionOutcome, UnavailableExecutor, WebSnapshot
 from nulltrace.audits.router import ExecutorRouter
 from nulltrace.config import Settings, load_settings
 from nulltrace.core.errors import ErrorCode
@@ -634,6 +634,10 @@ def test_snapshot_loaded_and_verified(caplog: pytest.LogCaptureFixture) -> None:
     assert result.outcome is ExecutionOutcome.COMPLETED and result.error_code is None
     snap = next(iter(fake.snapshots.values()))
     assert len(snap.pages) == 3 and snap.findings == 401
+    # T-029: результат несёт ровно проверенные байты снимка.
+    assert isinstance(result.observations, WebSnapshot)
+    assert result.observations.digest == snap.digest
+    assert result.observations.items == tuple(data for page in snap.pages for data in page)
     assert fake.pages_served == [(fake.instance, p) for p in range(3)]
     assert "observations verified: steps 2, findings 401, pages 3" in caplog.text
     for leaked in ("/home", "/about", snap.digest.removeprefix("sha256:"), '"rid"'):

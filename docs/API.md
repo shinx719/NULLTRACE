@@ -306,6 +306,7 @@ style-src 'sha256-…'; img-src data:; base-uri 'none'; form-action 'none'; fram
 | 409 | `RESULTS_NOT_AVAILABLE` | аудит не `COMPLETED` |
 | 409 | `COMPARISON_VERSION_UNSUPPORTED` | сравнение построено неподдерживаемой версией алгоритма |
 | 422 | `VALIDATION_ERROR` | неизвестный `format`, неверный `download` или идентификатор |
+| 409 | `REPORT_NOT_SUPPORTED` | аудит веб-цели: отчёт `nulltrace-report/2` — T-031 |
 | 422 | `REPORT_TOO_LARGE` | отчёт превышает лимит выбранного формата (D-023 п. 8); выберите другой формат |
 | 429 | `REPORT_BUSY` | одновременно формируется максимальное число отчётов (2); повторите позже |
 
@@ -337,8 +338,7 @@ GET /v1/audits/{id}/report?format=docx
 области от оператора — `area-check.sh arm AREA admit`): отказ — 409 `ADMISSION_REJECTED`; запуск требует билета
 `arm AREA execute` — без него исполнитель отказывает и аудит завершается `FAILED/EXECUTOR_START_FAILED`.
 После запуска оператор выполняет `area-check.sh seal AREA AUDIT_ID`: без печати области `area-seal/1` в течение 120 с
-после прогона успешного итога нет (`FAILED/EXECUTOR_ERROR`, до печати аудит `RUNNING`). До
-T-028/T-029 успешный итог исполнителя не принимается: `FAILED/EXECUTOR_ERROR`.
+после прогона успешного итога нет (`FAILED/EXECUTOR_ERROR`, до печати аудит `RUNNING`).
 
 - **Манифесты.** Оператор кладёт манифесты `web-stand/1` в каталог `NULLTRACE_WEB_MANIFESTS_DIR`
   (не больше 32 файлов `*.json`, по 256 КиБ). Загрузка «всё или ничего»: ошибка любого манифеста
@@ -368,5 +368,8 @@ T-028/T-029 успешный итог исполнителя не принима
   Аудиты `QUEUED` по отозванной ревизии не запускаются. После перезапуска backend RUNNING-веб-аудит
   отозванной ревизии получает `SCOPE_REVOKED` только при подтверждении исполнителя; без подтверждения
   (в том числе если исполнитель недоступен) он остаётся RUNNING и блокирует новые запуски.
-- Приём результатов веб-аудита — T-028/T-029: до этого итог `COMPLETED` веб-исполнителя записывается как
-  `FAILED / EXECUTOR_ERROR`.
+- **Результаты** (T-029): `COMPLETED` записывается одной транзакцией с проверенным снимком наблюдений и находками.
+  `endpoints`, `findings`, `summary` — как у учебных аудитов, но `path` — шаблон маршрута (`/products/{id:int}`),
+  `normalization_version` = `nulltrace-norm/2`, `fingerprint` — `zap:v2:…`. Снимок не прошёл проверку целостности или не
+  соответствует плану — `FAILED / ANALYSIS_FAILED` без данных. Отчёт — 409 `REPORT_NOT_SUPPORTED`, сравнение — 409
+  `AUDITS_INCOMPATIBLE` (до T-031).

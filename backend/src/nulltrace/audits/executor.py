@@ -33,7 +33,14 @@ from dataclasses import dataclass
 from typing import Protocol, runtime_checkable
 
 from nulltrace.core.errors import ErrorCode
-from nulltrace.db.models import AuditMode, Confidence, HttpMethod, Severity
+from nulltrace.db.models import (
+    AuditMode,
+    Confidence,
+    HttpMethod,
+    PlanStepRole,
+    RedirectScope,
+    Severity,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -63,6 +70,19 @@ class ObservedEndpoint:
 
 
 @dataclass(frozen=True, slots=True)
+class StepEndpoint(ObservedEndpoint):
+    """Наблюдение шага плана веб-аудита (T-029): `path` — шаблон маршрута, не конкретный путь.
+
+    `ordinal` однозначно связывает наблюдение с `AuditPlanStep`, в том числе при совпадении метода и
+    шаблона у шагов разных ролей.
+    """
+
+    ordinal: int
+    role: PlanStepRole
+    redirect: RedirectScope | None
+
+
+@dataclass(frozen=True, slots=True)
 class ObservedFinding:
     """Находка пассивного анализа: идентификатор правила, уровни и endpoint — без текста движка."""
 
@@ -82,11 +102,27 @@ class Observations:
 
 
 @dataclass(frozen=True, slots=True)
+class WebSnapshot:
+    """Снимок наблюдений веб-аудита `nulltrace-obs/1`, проверенный адаптером (T-028 ред. 4 §6, §8).
+
+    `items` — канонические элементы (шаги, затем находки): только шаблоны, `route_id`, коды и
+    перечисления. `digest` связывает их с аудитом, планом и версиями движков.
+    """
+
+    plan_digest: str
+    engine_version: str
+    zap_version: str
+    digest: str
+    items: tuple[bytes, ...]
+
+
+@dataclass(frozen=True, slots=True)
 class ExecutionResult:
     outcome: ExecutionOutcome
     engine_version: str
     error_code: ErrorCode | None = None
-    observations: Observations | None = None  # только при COMPLETED с движком анализа
+    # Только при COMPLETED с движком анализа; веб-исполнитель возвращает WebSnapshot (T-029).
+    observations: Observations | WebSnapshot | None = None
 
 
 @runtime_checkable

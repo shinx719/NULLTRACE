@@ -22,6 +22,7 @@ from nulltrace.db.migrate import current_revision, downgrade, head_revision, upg
 from nulltrace.db.restore import _verify_migrated
 
 V010 = "0003"
+HEAD = "0005"  # 0005 (T-029) только добавляет таблицы
 FAULT_ENV = "NULLTRACE_MIGRATION_FAULT"
 STEPS = ("created", "copied", "dropped", "renamed", "indexed", "tables")
 OLD_TABLES = ("audit", "endpoint", "finding", "finding_occurrence", "comparison")
@@ -176,7 +177,7 @@ def test_v010_copy_migrates_without_changing_data(v010: Path) -> None:
     upgrade(url)
 
     head = head_revision(url)
-    assert head == "0004"
+    assert head == HEAD
     assert current_revision(url) == head
     after = _snapshot(v010)
     for table in OLD_TABLES:
@@ -247,7 +248,7 @@ def test_fault_after_each_step_rolls_back(
     assert _integrity(v010) == ([("ok",)], [])
     monkeypatch.delenv(FAULT_ENV)
     upgrade(url)
-    assert current_revision(url) == "0004"
+    assert current_revision(url) == HEAD
 
 
 @pytest.mark.parametrize("step", STEPS)
@@ -266,8 +267,8 @@ def test_process_crash_after_each_step_leaves_db_intact(step: str, v010: Path) -
     assert _schema(v010) == schema
     assert _integrity(v010) == ([("ok",)], [])
     upgrade(url)
-    assert current_revision(url) == "0004"
-    _verify_migrated(v010, "0004", "копия после повторной миграции")
+    assert current_revision(url) == HEAD
+    _verify_migrated(v010, HEAD, "копия после повторной миграции")
 
 
 def test_downgrade_restores_v010_schema_and_data(v010: Path, tmp_path: Path) -> None:
@@ -289,7 +290,7 @@ def test_downgrade_restores_v010_schema_and_data(v010: Path, tmp_path: Path) -> 
         conn_b.close()
     assert cols[0] == cols[1]
     upgrade(url)
-    assert current_revision(url) == "0004"
+    assert current_revision(url) == HEAD
 
 
 def test_downgrade_refused_when_web_target_exists(v010: Path) -> None:
@@ -308,7 +309,7 @@ def test_downgrade_refused_when_web_target_exists(v010: Path) -> None:
     before = _snapshot(v010)
     with pytest.raises(RuntimeError, match="понижение 0004"):
         downgrade(url, V010)
-    assert current_revision(url) == "0004"
+    assert current_revision(url) == HEAD
     assert _snapshot(v010) == before
 
 

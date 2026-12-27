@@ -1,0 +1,106 @@
+{
+  "schema": 1,
+  "case": "invalid_auth_status",
+  "description": "Код AUTH_VERIFY не равен ожидаемому.",
+  "plan": [
+    {
+      "ordinal": 1,
+      "role": "AUTH_LOGIN",
+      "route_id": null,
+      "method": "POST",
+      "path_template": "/login",
+      "expected_status": 303
+    },
+    {
+      "ordinal": 2,
+      "role": "AUTH_VERIFY",
+      "route_id": null,
+      "method": "GET",
+      "path_template": "/account",
+      "expected_status": 200
+    },
+    {
+      "ordinal": 3,
+      "role": "ROUTE",
+      "route_id": "account",
+      "method": "GET",
+      "path_template": "/account",
+      "expected_status": null
+    },
+    {
+      "ordinal": 4,
+      "role": "ROUTE",
+      "route_id": "login-page",
+      "method": "GET",
+      "path_template": "/login",
+      "expected_status": null
+    },
+    {
+      "ordinal": 5,
+      "role": "AUTH_LOGOUT",
+      "route_id": null,
+      "method": "POST",
+      "path_template": "/logout",
+      "expected_status": 303
+    },
+    {
+      "ordinal": 6,
+      "role": "AUTH_POST_LOGOUT_VERIFY",
+      "route_id": null,
+      "method": "GET",
+      "path_template": "/account",
+      "expected_status": 401
+    }
+  ],
+  "input": {
+    "steps": [
+      [
+        1,
+        "POST",
+        "/login",
+        303,
+        "IN_SCOPE"
+      ],
+      [
+        2,
+        "GET",
+        "/account",
+        401,
+        null
+      ],
+      [
+        3,
+        "GET",
+        "/account",
+        200,
+        null
+      ],
+      [
+        4,
+        "GET",
+        "/login",
+        200,
+        null
+      ],
+      [
+        5,
+        "POST",
+        "/logout",
+        303,
+        "IN_SCOPE"
+      ],
+      [
+        6,
+        "GET",
+        "/account",
+        401,
+        null
+      ]
+    ],
+    "findings": []
+  },
+  "expected": {
+    "error": "ANALYSIS_FAILED",
+    "reason": "auth step status"
+  }
+}

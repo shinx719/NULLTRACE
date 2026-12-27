@@ -2,6 +2,9 @@
 
 Сортировка находок стабильна и не зависит от порядка строк в БД: severity по убыванию →
 confidence по убыванию → rule_id → путь → метод → fingerprint.
+
+Метрики веб-аудита считаются только по шагам `ROUTE` (архитектура v0.2.0 §10): наблюдения и находки
+служебных шагов аутентификации в сводку не входят.
 """
 
 from __future__ import annotations
@@ -13,8 +16,8 @@ from dataclasses import dataclass
 from nulltrace.analysis.deduplication import CONFIDENCE_RANK, SEVERITY_RANK
 from nulltrace.analysis.normalization import aggregate_endpoints
 from nulltrace.analysis.schemas import FindingView, ResponseClass, classify_status
-from nulltrace.audits.executor import ObservedEndpoint
-from nulltrace.db.models import Confidence, Severity
+from nulltrace.audits.executor import ObservedEndpoint, StepEndpoint
+from nulltrace.db.models import Confidence, PlanStepRole, Severity
 
 
 def finding_order(f: FindingView) -> tuple[int, int, str, str, str, str]:
@@ -54,9 +57,17 @@ class ResultSummary:
     unique_rules: int
 
 
+def is_service(e: ObservedEndpoint) -> bool:
+    """Наблюдение служебного шага аутентификации. Находка служебная, если таков её основной
+    вариант: при наличии варианта на шаге `ROUTE` основным выбирается он (norm/2)."""
+    return isinstance(e, StepEndpoint) and e.role is not PlanStepRole.ROUTE
+
+
 def summarize(
     endpoints: Sequence[ObservedEndpoint], findings: Sequence[FindingView]
 ) -> ResultSummary:
+    endpoints = [e for e in endpoints if not is_service(e)]
+    findings = [f for f in findings if not is_service(f.endpoint)]
     unique = aggregate_endpoints(endpoints)
     by_class = Counter(classify_status(e.status) for e in endpoints)
     unique_by_class = Counter(c for u in unique for c in u.classes)

@@ -503,9 +503,9 @@ def test_web_job_contains_only_templates(
     assert not any(f"'{v}'" in text for r in doc["routes"] for v in r["params"].values())
     web.finish.set()
     assert service_of(client.app).runner.wait_idle(5)  # type: ignore[arg-type]
-    # Приём результатов веб-аудита — T-028/T-029: успешный итог не принимается, данных нет.
+    # Снимок без шагов AUTH_* не покрывает план GRAY_BOX (T-030): отказ без данных (T-029).
     done = client.get(f"/v1/audits/{audit['id']}").json()
-    assert (done["status"], done["error_code"]) == ("FAILED", "EXECUTOR_ERROR")
+    assert (done["status"], done["error_code"]) == ("FAILED", "ANALYSIS_FAILED")
     assert done["scenario_version"] == "web-policy/1"
 
 

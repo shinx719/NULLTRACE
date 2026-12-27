@@ -1,0 +1,70 @@
+{
+  "schema": 1,
+  "case": "invalid_rule_marker",
+  "description": "Посторонний текст в идентификаторе правила.",
+  "plan": [
+    {
+      "ordinal": 1,
+      "role": "ROUTE",
+      "route_id": "home",
+      "method": "GET",
+      "path_template": "/",
+      "expected_status": null
+    },
+    {
+      "ordinal": 2,
+      "role": "ROUTE",
+      "route_id": "product",
+      "method": "GET",
+      "path_template": "/products/{id:int}",
+      "expected_status": null
+    },
+    {
+      "ordinal": 3,
+      "role": "ROUTE",
+      "route_id": "product-head",
+      "method": "HEAD",
+      "path_template": "/products/{id:int}",
+      "expected_status": null
+    }
+  ],
+  "input": {
+    "steps": [
+      [
+        1,
+        "GET",
+        "/",
+        200,
+        null
+      ],
+      [
+        2,
+        "GET",
+        "/products/{id:int}",
+        200,
+        null
+      ],
+      [
+        3,
+        "HEAD",
+        "/products/{id:int}",
+        200,
+        null
+      ]
+    ],
+    "findings": [
+      {
+        "step": 1,
+        "r": "10021;MARKER",
+        "pl": 10021,
+        "rk": "LOW",
+        "cf": "MEDIUM",
+        "cwe": 693
+      }
+    ]
+  },
+  "expected": {
+    "error": "ANALYSIS_FAILED",
+    "reason": "finding rule"
+  }
+}

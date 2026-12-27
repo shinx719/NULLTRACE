@@ -27,12 +27,14 @@
 (схема, байты, жадность, порядок, счётчики, digest) и семантика плана (`S.i` — i-й шаг `ROUTE`
 задания: `route_id`, метод, шаблон). Любое нарушение, смена экземпляра, `EXPIRED` —
 `FAILED/ANALYSIS_FAILED`; сигнал остановки до следующего запроса — `STOPPED`, загруженное
-отбрасывается. Остановка исполнителя уже подтверждена конечным `result` (D-017). Наблюдения не
-возвращаются и не пишутся в БД до T-029; в журнал — только сводка.
+отбрасывается. Остановка исполнителя уже подтверждена конечным `result` (D-017). Проверенный
+снимок возвращается в `WebSnapshot` (T-029: нормализация и запись — `AuditRunner`); в журнал —
+только сводка.
 """
 
 from __future__ import annotations
 
+import dataclasses
 import logging
 import threading
 import time
@@ -62,7 +64,7 @@ from nulltrace_webcore.protocol import (
 from nulltrace_webcore.protocol import ErrorCode as Wire
 from nulltrace_webcore.transport import TransportError
 
-from nulltrace.audits.executor import ExecutionOutcome, ExecutionResult
+from nulltrace.audits.executor import ExecutionOutcome, ExecutionResult, WebSnapshot
 from nulltrace.core.errors import ErrorCode
 from nulltrace.db.models import PlanStepRole
 from nulltrace.web.executor import AdmitRequest, AdmitResult, WebExecutionJob, WebJobStep
@@ -439,7 +441,15 @@ class SocketWebExecutor:
             summary["findings"],
             summary["pages"],
         )
-        return self._result(ExecutionOutcome.COMPLETED)
+        snapshot = WebSnapshot(
+            job.plan_digest,
+            engine,
+            obs.ZAP_VERSION,
+            summary["digest"],
+            tuple(obs.canonical_item(item) for item in items),
+        )
+        result = self._result(ExecutionOutcome.COMPLETED)
+        return dataclasses.replace(result, observations=snapshot)
 
     def _load_stopped(self, aid: uuid.UUID) -> ExecutionResult:
         """§8.5: загруженное отбрасывается; `stop` исполнителю не нужен (`result` конечен)."""

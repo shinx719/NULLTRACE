@@ -7,7 +7,7 @@
 # (web/areas/negative/catalog.yaml, web/stands/negative/app.py); маркер очистки — случайный вымышленный NEG_MARKER.
 #
 # Сценарии (T-028 §4–§9, §14; D-017, Q16, Q20; V2-07, REQ-117):
-#   1. Ответ 1 МиБ с маркером — COMPLETED исполнителя, снимок проверен backend, итог аудита FAILED/EXECUTOR_ERROR (Q20).
+#   1. Ответ 1 МиБ с маркером — COMPLETED исполнителя, снимок проверен, аудит COMPLETED с результатами (T-029).
 #   2. 7,5 МиБ — ниже лимита ответа API 8 МиБ: то же.
 #   3. 8,5 МиБ — выше лимита API: zap_unproven; аудит RUNNING, слот занят; check без пересоздания не снимает флаг;
 #      данные ZAP не очищены (положительный контроль маркера); пересоздание области — FAILED/AUDIT_INTERRUPTED.
@@ -160,7 +160,7 @@ big_ok() {  # размер, подпись — COMPLETED исполнителя,
   local m; m="$(( $(log_lines) + 1 ))"
   start_audit products || return
   sealed_ok "${A}"
-  check "$(wait_final "${A}" 90)" "FAILED EXECUTOR_ERROR" "${2}: итог аудита до T-029 (Q20)"
+  check "$(wait_final "${A}" 90)" "COMPLETED None" "${2}: аудит завершён, результаты сохранены (T-029)"
   check "$(backend_result "${A}")" "COMPLETED/None 1/1" "${2}: исполнитель COMPLETED"
   wait_stand "^request GET /products 200" 5
   check "$(backend_obs "${A}")" "verified: steps 1;" "${2}: backend загрузил и проверил снимок"
@@ -264,7 +264,7 @@ set_mode bad-gateway
 m="$(( $(log_lines) + 1 ))"
 start_audit products
 sealed_ok "${A}"
-check "$(wait_final "${A}" 90)" "FAILED EXECUTOR_ERROR" "502 стенда: итог аудита до T-029 (Q20)"
+check "$(wait_final "${A}" 90)" "COMPLETED None" "502 стенда: аудит завершён, код 502 — наблюдение (T-029)"
 check "$(backend_result "${A}")" "COMPLETED/None 1/1" "502 стенда: исполнитель COMPLETED"
 wait_stand "^request GET /products 502" 5
 check "$(plan_log "${m}")" "request GET /products 502;" "502 стенда: ровно один запрос плана"
@@ -309,7 +309,7 @@ set_mode slow
 m="$(( $(log_lines) + 1 ))"
 start_audit home about product
 sealed_ok "${A}"
-check "$(wait_final "${A}" 60)" "FAILED EXECUTOR_ERROR" "итог аудита до T-029 (Q20)"
+check "$(wait_final "${A}" 60)" "COMPLETED None" "аудит завершён, результаты сохранены (T-029)"
 check "$(backend_result "${A}")" "COMPLETED/None 3/3" "исполнитель COMPLETED"
 check "$(backend_obs "${A}")" "verified: steps 3;" "backend загрузил и проверил снимок"
 wait_stand "^request GET /products/{id:int} 302" 5

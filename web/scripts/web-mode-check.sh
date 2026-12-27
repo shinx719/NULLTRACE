@@ -11,7 +11,7 @@
 #   3. Исполнение: без билета execute — FAILED/EXECUTOR_START_FAILED и ни одного запроса к стенду; с билетом —
 #      исполнитель выполнил план (COMPLETED 2/2 в журнале backend), стенд получил ровно запросы плана; backend
 #      загрузил и проверил снимок наблюдений web-zap (T-028 шаг 5: страницы, digest, семантика плана — сводка
-#      «observations verified» в журнале, отказов нет); итог аудита до T-029 — FAILED/EXECUTOR_ERROR (ред. 4 §8.6).
+#      «observations verified» в журнале, отказов нет); аудит COMPLETED, снимок и находки сохранены (T-029).
 #   4. Негативный стенд (web/areas/negative/catalog.yaml) после нового check:
 #      a) редирект 302 на стенд B (маршрут product) не выполняется: запросов к стенду B (helpdesk) нет;
 #      b) страница со ссылками и ресурсами на стенд B и внешний адрес: запрашивается только маршрут плана;
@@ -84,7 +84,11 @@ check "$(hits catalog)" "${h0}" "без билета — ни одного за�
 A="$(new_audit "${T}")"; arm_audit "${A}" || fail "arm execute"
 check "$(call POST "/v1/audits/${A}/start")" 202 "start с билетом"
 sealed_ok "${A}"
-check "$(wait_final "${A}")" "FAILED EXECUTOR_ERROR" "итог до T-029: проверенный снимок не сохраняется (ред. 4 §8.6)"
+check "$(wait_final "${A}")" "COMPLETED None" "аудит завершён: снимок и находки сохранены (T-029)"
+check "$(stored_results "${A}")" "nulltrace-norm/2 steps=2 findings>0 v2" "результаты доступны через API"
+call GET "/v1/audits/${A}/summary" >/dev/null; echo "     summary: $(cat "${TMPD}/body")"
+call GET "/v1/audits/${A}/findings?limit=100" >/dev/null
+echo "     findings: $(field '[(f["rule_id"], f["severity"], f["endpoint"]["method"], f["endpoint"]["path"], f["observed_statuses"], f["fingerprint"][:19]) for f in d["items"]]')"
 check "$(backend_obs "${A}")" "verified: steps 2;" "backend загрузил и проверил снимок web-zap (шаг 5 §15)"
 docker logs nulltrace-v02dev-backend-1 2>&1 | grep -F "audit ${A}: observations verified"
 check "$(backend_result "${A}")" "COMPLETED/None 2/2" "исполнитель выполнил план (журнал backend)"

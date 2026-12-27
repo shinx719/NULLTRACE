@@ -29,7 +29,7 @@ from typing import Any, NoReturn
 from sqlalchemy import func, select
 
 from nulltrace.analysis.schemas import NORMALIZATION_VERSION
-from nulltrace.audits.executor import ExecutionJob, ExecutionOutcome
+from nulltrace.audits.executor import ExecutionJob, ExecutionOutcome, Observations
 from nulltrace.audits.runner import AuditRunner
 from nulltrace.audits.service import AuditService
 from nulltrace.config import load_settings, sqlite_url_for
@@ -77,7 +77,9 @@ def cmd_scenarios(client: RunnerClient, executor: LabRunnerExecutor) -> None:
         job = new_job(mode)
         result = executor.execute(job, threading.Event())
         reply = client.result(job.audit_id)["result"]
-        if result.outcome is not ExecutionOutcome.COMPLETED or result.observations is None:
+        if result.outcome is not ExecutionOutcome.COMPLETED or not isinstance(
+            result.observations, Observations
+        ):
             fail(f"{mode.value}: outcome {result.outcome} {result.error_code}")
         emit(
             check="scenario",

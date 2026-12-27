@@ -1,0 +1,123 @@
+{
+  "schema": 1,
+  "case": "redirect_and_errors",
+  "description": "Коды 302 (вне области), 404 и 502 стенда — наблюдения, а не отказ.",
+  "plan": [
+    {
+      "ordinal": 1,
+      "role": "ROUTE",
+      "route_id": "home",
+      "method": "GET",
+      "path_template": "/",
+      "expected_status": null
+    },
+    {
+      "ordinal": 2,
+      "role": "ROUTE",
+      "route_id": "product",
+      "method": "GET",
+      "path_template": "/products/{id:int}",
+      "expected_status": null
+    },
+    {
+      "ordinal": 3,
+      "role": "ROUTE",
+      "route_id": "product-head",
+      "method": "HEAD",
+      "path_template": "/products/{id:int}",
+      "expected_status": null
+    }
+  ],
+  "input": {
+    "steps": [
+      [
+        1,
+        "GET",
+        "/",
+        302,
+        "OUT_OF_SCOPE"
+      ],
+      [
+        2,
+        "GET",
+        "/products/{id:int}",
+        404,
+        null
+      ],
+      [
+        3,
+        "HEAD",
+        "/products/{id:int}",
+        502,
+        null
+      ]
+    ],
+    "findings": [
+      {
+        "step": 1,
+        "r": "10021",
+        "pl": 10021,
+        "rk": "LOW",
+        "cf": "MEDIUM",
+        "cwe": 693
+      }
+    ]
+  },
+  "expected": {
+    "version": "nulltrace-norm/2",
+    "steps": [
+      [
+        1,
+        "ROUTE",
+        "GET",
+        "/",
+        302,
+        "OUT_OF_SCOPE"
+      ],
+      [
+        2,
+        "ROUTE",
+        "GET",
+        "/products/{id:int}",
+        404,
+        null
+      ],
+      [
+        3,
+        "ROUTE",
+        "HEAD",
+        "/products/{id:int}",
+        502,
+        null
+      ]
+    ],
+    "findings": [
+      {
+        "fingerprint": "zap:v2:a070accb1aaa80c1c80adb551d4fab34d759e295666432aadb84a4b73db18dfe",
+        "rule_id": "10021",
+        "title": "X-Content-Type-Options Header Missing",
+        "severity": "LOW",
+        "confidence": "MEDIUM",
+        "cwe_id": 693,
+        "step": 1,
+        "attributes_consistent": true,
+        "occurrences": [
+          [
+            1,
+            "LOW",
+            "MEDIUM",
+            693
+          ]
+        ]
+      }
+    ],
+    "route_metrics": {
+      "http_observations": 3,
+      "unique_endpoints": 3,
+      "findings": 1,
+      "by_severity": {
+        "LOW": 1
+      }
+    }
+  }
+}

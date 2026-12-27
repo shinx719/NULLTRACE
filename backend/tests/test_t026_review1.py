@@ -166,7 +166,7 @@ def test_revoke_waits_for_final_transaction(db_url: str, manifests: Path) -> Non
         t.join(10)
         assert result["r"].status_code == 200
         # Итог зафиксирован раньше отзыва — исторический итог не переписывается.
-        assert _final(client, audit["id"]) == ("FAILED", "EXECUTOR_ERROR")
+        assert _final(client, audit["id"]) == ("COMPLETED", None)
         assert revisions(client, target["id"])[0]["status"] == "REVOKED"
     finally:
         release.set()
@@ -180,7 +180,7 @@ def test_completion_before_revoke_is_kept(db_url: str, manifests: Path) -> None:
     audit = create_audit(client, target["id"]).json()
     assert client.post(f"/v1/audits/{audit['id']}/start").status_code == 202
     web.finish.set()
-    assert _final(client, audit["id"]) == ("FAILED", "EXECUTOR_ERROR")
+    assert _final(client, audit["id"]) == ("COMPLETED", None)
     before = _audit(client, audit["id"])
     r = revoke(client, target["id"], rev["id"])
     assert r.status_code == 200 and r.json()["stop_requested"] == 0
