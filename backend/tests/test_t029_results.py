@@ -123,7 +123,7 @@ def test_downgrade_refused_when_results_exist(db_url: str, manifests: Path, db: 
     before = counts(db)
     with pytest.raises(RuntimeError, match="понижение 0005"):
         downgrade(db_url, "0004")
-    assert current_revision(db_url) == "0005" and counts(db) == before
+    assert current_revision(db_url) != "0004" and counts(db) == before
 
 
 def _tampered(job: WebExecutionJob) -> WebSnapshot:

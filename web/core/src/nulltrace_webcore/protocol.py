@@ -105,6 +105,15 @@ class ResultError(enum.StrEnum):
     INTERNAL = "INTERNAL"
     ANALYSIS_FAILED = "ANALYSIS_FAILED"  # T-028 ред. 4 §1: отказ §4.1 или нарушение §5
     LIMIT_EXCEEDED = "LIMIT_EXCEEDED"  # T-028 ред. 4 §1: лимиты T-015 при доказанном прекращении
+    AUTH_FAILED = "AUTH_FAILED"  # T-030 §4: слот, вход, проверка или выход не соответствуют плану
+
+
+class SessionState(enum.StrEnum):
+    """`result.session_state` (T-030 §4): тестовая сессия GRAY_BOX; BLACK_BOX — null."""
+
+    NOT_OPENED = "NOT_OPENED"  # доказано: запрос входа не отправлялся
+    TERMINATED = "TERMINATED"  # контрольный запрос с прежними cookies получил ожидаемый отказ
+    NOT_TERMINATED = "NOT_TERMINATED"  # завершение сессии не доказано
 
 
 # Коды отказа (`ok: false`), допустимые для операции (контракт §4–§6); иной — нарушение протокола.
@@ -125,6 +134,7 @@ OP_ERRORS: dict[str, frozenset[ErrorCode]] = {
     },
     "status": _ADDRESSED_ERRORS,
     "stop": _ADDRESSED_ERRORS | {ErrorCode.CAPACITY_EXHAUSTED},
+    "revoke": _ADDRESSED_ERRORS | {ErrorCode.CAPACITY_EXHAUSTED},
     "result": _ADDRESSED_ERRORS | {ErrorCode.NOT_FINISHED},
     # ред. 4 §4: без `instance` в запросе — без INSTANCE_MISMATCH
     "observations": _COMMON_ERRORS
@@ -351,7 +361,9 @@ class Submit:
 
 @dataclass(frozen=True, slots=True)
 class Addressed:
-    """`status`, `stop`, `result` — адресованы экземпляру (§11.1)."""
+    """`status`, `stop`, `revoke`, `result` — адресованы экземпляру (§11.1). `revoke` (T-030 §4) —
+    остановка по отзыву области: ответ как у `stop`, но новых запросов к стенду нет, в том числе
+    для выхода из тестовой сессии; действует и после `stop`."""
 
     op: str
     instance: uuid.UUID
@@ -368,7 +380,7 @@ class ObservationsPage:
 
 
 Request = Ping | Quiesced | SealPending | Admit | Submit | Addressed | ObservationsPage
-ADDRESSED_OPS = frozenset({"status", "stop", "result"})
+ADDRESSED_OPS = frozenset({"status", "stop", "revoke", "result"})
 
 
 def _uuid(value: Any) -> uuid.UUID:
@@ -529,6 +541,7 @@ REPLY_FIELDS: dict[str, tuple[str, ...]] = {
     "submit": ("audit_id", "state", "duplicate", "tombstone", "ticket_id"),
     "status": ("audit_id", "state"),
     "stop": ("audit_id", "state", "tombstone"),
+    "revoke": ("audit_id", "state", "tombstone"),
     "result": (
         "audit_id",
         "state",
@@ -537,6 +550,7 @@ REPLY_FIELDS: dict[str, tuple[str, ...]] = {
         "steps_total",
         "steps_done",
         "observations",  # ред. 4 §3, §8.1
+        "session_state",  # T-030 §6
     ),
     "observations": ("audit_id", "page", "pages", "digest", "items"),  # ред. 4 §4
 }
@@ -626,7 +640,7 @@ def _check_result(f: dict[str, Any]) -> None:
     if not _is_int(total, 0, MAX_STEPS) or not _is_int(done, 0, MAX_STEPS) or done > total:
         raise _bad("result: steps")
     if state is State.UNKNOWN:
-        if outcome is not None or err is not None or total or done:
+        if outcome is not None or err is not None or total or done or f["session_state"]:
             raise _bad("result: unknown")
         return
     if state not in TERMINAL or outcome != state.value:
@@ -638,6 +652,9 @@ def _check_result(f: dict[str, Any]) -> None:
         raise _bad("result: error_code")
     if state is State.COMPLETED and not (total >= 1 and done == total):
         raise _bad("result: incomplete COMPLETED")  # выполнены все шаги плана
+    session = f["session_state"]
+    if session is not None and _member(session, SessionState) is None:
+        raise _bad("result: session_state")
     summary = f["observations"]
     if state is not State.COMPLETED:
         if summary is not None:
@@ -646,12 +663,13 @@ def _check_result(f: dict[str, Any]) -> None:
     if (
         not isinstance(summary, dict)
         or not _keys(summary, SUMMARY_FIELDS)
-        or summary["format"] != obs.FORMAT
+        or summary["format"] not in obs.FORMATS
+        or (summary["format"] == obs.FORMAT_V2) != (session is not None)  # GRAY_BOX ⇔ сессия
         or not _is_str(summary["plan_digest"], DIGEST_RE)
         or not _is_str(summary["engine_version"], ENGINE_RE)
         or summary["zap_version"] != obs.ZAP_VERSION
         or summary["steps"] != total
-        or not _is_int(summary["steps"], 1, obs.MAX_STEPS)
+        or not _is_int(summary["steps"], 1, obs.max_steps(session is not None))
         or not _is_int(summary["findings"], 0, obs.MAX_FINDINGS)
         or not _is_int(summary["pages"], 1, obs.MAX_PAGES)
         or not _is_str(summary["digest"], DIGEST_RE)
@@ -682,6 +700,7 @@ _CHECKS = {
     "submit": _check_submit,
     "status": lambda f: _state(f["state"]),
     "stop": _check_stop,
+    "revoke": _check_stop,
     "result": _check_result,
     "observations": _check_observations,
 }

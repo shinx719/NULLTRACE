@@ -109,12 +109,14 @@ def test_result_digest_depends_on_every_field() -> None:
         "steps_done": 2,
         "engine_version": "web-executor-0.2.0",
         "observations_digest": "sha256:" + "1" * 64,
+        "session_state": "TERMINATED",
     }
     seen = {s.result_digest(**base)}
     for key, value in base.items():
         changed = value + 1 if isinstance(value, int) else value[:-1] + "9"
         seen.add(s.result_digest(**{**base, key: changed}))
-    assert len(seen) == len(base) + 1
+    seen.add(s.result_digest(**{**base, "session_state": None}))  # BLACK_BOX
+    assert len(seen) == len(base) + 2
 
 
 def test_seal_pending_reply() -> None:

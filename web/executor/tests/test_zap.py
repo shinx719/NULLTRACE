@@ -200,6 +200,26 @@ def test_clean_session_unproven_when_traffic_still_recorded() -> None:
     assert "core/action/newSession" not in fz.paths()
 
 
+def _late_alert(fz: FakeZap) -> None:
+    """Ложный простой: находка последнего ответа появляется после второго чтения простоя."""
+
+    def late(f: FakeZap, path: str, _a: dict[str, str]) -> None:
+        if path == "pscan/view/currentTasks" and f.paths().count(path) == 2:
+            f.alerts.append(alert(9, 1))
+
+    fz.hooks.append(late)
+
+
+def test_clean_session_waits_for_late_alert_after_false_idle() -> None:
+    fz = FakeZap()
+    session(fz)
+    _late_alert(fz)
+    clock = Clock()
+    zap.clean_session(fz, clock.sleep)
+    assert fz.messages == [] and fz.alerts == []
+    assert clock.t == pytest.approx(3 * zap.SETTLE_S)  # лишний интервал ожидания, затем очистка
+
+
 def test_clean_session_unproven_on_late_record_in_new_session() -> None:
     fz = FakeZap()
     session(fz)

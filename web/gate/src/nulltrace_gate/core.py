@@ -27,6 +27,7 @@
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 import threading
 import time
@@ -47,6 +48,8 @@ MAX_RETAINED_STEPS = 8192  # шагов во всех хранимых прог�
 MAX_RUNS_PER_BOOT = 4096  # использованных run_id на загрузку gate
 LEDGER_PAGE = 200
 MAX_PATH = 2048
+AUTH_ACTIONS = ("login", "logout")  # T-030 §2: единственные действия с методом POST
+MAX_AUTH_BODY = 1024
 
 MANDATORY = frozenset(
     {
@@ -104,6 +107,12 @@ def valid_path(path: str) -> bool:
     )
 
 
+def body_mac(token: str, body: bytes) -> str:
+    """T-030 §2: HMAC-SHA256 тела с ключом-токеном разрешения. Обычный SHA-256 позволил бы
+    подбирать пароль по значению; токен случаен, одноразов и в учёт не попадает."""
+    return hmac.new(token.encode("ascii"), body, hashlib.sha256).hexdigest()
+
+
 class GateCore:
     def __init__(
         self,
@@ -118,7 +127,10 @@ class GateCore:
         runs_per_boot: int = MAX_RUNS_PER_BOOT,
         mandatory_capacity: int | None = None,
         max_retained_steps: int = MAX_RETAINED_STEPS,
+        auth_actions: dict[str, str] | None = None,
     ) -> None:
+        # Действие → путь из конфигурации области (T-030 §2); пусто — POST запрещён полностью.
+        self.auth_actions = dict(auth_actions or {})
         self.target, self.clock, self.ttl_s, self.op_ttl_s = target, clock, ttl_s, op_ttl_s
         self.max_steps, self.max_runs, self.max_deny_events = max_steps, max_runs, max_deny_events
         self.runs_per_boot, self.max_retained_steps = runs_per_boot, max_retained_steps
@@ -330,9 +342,21 @@ class GateCore:
             return result | self._view(run)
 
     def permit(
-        self, op_id: str, run_id: str, step: int, method: str, path: str, token_sha256: str
+        self,
+        op_id: str,
+        run_id: str,
+        step: int,
+        method: str,
+        path: str,
+        token_sha256: str,
+        auth: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
+        """`auth` (T-030 §2) — только для POST: `action`, `body_len`, `body_mac`. Путь — из
+        `auth_actions`; за прогон не более одного `login` и одного `logout`, `logout` — только
+        после допуска `login`."""
         body = {"step": step, "method": method, "path": path, "token_sha256": token_sha256}
+        if auth is not None:
+            body["auth"] = auth
         with self.lock:
             run = self._run(run_id)
             self._expire()
@@ -352,12 +376,16 @@ class GateCore:
                 for p in self.permits.values()
             ):
                 raise GateError(409, "permit-open")
-            if (
-                method not in ("GET", "HEAD")
-                or not valid_path(path)
-                or token_sha256 in self.by_token
-            ):
+            action = auth["action"] if auth is not None else None
+            allowed = (
+                method in ("GET", "HEAD")
+                if action is None
+                else method == "POST" and self.auth_actions.get(action) == path
+            )
+            if not allowed or not valid_path(path) or token_sha256 in self.by_token:
                 raise GateError(400, "bad-permit")
+            if action is not None:
+                self._auth_order(run, action)
             self._reserve(run, STEP_EVENTS)  # всё обязательное шага — заранее
             self.permit_seq += 1
             pid = f"p{self.permit_seq}"
@@ -370,6 +398,7 @@ class GateCore:
                 "state": "ISSUED",
                 "issued_at": self.clock(),
                 "phase": "issued",
+                "auth": dict(auth) if auth is not None else None,
             }
             self.by_token[token_sha256] = pid
             run["steps"][step] = pid
@@ -382,10 +411,23 @@ class GateCore:
                 method=method,
                 path_sha256=sha256_hex(path),
                 ttl_ms=int(self.ttl_s * 1000),
+                **({"action": action} if action is not None else {}),
             )
             result = {"permit_id": pid}
             self._remember(run, op_id, "permit", body, result)
             return result | self._permit_view(pid)
+
+    def _auth_order(self, run: dict[str, Any], action: str) -> None:
+        """REQ-113 на стороне gate: разрешение действия выдаётся один раз за прогон."""
+        used = {
+            p["auth"]["action"]: p["phase"]
+            for pid in run["steps"].values()
+            if (p := self.permits[pid])["auth"] is not None
+        }
+        if action in used:
+            raise GateError(409, "auth-used")
+        if action == "logout" and used.get("login", "issued") == "issued":
+            raise GateError(409, "auth-order")
 
     def _permit_view(self, pid: str) -> dict[str, Any]:
         p = self.permits[pid]
@@ -499,14 +541,23 @@ class GateCore:
             self.unbound["total"] += 1
 
     def admit(
-        self, token: str, method: str, url: str, *, conn: int = 0, bad: str | None = None
+        self,
+        token: str,
+        method: str,
+        url: str,
+        *,
+        conn: int = 0,
+        bad: str | None = None,
+        content: bytes = b"",
     ) -> str:
         """Допуск к соединению: расходует разрешение под блокировкой; иначе `GateError(403,
         причина)`.
 
         `bad` — причина отказа разбора запроса (`bad-request`, `body-or-pipeline`): запрос с
         токеном разрешения,
-        который нельзя передать стенду, расходует разрешение (ISSUED → DENIED, fail-closed)."""
+        который нельзя передать стенду, расходует разрешение (ISSUED → DENIED, fail-closed).
+        `content` — тело запроса: у действия аутентификации совпадают длина и `body_mac`, у
+        остальных разрешений тела нет (T-030 §2)."""
         sha = sha256_hex(token)
         with self.lock:
             self._expire()
@@ -527,6 +578,7 @@ class GateCore:
                 or bad is not None
                 or method != p["method"]
                 or url != p["url"]
+                or not self._content_ok(p["auth"], token, content)
             ):
                 why = "run-closed" if run["state"] != "OPEN" else bad or "permit-mismatch"
                 p["state"] = "DENIED"  # расходование до соединения — fail-closed
@@ -546,6 +598,14 @@ class GateCore:
             age_ms = int((self.clock() - p["issued_at"]) * 1000)
             self._mandatory(run, "admit", permit_id=pid, conn=conn, age_ms=age_ms)
             return pid
+
+    @staticmethod
+    def _content_ok(auth: dict[str, Any] | None, token: str, content: bytes) -> bool:
+        if auth is None:
+            return not content
+        return len(content) == auth["body_len"] and hmac.compare_digest(
+            body_mac(token, content), auth["body_mac"]
+        )
 
     def _data(self, pid: str, ev: str, **kw: Any) -> None:
         p = self.permits[pid]

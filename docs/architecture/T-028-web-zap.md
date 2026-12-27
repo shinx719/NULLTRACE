@@ -2286,7 +2286,7 @@ Docker socket исполнителю не передаётся, отдельно
 *Файл* `<область>.seal.json` (`nulltrace_webcore.seal`, строгий разбор, атомарная публикация). Привязка: `area`,
 `stand_id`, `instance`, `audit_id`, `ticket_digest` (SHA-256 файла билета), `attestation_digest`, `identity_digest`
 (`fingerprint_digest`: Id, образы, StartedAt, сети, IP, MAC), `gate_boot`, `run_id`, `result_digest` (итог, шаги, план,
-версия движка, digest снимка наблюдений). Кроме неё: `observed_from_ms`/`observed_to_ms`, `verdict` PASS|FAIL,
+версия движка, digest снимка наблюдений; для GRAY_BOX — ещё `session_state`, T-030). Кроме неё: `observed_from_ms`/`observed_to_ms`, `verdict` PASS|FAIL,
 `reason`, `issued_at`, `expires_at` (≤ 120 с).
 
 *Непрерывность.* История `docker events --since` непригодна: буфер демона ограничен (около 256 событий; healthcheck

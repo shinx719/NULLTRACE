@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Общие функции сквозных проверок режима web (T-027, T-028): web-mode-check.sh, web-zap-negative-check.sh.
 # Подключается через `source`; ожидает переменные API, AC, TMPD, FAILS вызывающего скрипта.
+STAND="${STAND:-catalog}"  # стенд сценария: catalog (по умолчанию) | helpdesk
 
 # --- итоги проверок --------------------------------------------------------------------------------------------------
 ok() { echo "OK:   $*"; }
@@ -19,24 +20,24 @@ wait_final() {  # аудит, [предел, с; 60] → «СТАТУС КОД»
   local i s; for i in $(seq 1 $(( ${2:-60} * 2 ))); do s="$(audit_state "$1")"; [[ "${s}" == RUNNING* ]] || { echo "${s}"; return; }; sleep 0.5; done
   echo "TIMEOUT"
 }
-core_digest() {  # route_set|plan, route_id... — digest по ядру (web/core) для манифеста catalog
-  python3 -I - "$@" <<'PY'
+core_digest() {  # route_set|plan, route_id... — digest по ядру (web/core) для манифеста стенда ${STAND}
+  python3 -I - "${STAND}" "$@" <<'PY'
 import sys
 sys.path.insert(0, "web/core/src")
 from nulltrace_webcore.manifest import load_file
 from nulltrace_webcore.plan import resolve_routes, route_set_digest
-m = load_file("web/stands/catalog/manifest.json")
-print(route_set_digest(resolve_routes(m, sys.argv[2:])))
+m = load_file(f"web/stands/{sys.argv[1]}/manifest.json")
+print(route_set_digest(resolve_routes(m, sys.argv[3:])))
 PY
 }
 approved_target() {  # маршруты... → id цели с утверждённой ревизией (через arm admit)
   local routes target rev code
   routes="$(printf '"%s",' "$@")"; routes="[${routes%,}]"
-  code="$(call POST /v1/targets "{\"name\":\"web-mode-$(date +%s%N)\",\"target_type\":\"WEB_APPLICATION\",\"stand_id\":\"catalog\",\"route_ids\":${routes},\"declaration\":true}")"
+  code="$(call POST /v1/targets "{\"name\":\"web-mode-$(date +%s%N)\",\"target_type\":\"WEB_APPLICATION\",\"stand_id\":\"${STAND}\",\"route_ids\":${routes},\"declaration\":true}")"
   [ "${code}" = 201 ] || { echo "register ${code}" >&2; return 1; }
   target="$(field 'd["id"]')"
   call GET "/v1/targets/${target}/revisions" >/dev/null; rev="$(field 'd[0]["id"]')"
-  "${AC[@]}" arm catalog admit "${rev}" "$(core_digest route_set "$@")" >/dev/null || { echo "arm admit" >&2; return 1; }
+  "${AC[@]}" arm "${STAND}" admit "${rev}" "$(core_digest route_set "$@")" >/dev/null || { echo "arm admit" >&2; return 1; }
   code="$(call POST "/v1/targets/${target}/revisions/${rev}/approve")"
   [ "${code}" = 200 ] || { echo "approve ${code}" >&2; return 1; }
   echo "${target}"
@@ -44,11 +45,11 @@ approved_target() {  # маршруты... → id цели с утверждён
 new_audit() { call POST /v1/audits "{\"target_id\":\"$1\",\"mode\":\"BLACK_BOX\"}" >/dev/null; field 'd["id"]'; }
 arm_audit() {  # аудит → билет execute по plan_digest плана аудита
   call GET "/v1/audits/$1/plan" >/dev/null
-  "${AC[@]}" arm catalog execute "$1" "$(field 'd["plan_digest"]')" >/dev/null
+  "${AC[@]}" arm "${STAND}" execute "$1" "$(field 'd["plan_digest"]')" >/dev/null
 }
 # Печать области area-seal/1 (T-028 §28.7.14): ждёт конца прогона и выпускает её; без неё COMPLETED не бывает. Код —
 # seal (2 — задание не ждёт печати: завершилось без COMPLETED); вывод — ${TMPD}/seal.
-seal_audit() { "${AC[@]}" seal catalog "$1" >"${TMPD}/seal" 2>&1; }
+seal_audit() { "${AC[@]}" seal "${STAND}" "$1" >"${TMPD}/seal" 2>&1; }
 sealed_ok() {  # аудит — печать выпущена и принята; иначе — провал с причиной
   seal_audit "$1" || fail "seal: $(tail -n 1 "${TMPD}/seal")"
 }
@@ -81,7 +82,7 @@ wait_hits() {  # область, число запросов (≥) — ожид�
   local i; for i in $(seq 1 50); do [ "$(hits "$1")" -ge "$2" ] && return 0; sleep 0.1; done; return 1
 }
 wait_stand() {
-  local i; for i in $(seq 1 $(( $2 * 10 ))); do stand_log catalog | grep -q -- "$1" && return 0; sleep 0.1; done; return 1
+  local i; for i in $(seq 1 $(( $2 * 10 ))); do stand_log "${STAND}" | grep -q -- "$1" && return 0; sleep 0.1; done; return 1
 }
 diag() {  # область — хвосты журналов стенда, исполнителя и web-zap (синтетические данные) для разбора провала
   local role

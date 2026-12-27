@@ -15,6 +15,7 @@ from typing import Any
 import pytest
 from nulltrace_webcore import observations as obs
 from nulltrace_webcore import protocol as p
+from nulltrace_webcore.stopsignal import StopSignal
 
 from nulltrace_webexec.dispatch import handle_raw
 from nulltrace_webexec.engine import (
@@ -205,6 +206,7 @@ def test_submit_runs_once_and_completes() -> None:
         "steps_total": 2,
         "steps_done": 2,
         "observations": snap_for(job).summary(),
+        "session_state": None,
     }
     assert runner.started == [job.audit_id]
 
@@ -392,7 +394,7 @@ def test_admit_creates_no_job_record() -> None:
 # --- адресация экземпляру (§11.1) --------------------------------------------------------------
 
 
-@pytest.mark.parametrize("name", ["status", "stop", "result"])
+@pytest.mark.parametrize("name", ["status", "stop", "revoke", "result"])
 def test_foreign_instance_does_nothing(name: str) -> None:
     engine, runner = engine_with()
     audit = uuid.uuid4()
@@ -779,6 +781,7 @@ def test_stop_after_some_routes_reports_actual_counters() -> None:
         "steps_total": 4,
         "steps_done": 2,
         "observations": None,
+        "session_state": None,
     }
 
 
@@ -962,3 +965,73 @@ def test_observations_frame_carries_no_raw_http_data() -> None:
     frame = json.loads(raw_page(engine, job.audit_id, 0))
     assert set(frame) == {"v", "ok", "instance", "audit_id", "page", "pages", "digest", "items"}
     assert all(set(i) in (obs.STEP_KEYS, obs.FINDING_KEYS) for i in frame["items"])
+
+
+# --- GRAY_BOX и отзыв области (T-030) ---------------------------------------------------------
+
+
+def gray_report(job: p.Job, session: p.SessionState | None, fmt: str = obs.FORMAT_V2) -> RunReport:
+    """COMPLETED GRAY_BOX: четыре действия и маршруты задания."""
+    roles = list(obs.AUTH_METHODS.items())
+    n = len(job.route_ids)
+    steps = [
+        *(obs.step_item_v2(i, r, None, m, "/a", 200, None) for i, (r, m) in enumerate(roles[:2])),
+        *(
+            obs.step_item_v2(i + 2, "ROUTE", rid, "GET", f"/{rid}", 200, None)
+            for i, rid in enumerate(job.route_ids)
+        ),
+        *(
+            obs.step_item_v2(i + n + 2, r, None, m, "/a", 200, None)
+            for i, (r, m) in enumerate(roles[2:])
+        ),
+    ]
+    header = obs.Header(job.audit_id, job.plan_digest, ENGINE, format=fmt)
+    snapshot = obs.build(header, steps, [])
+    return RunReport(p.State.COMPLETED, None, n + 4, n + 4, snapshot, session=session)
+
+
+def gray_result(session: p.SessionState | None) -> dict[str, Any]:
+    job = make_job(mode=p.Mode.GRAY_BOX, secret_slot="slot")  # noqa: S106
+    cfg = EngineConfig("catalog", ("web-policy/1",), ENGINE, 10, seal=sealed)
+    engine = WebEngine(cfg, FakeGate(), lambda *_: gray_report(job, session))
+    submit(engine, job)
+    assert engine.wait_idle(TIMEOUT)
+    return op(engine, "result", job.audit_id).fields
+
+
+def test_gray_result_carries_session_state() -> None:
+    fields = gray_result(p.SessionState.NOT_TERMINATED)
+    assert (fields["state"], fields["steps_total"]) == ("COMPLETED", 6)
+    assert fields["session_state"] == "NOT_TERMINATED"
+    assert fields["observations"]["format"] == "nulltrace-obs/2"
+
+
+def test_gray_result_without_session_state_is_refused() -> None:
+    fields = gray_result(None)
+    assert (fields["state"], fields["error_code"]) == ("FAILED", "INTERNAL")
+    assert fields["session_state"] == "NOT_TERMINATED"  # не доказано
+
+
+def test_revoke_after_stop_reaches_the_run() -> None:
+    seen: list[tuple[bool, bool]] = []
+    stopping, revoked = threading.Event(), threading.Event()
+
+    def runner(job: p.Job, _t: Ticket, stop: threading.Event, _p: Any) -> RunReport:
+        assert isinstance(stop, StopSignal)
+        assert stop.wait(TIMEOUT)
+        seen.append((stop.is_set(), stop.revoked.is_set()))
+        stopping.set()
+        assert stop.revoked.wait(TIMEOUT)
+        revoked.set()
+        return RunReport(p.State.STOPPED, None, 2, 0)
+
+    cfg = EngineConfig("catalog", ("web-policy/1",), ENGINE, 10, seal=sealed)
+    engine = WebEngine(cfg, FakeGate(), runner)
+    job = make_job()
+    submit(engine, job)
+    op(engine, "stop", job.audit_id)
+    assert stopping.wait(TIMEOUT)
+    assert op(engine, "revoke", job.audit_id).fields["state"] == "STOPPING"
+    assert revoked.wait(TIMEOUT) and engine.wait_idle(TIMEOUT)
+    assert seen == [(True, False)]
+    assert op(engine, "revoke", job.audit_id).fields["state"] == "STOPPED"

@@ -66,9 +66,13 @@ def proxied(
     close: bool = True,
     locations: Sequence[str] = (),
     url: str | None = None,
+    cookie: str | None = None,
+    body: str = "",
 ) -> dict[str, Any]:
     """Запись прокси (`type` = 1): запрос исполнителя в абсолютной форме, `Host` переписан ZAP."""
     headers = [f"Host: {host}", "User-Agent: nulltrace-web-executor/0.2.0", "Accept: */*"]
+    if cookie is not None:
+        headers.append(f"Cookie: {cookie}")
     if close:
         headers.append("Connection: close")
     return message(
@@ -77,6 +81,7 @@ def proxied(
         request_headers=headers,
         status_line=f"HTTP/1.1 {status} X",
         response_headers=["Content-Length: 2", *(f"Location: {v}" for v in locations)],
+        request_body=body,
     )
 
 
@@ -176,6 +181,9 @@ class FakeZap:
             return {key: items[start - 1 : start - 1 + count]}
         if path == "core/action/newSession":
             self.messages, self.alerts = [], []
+            return OK
+        if path == "alert/action/deleteAllAlerts":
+            self.alerts = []
             return OK
         if path == "pscan/action/clearQueue":
             self.queue = 0

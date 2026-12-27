@@ -258,6 +258,8 @@ class ManifestAuth:
     verify: AuthAction
     logout: AuthAction
     post_logout_verify: AuthAction
+    username_field: str
+    password_field: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -298,6 +300,8 @@ def parse(doc: Any) -> StandManifest:
             verify=_action(auth["verify"]),
             logout=_action(auth["logout"]),
             post_logout_verify=_action(auth["post_logout_verify"]),
+            username_field=auth["form_fields"]["username"],
+            password_field=auth["form_fields"]["password"],
         ),
     )
 

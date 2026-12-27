@@ -69,6 +69,27 @@ def read_head(
         data += chunk
 
 
+def read_body(sock: socket.socket, extra: bytes, size: int, deadline: float) -> bytes:
+    """Ровно `size` байт тела (часть уже получена с заголовком). Лишние байты, срок, конец потока
+    или сброс — `RequestError`."""
+    data = extra
+    while len(data) < size:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise RequestError("body-or-pipeline")
+        sock.settimeout(left)
+        try:
+            chunk = sock.recv(size - len(data))
+        except OSError:
+            raise RequestError("body-or-pipeline") from None
+        if not chunk:
+            raise RequestError("body-or-pipeline")
+        data += chunk
+    if len(data) != size:
+        raise RequestError("body-or-pipeline")
+    return data
+
+
 def parse_request(head: bytes, extra: bytes) -> Request:
     text = head.decode("latin-1")
     if "\n" in text.replace("\r\n", "") or "\r" in text.replace("\r\n", ""):

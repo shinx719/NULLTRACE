@@ -1,4 +1,5 @@
-"""Снимок наблюдений `nulltrace-obs/1` (T-028 §7; контракт v2 ред. 4 §2, §5, §8).
+"""Снимок наблюдений `nulltrace-obs/1` (T-028 §7; контракт v2 ред. 4 §2, §5, §8) и `nulltrace-obs/2`
+(T-030 §6: GRAY_BOX — шаги `AUTH_*` и роль шага `rl`; BLACK_BOX остаётся на `/1` теми же байтами).
 
 Один модуль для обеих сторон:
 
@@ -27,9 +28,19 @@ from typing import Any
 
 from nulltrace_webcore.manifest import ID_RE, ManifestError, parse_template
 
-FORMAT = "nulltrace-obs/1"
+FORMAT = "nulltrace-obs/1"  # BLACK_BOX: `i` — номер среди шагов ROUTE
+FORMAT_V2 = "nulltrace-obs/2"  # GRAY_BOX: `i` — номер шага всего плана, есть роль `rl`
+FORMATS = frozenset({FORMAT, FORMAT_V2})
 ZAP_VERSION = "2.17.1"  # ред. 4 §8.1: единственная допустимая версия ZAP
 MAX_STEPS = 200  # = шагов плана (MAX_ROUTES)
+MAX_STEPS_V2 = 204  # маршруты и четыре действия аутентификации
+ROUTE = "ROUTE"
+AUTH_METHODS = {  # роль `AUTH_*` → единственный допустимый метод (web-stand/1)
+    "AUTH_LOGIN": "POST",
+    "AUTH_VERIFY": "GET",
+    "AUTH_LOGOUT": "POST",
+    "AUTH_POST_LOGOUT_VERIFY": "GET",
+}
 MAX_FINDINGS = 5000  # T-015
 MAX_ITEM_BYTES = 1024
 MAX_PAGE_BYTES = 12288  # сумма (длина элемента + 1) на странице
@@ -42,6 +53,7 @@ RISK = {"INFO": 0, "LOW": 1, "MEDIUM": 2, "HIGH": 3}  # `rk`
 CONFIDENCE = {"LOW": 1, "MEDIUM": 2, "HIGH": 3, "CONFIRMED": 4}  # `cf`
 ALERT_REF_RE = re.compile(r"[0-9]{1,6}(-[0-9]{1,3})?")
 STEP_KEYS = frozenset({"t", "i", "rid", "m", "tp", "s", "rd"})
+STEP_KEYS_V2 = STEP_KEYS | {"rl"}
 FINDING_KEYS = frozenset({"t", "i", "r", "pl", "rk", "cf", "cwe"})
 
 
@@ -74,20 +86,36 @@ def _step_ok(item: dict[str, Any]) -> bool:
     if not _is_int(status, 200, 599) or status == 504:
         return False
     redirect_ok = rd in REDIRECTS if 300 <= status <= 399 else rd is None
+    role = item.get("rl", ROUTE)  # `/1` роли не содержит: все шаги — ROUTE
+    if role == ROUTE:
+        kind_ok = (
+            isinstance(item["rid"], str)
+            and ID_RE.fullmatch(item["rid"]) is not None
+            and item["m"] in METHODS
+        )
+    else:
+        kind_ok = (
+            isinstance(role, str)
+            and role in AUTH_METHODS
+            and item["rid"] is None
+            and item["m"] == AUTH_METHODS[role]
+        )
     return (
         redirect_ok
-        and _is_int(item["i"], 0, MAX_STEPS - 1)
-        and isinstance(item["rid"], str)
-        and ID_RE.fullmatch(item["rid"]) is not None
-        and item["m"] in METHODS
+        and kind_ok
+        and _is_int(item["i"], 0, max_steps("rl" in item) - 1)
         and _template_ok(item["tp"])
     )
 
 
-def _finding_ok(item: dict[str, Any]) -> bool:
+def max_steps(v2: bool) -> int:
+    return MAX_STEPS_V2 if v2 else MAX_STEPS
+
+
+def _finding_ok(item: dict[str, Any], limit: int) -> bool:
     ref, plugin, cwe = item["r"], item["pl"], item["cwe"]
     return (
-        _is_int(item["i"], 0, MAX_STEPS - 1)
+        _is_int(item["i"], 0, limit - 1)
         and isinstance(ref, str)
         and ALERT_REF_RE.fullmatch(ref) is not None
         and _is_int(plugin, 0, 999999)
@@ -105,15 +133,22 @@ def canonical_item(item: dict[str, Any]) -> bytes:
     )
 
 
-def check_item(item: Any) -> bytes:
-    """Элемент по схеме §2 → каноническая форма ≤ 1 024 байт; иначе `ObservationsError`."""
+def check_item(item: Any, fmt: str | None = None) -> bytes:
+    """Элемент по схеме §2 → каноническая форма ≤ 1 024 байт; иначе `ObservationsError`.
+
+    `fmt` — формат снимка; None — любой из известных (кадр ответа `observations` формата не несёт,
+    точную сверку выполняет `verify` по заголовку)."""
+    if fmt is not None and fmt not in FORMATS:
+        raise ObservationsError("item: format")
     if not isinstance(item, dict):
         raise ObservationsError("item: not an object")
     kind = item.get("t")
     if kind == "S":
-        ok = set(item) == STEP_KEYS and _step_ok(item)
+        schemas = {FORMAT: (STEP_KEYS,), FORMAT_V2: (STEP_KEYS_V2,)}
+        allowed = schemas[fmt] if fmt is not None else (STEP_KEYS, STEP_KEYS_V2)
+        ok = any(set(item) == keys for keys in allowed) and _step_ok(item)
     elif kind == "F":
-        ok = set(item) == FINDING_KEYS and _finding_ok(item)
+        ok = set(item) == FINDING_KEYS and _finding_ok(item, max_steps(fmt != FORMAT))
     else:
         ok = False
     if not ok:
@@ -134,6 +169,21 @@ def step_item(
     i: int, rid: str, method: str, template: str, status: int, rd: str | None
 ) -> dict[str, Any]:
     return {"t": "S", "i": i, "rid": rid, "m": method, "tp": template, "s": status, "rd": rd}
+
+
+def step_item_v2(
+    i: int, role: str, rid: str | None, method: str, template: str, status: int, rd: str | None
+) -> dict[str, Any]:
+    return {
+        "t": "S",
+        "i": i,
+        "rl": role,
+        "rid": rid,
+        "m": method,
+        "tp": template,
+        "s": status,
+        "rd": rd,
+    }
 
 
 def finding_item(
@@ -164,13 +214,14 @@ class Header:
     plan_digest: str
     engine_version: str
     zap_version: str = ZAP_VERSION
+    format: str = FORMAT
 
     def canonical(self) -> bytes:
         return canonical_item(
             {
                 "audit_id": str(self.audit_id),
                 "engine_version": self.engine_version,
-                "format": FORMAT,
+                "format": self.format,
                 "plan_digest": self.plan_digest,
                 "zap_version": self.zap_version,
             }
@@ -219,10 +270,11 @@ class Summary:
     findings: int
     pages: int
     digest: str
+    format: str = FORMAT
 
     def to_json(self) -> dict[str, Any]:
         return {
-            "format": FORMAT,
+            "format": self.format,
             "plan_digest": self.plan_digest,
             "engine_version": self.engine_version,
             "zap_version": self.zap_version,
@@ -253,6 +305,7 @@ class Snapshot:
             self.findings,
             len(self.pages),
             self.digest,
+            h.format,
         )
 
     def summary(self) -> dict[str, Any]:
@@ -271,14 +324,14 @@ def build(
     `F` упорядочиваются канонически (совпадающие сохраняются подряд). Нарушение —
     `ObservationsError`, лимиты — `ObservationsLimitError`."""
     n = len(steps)
-    if not 1 <= n <= MAX_STEPS:
+    if not 1 <= n <= max_steps(header.format != FORMAT):
         raise ObservationsError("steps count")
     if len(findings) > MAX_FINDINGS:
         raise ObservationsLimitError("findings")
-    items = [check_item(s) for s in steps]
+    items = [check_item(s, header.format) for s in steps]
     if [s["i"] for s in steps] != list(range(n)):
         raise ObservationsError("steps order")
-    checked = [(check_item(f), f) for f in findings]
+    checked = [(check_item(f, header.format), f) for f in findings]
     if any(f["i"] >= n for _, f in checked):
         raise ObservationsError("finding step")
     items += [data for data, _ in sorted(checked, key=lambda pair: finding_key(pair[1]))]
@@ -288,11 +341,11 @@ def build(
 # --- проверка клиента -----------------------------------------------------------------------------
 
 
-def check_page(items: Any) -> tuple[bytes, ...]:
+def check_page(items: Any, fmt: str | None = None) -> tuple[bytes, ...]:
     """Страница ответа `observations`: непустой список элементов по схеме, байты ≤ 12 288."""
     if not isinstance(items, list) or not items:
         raise ObservationsError("page: empty")
-    out = tuple(check_item(item) for item in items)
+    out = tuple(check_item(item, fmt) for item in items)
     if sum(len(data) + 1 for data in out) > MAX_PAGE_BYTES:
         raise ObservationsError("page: too large")
     return out
@@ -307,7 +360,7 @@ def verify(
     (`rid`, `m`, `tp` шага `i` — сохранённый `AuditPlan`) — у вызывающего (backend, шаг 5)."""
     if not 1 <= len(pages) <= MAX_PAGES:
         raise ObservationsError("pages count")
-    encoded = [check_page(list(page)) for page in pages]
+    encoded = [check_page(list(page), header.format) for page in pages]
     for p in range(len(encoded) - 1):  # §8.4: первый элемент следующей страницы не помещался
         used = sum(len(data) + 1 for data in encoded[p])
         if used + len(encoded[p + 1][0]) + 1 <= MAX_PAGE_BYTES:

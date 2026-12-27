@@ -294,6 +294,7 @@ def test_summary_api(app: tuple[TestClient, AnalysisRunner]) -> None:
         "engine_version": "zap/2.17.1 pscan/0.6.0 pscanrules/79.0.0",
         "scenario_version": summary["scenario_version"],
         "normalization_version": NORMALIZATION_VERSION,
+        "session_state": None,
         "http_observations": 12,
         "unique_endpoints": 11,
         "observations_by_class": {"SUCCESS": 9, "REDIRECT": 2, "ACCESS_DENIED": 1, "OTHER": 0},

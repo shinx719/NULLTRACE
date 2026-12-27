@@ -53,6 +53,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 
+from nulltrace_webcore.stopsignal import StopSignal
 from sqlalchemy import CursorResult, insert, select, update
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -72,6 +73,7 @@ from nulltrace.core.errors import AUDIT_RESULT_CODES, AppError, ErrorCode
 from nulltrace.db.engine import session_scope
 from nulltrace.db.models import (
     Audit,
+    AuditMode,
     AuditPlan,
     AuditStatus,
     Base,
@@ -80,7 +82,9 @@ from nulltrace.db.models import (
     FindingOccurrence,
     ScopePolicyRevision,
     ScopeStatus,
+    SessionState,
     WebObservationSnapshot,
+    WebSessionOutcome,
     WebStepObservation,
 )
 from nulltrace.db.types import finish_time_expr, utcnow
@@ -107,7 +111,7 @@ class CancelOutcome(enum.StrEnum):
 @dataclass
 class _ActiveRun:
     audit_id: uuid.UUID
-    stop: threading.Event = field(default_factory=threading.Event)
+    stop: StopSignal = field(default_factory=StopSignal)
     reason: StopReason | None = None
     launched: bool = False
     done: bool = False
@@ -191,6 +195,8 @@ class AuditRunner:
         self.before_final_commit: Callable[[uuid.UUID], None] | None = None
         # Аудиты, итог которых в транзакции заменён на SCOPE_REVOKED (для журнала итога).
         self._revoked_on_final: set[uuid.UUID] = set()
+        # Состояние тестовой сессии GRAY_BOX для транзакции итога (T-030); BLACK_BOX — нет записи.
+        self._sessions: dict[uuid.UUID, SessionState] = {}
 
     # --- состояние ----------------------------------------------------------------------------
 
@@ -277,10 +283,12 @@ class AuditRunner:
                 return CancelOutcome.NOT_ACTIVE
             if run.reason is StopReason.SCOPE_REVOKED:
                 return CancelOutcome.ACCEPTED
-            if run.done or run.finalizing or run.reason is not None:
+            if run.done or run.finalizing:
+                return CancelOutcome.TOO_LATE
+            run.stop.revoke()  # T-030 §4: и после отмены — новых запросов к стенду нет
+            if run.reason is not None:
                 return CancelOutcome.TOO_LATE
             run.reason = StopReason.SCOPE_REVOKED
-            run.stop.set()
             return CancelOutcome.ACCEPTED
 
     def is_cancel_requested(self, audit_id: uuid.UUID) -> bool:
@@ -355,6 +363,7 @@ class AuditRunner:
                 run.done = True
                 run.finalizing = True
             log.info("audit %s: executor not started (%s)", job.audit_id, preempted.error_code)
+            self._set_session(job, SessionState.NOT_OPENED)
             hook = self.before_finalize
             if hook is not None:
                 hook(job.audit_id)
@@ -385,6 +394,7 @@ class AuditRunner:
             with self._lock:
                 run.finalizing = True
             fin = Finalization(AuditStatus.FAILED, ErrorCode.EXECUTOR_START_FAILED)
+            self._set_session(job, SessionState.NOT_OPENED)
             self._complete(job.audit_id, fin, None)
             return
 
@@ -402,6 +412,8 @@ class AuditRunner:
             run.finalizing = True
             reason = run.reason
         result = outcome.get("result")
+        session = result.session_state if isinstance(result, ExecutionResult) else None
+        self._set_session(job, session or SessionState.NOT_TERMINATED)
         fin = decide_final_state(
             reason,
             result if isinstance(result, ExecutionResult) else None,
@@ -435,6 +447,11 @@ class AuditRunner:
         )
         self._complete(job.audit_id, fin, engine_version, observations, allowed)
 
+    def _set_session(self, job: ExecutionJob | WebExecutionJob, state: SessionState) -> None:
+        if isinstance(job, WebExecutionJob) and job.mode is AuditMode.GRAY_BOX:
+            with self._lock:
+                self._sessions[job.audit_id] = state
+
     def _complete(
         self,
         audit_id: uuid.UUID,
@@ -447,6 +464,7 @@ class AuditRunner:
             with self._lock:
                 revoked = audit_id in self._revoked_on_final
                 self._revoked_on_final.discard(audit_id)
+                self._sessions.pop(audit_id, None)
             # Журнал сообщает сохранённый итог: в транзакции он мог быть заменён отзывом.
             stored = Finalization(AuditStatus.FAILED, ErrorCode.SCOPE_REVOKED) if revoked else fin
             log.info("audit %s finished: %s %s", audit_id, stored.status, stored.error_code or "")
@@ -470,12 +488,17 @@ class AuditRunner:
         ревизия плана REVOKED, итог FAILED/SCOPE_REVOKED, наблюдения не записываются.
         Возвращает rowcount после успешного commit.
         """
+        with self._lock:
+            session = self._sessions.get(audit_id)
         with session_scope(self._factory) as s:
             revoked = s.execute(revoked_final_update(audit_id, self._clock()))
             if not isinstance(revoked, CursorResult):  # pragma: no cover
                 raise TypeError("unexpected result type")
             if revoked.rowcount == 1:
                 log.info("audit %s: scope revoked before final commit", audit_id)
+                if session is not None:
+                    s.add(WebSessionOutcome(audit_id=audit_id, session_state=session))
+                    s.flush()
                 self._before_final_commit(audit_id)
                 with self._lock:
                     self._revoked_on_final.add(audit_id)
@@ -489,6 +512,9 @@ class AuditRunner:
             if not isinstance(result, CursorResult):  # pragma: no cover
                 raise TypeError("unexpected result type")
             rowcount = result.rowcount
+            if rowcount == 1 and session is not None:
+                s.add(WebSessionOutcome(audit_id=audit_id, session_state=session))
+                s.flush()
             if rowcount == 1 and rows is not None:
                 for table, table_rows in rows:
                     if table_rows:

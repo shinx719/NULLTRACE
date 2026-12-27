@@ -39,6 +39,7 @@ from nulltrace_webcore.protocol import (
     Admit,
     ErrorCode,
     Job,
+    Mode,
     ObservationsPage,
     Ping,
     ProtocolError,
@@ -47,10 +48,12 @@ from nulltrace_webcore.protocol import (
     Request,
     ResultError,
     SealPending,
+    SessionState,
     State,
     Submit,
 )
 from nulltrace_webcore.seal import SealBinding
+from nulltrace_webcore.stopsignal import StopSignal
 
 # Только для проверки типов: во время выполнения движок не зависит от модуля стенда (review #8).
 if TYPE_CHECKING:
@@ -72,6 +75,7 @@ class RunReport:
     snapshot: obs.Snapshot | None = None  # только при COMPLETED (ред. 4 §5)
     # прогон gate: привязка печати (§28.7.14); в сравнении итогов не участвует (случайный)
     run_id: str | None = field(default=None, compare=False)
+    session: SessionState | None = None  # T-030 §4: только GRAY_BOX и всегда у него
 
 
 @dataclass(frozen=True, slots=True)
@@ -175,10 +179,12 @@ class Record:
     steps_total: int = 0
     steps_done: int = 0
     error: ResultError | None = None
-    stop: threading.Event | None = None
+    stop: StopSignal | None = None
     thread: threading.Thread | None = None
     unproven: bool = False  # Q16: остановка не доказана — `STOPPING` до конца процесса
     summary: obs.Summary | None = None  # `result.observations` при COMPLETED (ред. 4 §8.1)
+    gray: bool = False
+    session: SessionState | None = None  # `result.session_state` (T-030 §4); BLACK_BOX — None
 
     @property
     def tombstone(self) -> bool:
@@ -244,8 +250,8 @@ class WebEngine:
             return self.submit(request.job)
         if request.op == "status":
             return self.status(request.audit_id)
-        if request.op == "stop":
-            return self.stop(request.audit_id)
+        if request.op in ("stop", "revoke"):
+            return self.stop(request.audit_id, revoke=request.op == "revoke")
         return self.result(request.audit_id)
 
     def ping(self) -> dict[str, Any]:
@@ -310,7 +316,8 @@ class WebEngine:
                 digest=digest,
                 state=State.RUNNING,
                 steps_total=expected_steps(job),
-                stop=threading.Event(),
+                stop=StopSignal(),
+                gray=job.mode is Mode.GRAY_BOX,
             )
             record.thread = threading.Thread(
                 target=self._run,
@@ -339,7 +346,9 @@ class WebEngine:
             state = record.state if record is not None else State.UNKNOWN
         return {"audit_id": str(audit_id), "state": state.value}
 
-    def stop(self, audit_id: uuid.UUID) -> dict[str, Any]:
+    def stop(self, audit_id: uuid.UUID, *, revoke: bool = False) -> dict[str, Any]:
+        """`revoke` (T-030 §4) — область отозвана: действует и на уже останавливаемый прогон,
+        прерывая закрытие тестовой сессии."""
         with self._lock:
             record = self._records.get(audit_id)
             if record is None:
@@ -352,6 +361,9 @@ class WebEngine:
                 record.state = State.STOPPING
                 record.stop.set()
                 log.info("job %s stop requested", audit_id)
+            if revoke and record.state is State.STOPPING and record.stop is not None:
+                record.stop.revoke()
+                log.info("job %s area revoked: no further requests", audit_id)
             return {
                 "audit_id": str(audit_id),
                 "state": record.state.value,
@@ -370,6 +382,7 @@ class WebEngine:
                     "steps_total": 0,
                     "steps_done": 0,
                     "observations": None,
+                    "session_state": None,
                 }
             if record.state not in TERMINAL:
                 raise ProtocolError(ErrorCode.NOT_FINISHED)
@@ -385,6 +398,7 @@ class WebEngine:
                     if record.state is State.COMPLETED and record.summary is not None
                     else None
                 ),
+                "session_state": record.session.value if record.session is not None else None,
             }
 
     def observations(self, audit_id: uuid.UUID, page: int) -> dict[str, Any]:
@@ -516,9 +530,11 @@ class WebEngine:
             return report
         total, done = report.steps_total, report.steps_done
         if stop.is_set():
-            return RunReport(State.STOPPED, None, total, done)
+            return RunReport(State.STOPPED, None, total, done, session=report.session)
         log.warning("job %s: area seal not confirmed", job.audit_id)
-        return RunReport(State.FAILED, ResultError.AREA_CHANGED, total, done)
+        return RunReport(
+            State.FAILED, ResultError.AREA_CHANGED, total, done, session=report.session
+        )
 
     def _hold(self, record: Record) -> None:
         """Q16 (под `_lock`): запись не конечная, слот (`_active`) не освобождается; `stop`
@@ -537,9 +553,11 @@ class WebEngine:
         if (
             isinstance(report, RunReport)
             and _valid_report(report, record.steps_total, stopped)
+            and (report.session is not None) == record.gray
             and (report.state is not State.COMPLETED or self._bound(job, report.snapshot))
         ):
             state, error, done = report.state, report.error, report.steps_done
+            record.session = report.session
         else:
             state, error, done, snapshot = (
                 State.FAILED,
@@ -547,6 +565,7 @@ class WebEngine:
                 record.steps_done,
                 None,
             )
+            record.session = SessionState.NOT_TERMINATED if record.gray else None  # не доказано
         if stopped and state is State.COMPLETED:
             state, snapshot = State.STOPPED, None
         record.state, record.error, record.steps_done = state, error, done
@@ -562,7 +581,9 @@ class WebEngine:
             and snapshot.header.plan_digest == job.plan_digest
             and snapshot.header.engine_version == self._config.engine_version
             and snapshot.header.zap_version == obs.ZAP_VERSION
-            and snapshot.steps == len(job.route_ids)
+            and snapshot.header.format
+            == (obs.FORMAT_V2 if job.mode is Mode.GRAY_BOX else obs.FORMAT)
+            and snapshot.steps == expected_steps(job)
         )
 
     def _keep(self, audit_id: uuid.UUID, snapshot: obs.Snapshot) -> None:
@@ -574,9 +595,8 @@ class WebEngine:
 
 
 def expected_steps(job: Job) -> int:
-    """Число шагов плана `nulltrace-plan/1` для BLACK_BOX — по одному на маршрут (GRAY_BOX в T-027
-    отклоняется шлюзом: MODE_NOT_SUPPORTED)."""
-    return len(job.route_ids)
+    """Число шагов плана `nulltrace-plan/1`: по одному на маршрут и четыре `AUTH_*` у GRAY_BOX."""
+    return len(job.route_ids) + (len(obs.AUTH_METHODS) if job.mode is Mode.GRAY_BOX else 0)
 
 
 def _count(done: object, total: object) -> bool:

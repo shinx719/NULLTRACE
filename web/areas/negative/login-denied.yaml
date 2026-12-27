@@ -1,0 +1,6 @@
+# Испытание T-030: стенд отклоняет любой вход (web/scripts/gray-check.sh). Подходит обеим областям:
+#   AREA_OVERRIDES=web/areas/negative/login-denied.yaml bash web/scripts/area-check.sh up catalog|helpdesk
+services:
+  stand:
+    environment:
+      STAND_LOGIN: deny

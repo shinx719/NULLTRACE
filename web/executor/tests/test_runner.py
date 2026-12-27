@@ -27,7 +27,7 @@ from nulltrace_webcore import observations as obs
 from nulltrace_webcore import protocol as p
 
 from nulltrace_webexec import runner as r
-from nulltrace_webexec import zap
+from nulltrace_webexec import session, zap
 from nulltrace_webexec.dispatch import handle_raw
 from nulltrace_webexec.engine import (
     EngineConfig,
@@ -97,6 +97,18 @@ class Stand:
                     if not chunk:
                         break
                     head += chunk
+                top, sep, content = head.partition(b"\r\n\r\n")
+                size = next(
+                    (
+                        int(x.split(b":")[1])
+                        for x in top.split(b"\r\n")
+                        if x.startswith(b"Content-L")
+                    ),
+                    0,
+                )
+                while sep and len(content) < size:
+                    more = conn.recv(4096)
+                    head, content = head + more, content + more
                 self.requests.append(head)
                 self.events.append("request " + head.split(b" ")[1].decode() if head else "empty")
                 pid = self.gate.admit(head) if b"\r\n\r\n" in head else None
@@ -135,13 +147,23 @@ class Stand:
             return  # неполный запрос ZAP не передаёт и не записывает (E14)
         if self.record_delay:
             time.sleep(self.record_delay)
-        lines = head.decode("ascii").split("\r\n")
+        top, _, body = head.decode("ascii").partition("\r\n\r\n")
+        lines = top.split("\r\n")
+        cookie = next((x[8:] for x in lines if x.startswith("Cookie: ")), None)
         method, url, _ = lines[0].split(" ")
         host = next(v.strip() for n, _, v in (x.partition(":") for x in lines[1:]) if n == "Host")
         path = url.split("/", 3)[3] if url.startswith("http://") else url
         self.zap.messages.append(
             proxied(
-                next(self._ids), "/" + path, method, status, host=host, close=self.close, url=url
+                next(self._ids),
+                "/" + path,
+                method,
+                status,
+                host=host,
+                close=self.close,
+                url=url,
+                cookie=cookie,
+                body=body,
             )
         )
         self.events.append("record " + url)
@@ -236,6 +258,7 @@ def build(
     new_socket: r.SocketFactory | None = None,
     retire: Callable[[], None] | None = None,
     gate: FakeGate | None = None,
+    slots: session.SlotReader | None = None,
 ) -> r.HttpRunner:
     fake_gate = gate if gate is not None else FakeGate()
     return cls(
@@ -248,6 +271,7 @@ def build(
         retire=retire or Retire(),
         engine_version=ENGINE,
         zap_port=port,
+        slots=slots or session.slot_reader("/nonexistent"),
         sleep=fast_sleep,
     )
 
@@ -491,8 +515,9 @@ def test_read_limit_stops_reading_keeps_status() -> None:
                 stop: threading.Event,
                 end: float,
                 sent: list[float],
+                received_head: list[bytes],
             ) -> int:
-                code = super()._exchange(address, request, stop, end, sent)
+                code = super()._exchange(address, request, stop, end, sent, received_head)
                 received.append(code)
                 return code
 

@@ -122,9 +122,12 @@ class WebAuditExecutor(Protocol):
 
     def execute(self, job: WebExecutionJob, stop: threading.Event) -> ExecutionResult: ...
 
-    def confirm_not_running(self, audit_id: uuid.UUID, stand_id: str) -> bool:
+    def confirm_not_running(
+        self, audit_id: uuid.UUID, stand_id: str, *, revoked: bool = False
+    ) -> bool:
         """Подтверждение остановки задания на стенде аудита (`stand_id` цели): ответ исполнителя
-        другого стенда (другой области) подтверждением не является (T-027 §11.1)."""
+        другого стенда (другой области) подтверждением не является (T-027 §11.1). `revoked` —
+        область аудита отозвана (T-030 §4)."""
         ...
 
 
@@ -148,7 +151,9 @@ class UnavailableWebExecutor:
     def execute(self, job: WebExecutionJob, stop: threading.Event) -> ExecutionResult:
         raise RuntimeError("web executor is not available")
 
-    def confirm_not_running(self, audit_id: uuid.UUID, stand_id: str) -> bool:
+    def confirm_not_running(
+        self, audit_id: uuid.UUID, stand_id: str, *, revoked: bool = False
+    ) -> bool:
         # Недоступность — не доказательство остановки (ревью T-026 #1, M2): неизвестное
         # RUNNING-веб-задание остаётся RUNNING, глобальная блокировка сохраняется.
         return False

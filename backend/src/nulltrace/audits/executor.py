@@ -11,7 +11,8 @@
   периодически проверять `stop.is_set()` и при запросе остановки прекратить работу.
   **Возврат из `execute` — подтверждение остановки**: после него исполнитель не работает
   по этому заданию;
-- остановка — `stop.set()` (выставляет runner при отмене или тайм-ауте);
+- остановка — `stop.set()` (выставляет runner при отмене или тайм-ауте); отзыв области —
+  `StopSignal.revoke()`: новых запросов к стенду нет, включая выход из тестовой сессии (T-030);
 - `stop_grace_s` — ограниченное время (с), за которое исполнитель обязан подтвердить остановку
   после запроса; используется при завершении приложения (shutdown);
 - `confirm_not_running(audit_id)` — подтверждение, что задание аудита не выполняется
@@ -32,6 +33,8 @@ import uuid
 from dataclasses import dataclass
 from typing import Protocol, runtime_checkable
 
+from nulltrace_webcore import observations as obs
+
 from nulltrace.core.errors import ErrorCode
 from nulltrace.db.models import (
     AuditMode,
@@ -39,6 +42,7 @@ from nulltrace.db.models import (
     HttpMethod,
     PlanStepRole,
     RedirectScope,
+    SessionState,
     Severity,
 )
 
@@ -103,7 +107,8 @@ class Observations:
 
 @dataclass(frozen=True, slots=True)
 class WebSnapshot:
-    """Снимок наблюдений веб-аудита `nulltrace-obs/1`, проверенный адаптером (T-028 ред. 4 §6, §8).
+    """Снимок наблюдений веб-аудита, проверенный адаптером (T-028 ред. 4 §6, §8); `format` —
+    `nulltrace-obs/1` у BLACK_BOX, `nulltrace-obs/2` у GRAY_BOX (T-030).
 
     `items` — канонические элементы (шаги, затем находки): только шаблоны, `route_id`, коды и
     перечисления. `digest` связывает их с аудитом, планом и версиями движков.
@@ -114,6 +119,7 @@ class WebSnapshot:
     zap_version: str
     digest: str
     items: tuple[bytes, ...]
+    format: str = obs.FORMAT
 
 
 @dataclass(frozen=True, slots=True)
@@ -123,6 +129,7 @@ class ExecutionResult:
     error_code: ErrorCode | None = None
     # Только при COMPLETED с движком анализа; веб-исполнитель возвращает WebSnapshot (T-029).
     observations: Observations | WebSnapshot | None = None
+    session_state: SessionState | None = None  # веб-аудит GRAY_BOX; None — неизвестно
 
 
 @runtime_checkable

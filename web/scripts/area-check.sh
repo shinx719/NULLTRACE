@@ -357,7 +357,8 @@ zap_netns() {  # контейнер web-zap, команда зонда... — о
     --security-opt no-new-privileges:true --user 65534:65534 "${PROBE_IMAGE}" python3 /opt/nt-probe/probe.py "${@:2}"
 }
 ensure_secrets() {  # локальные секреты областей (вне Git): учётные данные helpdesk, ключи API web-zap, gate_key
-  [ -e web/.secrets-v02dev/helpdesk/stand_credentials.json ] && [ -e web/.secrets-v02dev/catalog/zap_api_key ] \
+  [ -e web/.secrets-v02dev/helpdesk/stand_credentials.json ] && [ -e web/.secrets-v02dev/catalog/stand_credentials.json ] \
+    && [ -e web/.secrets-v02dev/catalog/zap_api_key ] \
     && [ -e web/.secrets-v02dev/helpdesk/zap_api_key ] && [ -e web/.secrets-v02dev/catalog/gate_key ] \
     && [ -e web/.secrets-v02dev/helpdesk/gate_key ] || bash web/scripts/generate-stand-secrets.sh >/dev/null
 }

@@ -318,6 +318,9 @@ jobs:
           # §29: негативный стенд через gate, web-zap, исполнитель и backend (О1–О4, О6, отмена, пределы).
           - group: zap-negative
             checks: zap-negative
+          # T-030: GRAY_BOX на catalog и helpdesk, отмена и отзыв после входа, отказ входа, маркерная проверка секретов.
+          - group: gray
+            checks: gray
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -334,6 +337,14 @@ jobs:
           rc=0; sudo -E env "PATH=${PATH}" bash web/scripts/check.sh run ${{ matrix.checks }} || rc=$?
           sudo chown -R "$(id -u):$(id -g)" .
           exit "${rc}"
+      # Артефакт существует только после успешной маркерной проверки (web/scripts/gray-check.sh).
+      - if: ${{ success() && matrix.group == 'gray' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gray-evidence
+          path: web/.check-results/gray
+          if-no-files-found: error
+          retention-days: 14
       - if: always()
         run: |
           bash web/scripts/area-check.sh cleanup || true

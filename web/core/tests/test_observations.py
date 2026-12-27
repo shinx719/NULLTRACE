@@ -398,6 +398,7 @@ def result_fields(state: str, observations: Any, total: int = 2) -> dict[str, An
         "steps_total": total,
         "steps_done": total if state == "COMPLETED" else 0,
         "observations": observations,
+        "session_state": None,
     }
 
 
@@ -432,3 +433,82 @@ def test_result_observations_violations(state: str, observations: Any) -> None:
     raw = p.encode_reply(INSTANCE, result_fields(state, value))
     with pytest.raises(p.ReplyError):
         p.decode_reply("result", raw, AUDIT)
+
+
+# --- nulltrace-obs/2 (T-030 §6) -------------------------------------------------------------------
+
+
+def step2(i: int, role: str, rid: str | None, m: str, tp: str, s: int) -> dict[str, Any]:
+    return obs.step_item_v2(i, role, rid, m, tp, s, "IN_SCOPE" if 300 <= s < 400 else None)
+
+
+def gray_steps() -> list[dict[str, Any]]:
+    return [
+        step2(0, "AUTH_LOGIN", None, "POST", "/login", 303),
+        step2(1, "AUTH_VERIFY", None, "GET", "/account", 200),
+        step2(2, "ROUTE", "account", "GET", "/account", 200),
+        step2(3, "AUTH_LOGOUT", None, "POST", "/logout", 303),
+        step2(4, "AUTH_POST_LOGOUT_VERIFY", None, "GET", "/account", 401),
+    ]
+
+
+def test_obs2_bytes_round_trip_and_separate_digest() -> None:
+    header = obs.Header(AUDIT, PLAN, ENGINE, format=obs.FORMAT_V2)
+    snap = obs.build(header, gray_steps(), [finding(2)])
+    assert snap.pages[0][0] == (
+        b'{"i":0,"m":"POST","rd":"IN_SCOPE","rid":null,"rl":"AUTH_LOGIN","s":303,"t":"S",'
+        b'"tp":"/login"}'
+    )
+    assert b'"format":"nulltrace-obs/2"' in header.canonical()
+    assert snap.brief().to_json()["format"] == obs.FORMAT_V2
+    black = obs.build(HEADER, [step(0)], [])
+    assert black.brief().to_json()["format"] == "nulltrace-obs/1"
+
+
+@pytest.mark.parametrize(
+    "item",
+    [
+        step2(0, "ROUTE", "r", "POST", "/x", 200),
+        step2(0, "ROUTE", None, "GET", "/x", 200),
+        step2(0, "AUTH_LOGIN", "r", "POST", "/x", 200),
+        step2(0, "AUTH_LOGIN", None, "GET", "/x", 200),
+        step2(0, "AUTH_VERIFY", None, "POST", "/x", 200),
+        step2(0, "OTHER", None, "GET", "/x", 200),
+        step2(204, "ROUTE", "r", "GET", "/x", 200),
+        step(0),  # элемент `/1` в снимке `/2`
+    ],
+)
+def test_obs2_refuses(item: dict[str, Any]) -> None:
+    with pytest.raises(obs.ObservationsError):
+        obs.check_item(item, obs.FORMAT_V2)
+
+
+def test_obs1_refuses_role() -> None:
+    with pytest.raises(obs.ObservationsError):
+        obs.check_item(gray_steps()[2], obs.FORMAT)
+
+
+def test_result_session_state_matches_format() -> None:
+    header = obs.Header(AUDIT, PLAN, ENGINE, format=obs.FORMAT_V2)
+    summary = obs.build(header, gray_steps(), []).brief().to_json()
+
+    def reply(session: Any, brief: dict[str, Any]) -> None:
+        fields = {
+            "audit_id": str(AUDIT),
+            "state": "COMPLETED",
+            "outcome": "COMPLETED",
+            "error_code": None,
+            "steps_total": brief["steps"],
+            "steps_done": brief["steps"],
+            "observations": brief,
+            "session_state": session,
+        }
+        p.decode_reply("result", p.encode_reply(INSTANCE, fields), AUDIT)
+
+    reply("TERMINATED", summary)
+    reply("NOT_TERMINATED", summary)
+    black = obs.build(HEADER, [step(0)], []).brief().to_json()
+    reply(None, black)
+    for session, brief in ((None, summary), ("TERMINATED", black), ("OTHER", summary)):
+        with pytest.raises(p.ReplyError):
+            reply(session, brief)

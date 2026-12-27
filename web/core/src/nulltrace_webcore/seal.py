@@ -75,8 +75,10 @@ def result_digest(
     steps_done: int,
     engine_version: str,
     observations_digest: str,
+    session_state: str | None = None,
 ) -> str:
-    """SHA-256 канонической записи предварительного `COMPLETED` (снимок — своим digest)."""
+    """SHA-256 канонической записи предварительного `COMPLETED` (снимок — своим digest).
+    `session_state` (T-030) — у GRAY_BOX; запись BLACK_BOX прежняя, поля в ней нет."""
     doc = {
         "outcome": "COMPLETED",
         "instance": instance,
@@ -89,6 +91,8 @@ def result_digest(
         "engine_version": engine_version,
         "observations_digest": observations_digest,
     }
+    if session_state is not None:
+        doc["session_state"] = session_state
     return "sha256:" + hashlib.sha256(canonical(doc)).hexdigest()
 
 

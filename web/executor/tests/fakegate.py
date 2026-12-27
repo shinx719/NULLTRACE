@@ -130,6 +130,7 @@ class FakeGate(egress.GateClient):
                 "path": body["path"],
                 "step": body["step"],
                 "phase": "issued",
+                "auth": body.get("auth"),
             }
             self._event(
                 run,
@@ -210,7 +211,15 @@ class FakeGate(egress.GateClient):
         pid: str = found[0][0]
         p = found[0][1]
         path = "/" + url.split("/", 3)[3] if url.startswith("http://") else url
-        if (method, path) != (p["method"], p["path"]):
+        content = head.partition(b"\r\n\r\n")[2]
+        auth = p["auth"]
+        body_ok = (
+            not content
+            if auth is None
+            else (auth["body_len"], auth["body_mac"])
+            == (len(content), egress.body_mac(tokens[0], content))
+        )
+        if (method, path) != (p["method"], p["path"]) or not body_ok:
             p["phase"] = "denied"
             self._event(run, "deny", permit_id=pid, conn=1, transition=True, why="permit-mismatch")
             return None

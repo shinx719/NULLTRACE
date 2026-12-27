@@ -26,7 +26,7 @@ from nulltrace.analysis.comparison_schemas import Variant, variant_order
 from nulltrace.analysis.normalization import aggregate_endpoints, endpoint_order
 from nulltrace.analysis.results import ResultSummary, select_findings, summarize
 from nulltrace.analysis.schemas import EndpointSummary, FindingView
-from nulltrace.analysis.web_normalization import snapshot_digest
+from nulltrace.analysis.web_normalization import plan_format, snapshot_digest
 from nulltrace.audits.executor import ObservedEndpoint, StepEndpoint, WebSnapshot
 from nulltrace.audits.service import Page
 from nulltrace.core.errors import AppError, ErrorCode
@@ -70,6 +70,7 @@ def _web_endpoints(
         saved.zap_version,
         saved.digest,
         tuple(saved.items.encode("utf-8").split(b"\n")),
+        plan_format(step.role for step in plan.steps),
     )
     if snapshot_digest(plan.audit_id, snapshot) != saved.digest:
         raise AppError(ErrorCode.INTERNAL_ERROR)

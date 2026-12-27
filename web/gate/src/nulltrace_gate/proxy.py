@@ -4,7 +4,8 @@
 токеном
 неизрасходованного разрешения и точно совпадает с ним (метод, абсолютный URL
 `http://<GATE_TARGET><path>`), `Host`
-ровно один и равен `GATE_TARGET`, тела и конвейера нет. Разрешение расходуется под блокировкой ядра
+ровно один и равен `GATE_TARGET`, конвейера нет; тело — только у POST действия входа/выхода и точно
+совпадает с разрешением (T-030 §2). Разрешение расходуется под блокировкой ядра
 **до**
 соединения: любой следующий запрос с тем же токеном — `deny` без соединения, т. е. не более одного
 физического
@@ -37,13 +38,14 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
-from nulltrace_gate.core import GateCore, GateError
+from nulltrace_gate.core import MAX_AUTH_BODY, GateCore, GateError
 from nulltrace_gate.framing import Framing
 from nulltrace_gate.http1 import (
     SILENT,
     Request,
     RequestError,
     parse_request,
+    read_body,
     read_head,
     rst,
     send_response,
@@ -66,6 +68,8 @@ HOP = frozenset(
         "x-nt-permit",
     }
 )
+FORM = "application/x-www-form-urlencoded"
+_LENGTH_RE = re.compile(r"^(0|[1-9][0-9]{0,3})$")
 _TOKEN_RE = re.compile(r"^[0-9a-f]{32}$")
 SYNTHETIC_ON = frozenset({"upstream-reset", "upstream-fin", "deadline", "upstream-error"})
 
@@ -260,8 +264,9 @@ class Proxy:
         c.close()
 
     def _handle(self, c: socket.socket, conn: int) -> None:
+        deadline = time.monotonic() + self.limits.head_timeout_s
         try:
-            head, extra = read_head(c, time.monotonic() + self.limits.head_timeout_s)
+            head, extra = read_head(c, deadline)
             req = parse_request(head, extra)
         except RequestError as e:
             if e.reason not in SILENT:
@@ -274,20 +279,45 @@ class Proxy:
             self.core.unbound_deny()
             self._deny(c, 403, why)
             return
+        bad, content = self._check(req), b""
+        if bad is None and req.method == "POST":
+            try:  # до допуска: тело ≤ 1 КиБ, общий срок заголовка
+                content = read_body(c, req.extra, int(req.values("Content-Length")[0]), deadline)
+            except RequestError as e:
+                bad = e.reason
         try:
-            pid = self.core.admit(token, req.method, req.target, conn=conn, bad=self._check(req))
+            pid = self.core.admit(
+                token, req.method, req.target, conn=conn, bad=bad, content=content
+            )
         except GateError as e:
             self._deny(c, e.code, e.reason)
             return
-        self._exchange(c, pid, req, conn)
+        self._exchange(c, pid, req, conn, content)
 
     def _check(self, req: Request) -> str | None:
         """Причина, по которой запрос с токеном нельзя передать стенду (разрешение расходуется)."""
-        if req.version != "HTTP/1.1" or req.method not in ("GET", "HEAD"):
+        if req.version != "HTTP/1.1" or req.method not in ("GET", "HEAD", "POST"):
             return "bad-request"
         if req.values("Host") != [self.target]:
             return "bad-request"
+        if req.method == "POST":
+            return self._check_post(req)
         if req.extra or req.values("Content-Length") or req.values("Transfer-Encoding"):
+            return "body-or-pipeline"
+        return None
+
+    @staticmethod
+    def _check_post(req: Request) -> str | None:
+        """T-030 §2: одна точная длина ≤ 1 024, форма, без `Transfer-Encoding` и `Expect`."""
+        length = req.values("Content-Length")
+        if (
+            len(length) != 1
+            or not _LENGTH_RE.match(length[0])
+            or int(length[0]) > MAX_AUTH_BODY
+            or req.values("Transfer-Encoding")
+            or req.values("Expect")
+            or (int(length[0]) > 0 and req.values("Content-Type") != [FORM])
+        ):
             return "body-or-pipeline"
         return None
 
@@ -299,7 +329,9 @@ class Proxy:
         lines.append("Connection: close")
         return ("\r\n".join(lines) + "\r\n\r\n").encode("latin-1")
 
-    def _exchange(self, c: socket.socket, pid: str, req: Request, conn: int) -> None:
+    def _exchange(
+        self, c: socket.socket, pid: str, req: Request, conn: int, content: bytes
+    ) -> None:
         t0 = time.monotonic()
         x = _Exchange()
         u: socket.socket | None = None
@@ -329,7 +361,7 @@ class Proxy:
                 c.setblocking(True)
                 self._deny(c, 502, "peer-mac")
                 return
-            why = self._send_request(u, req, pid, t0)
+            why = self._send_request(u, req, content, pid, t0)
             fr = Framing(req.method, self.limits.b_gate)
             if why is None:
                 why = self._relay(c, u, pid, fr, x, t0)
@@ -363,21 +395,23 @@ class Proxy:
             return None
         return self.mac_of(self.ip)
 
-    def _send_request(self, u: socket.socket, req: Request, pid: str, t0: float) -> str | None:
-        data = self._upstream_request(req)
+    def _send_request(
+        self, u: socket.socket, req: Request, content: bytes, pid: str, t0: float
+    ) -> str | None:
+        head = self._upstream_request(req)
         left = self.limits.d_gate_s - (time.monotonic() - t0)
         if left <= 0:
             return "deadline"
         u.settimeout(left)
         try:
-            u.sendall(data)
+            u.sendall(head + content)
         except TimeoutError:
             return "deadline"
         except ConnectionResetError:
             return "upstream-reset"
         except OSError:
             return "upstream-error"
-        self.core.request_sent(pid, nbytes=len(data))
+        self.core.request_sent(pid, nbytes=len(head))  # длина тела входа не раскрывается
         return None
 
     def _relay(

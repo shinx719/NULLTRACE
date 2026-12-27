@@ -228,5 +228,5 @@ def test_snapshot_of_other_audit_rejected() -> None:
 
 def test_gray_box_plan_is_not_covered_by_snapshot() -> None:
     login = PlanStep(3, PlanStepRole.AUTH_LOGIN, None, HttpMethod.POST, "/login", 303)
-    with pytest.raises(NormalizationError, match="plan coverage"):
+    with pytest.raises(NormalizationError, match="snapshot format"):
         normalize_snapshot(AUDIT, _snapshot(), DIGEST, [*PLAN, login])

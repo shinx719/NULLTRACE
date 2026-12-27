@@ -1,4 +1,4 @@
-"""HTTP Runner BLACK_BOX через web-zap (контракт v2 §7 п. 4, §9; T-027 §6.5, §6.6; T-028 §4, §6,
+"""HTTP Runner через web-zap (контракт v2 §7 п. 4, §9; T-027 §6.5, §6.6; T-028 §4, §6,
 §9, §19.2, §19.4, Q16).
 
 Исполняет **только** проверенный снимок допуска (`engine.Ticket`): план `VerifiedPlan` из
@@ -62,6 +62,12 @@
   статуса. Проверенные наблюдения ZAP до шага 4 §15 (снимок, протокол ред. 4) не передаются — в
   журнал только их число.
 
+T-030, GRAY_BOX: тестовая сессия (`session.py`) — `AUTH_LOGIN`, `AUTH_VERIFY`, маршруты с cookies
+входа, `AUTH_LOGOUT`, `AUTH_POST_LOGOUT_VERIFY` (с прежними cookies). Слот секрета читается до
+обращения к ZAP; отказ слота, входа, проверки или выхода — `FAILED/AUTH_FAILED` без повторов.
+Закрытие сессии выполняется и при ошибке, и при остановке (≤ `close_reserve_s`). Секреты, тело и
+cookies не журналируются и в снимок (`nulltrace-obs/2`) не входят.
+
 Ошибка транспорта, тайм-аут шага, некорректная строка статуса — `FAILED/STEP_FAILED`; прогон
 прекращается на первом отказе (без частичных результатов).
 """
@@ -79,16 +85,18 @@ import socket
 import struct
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from contextlib import closing
 from dataclasses import dataclass, field
 
 from nulltrace_webcore import observations as obs
-from nulltrace_webcore.protocol import Job, ResultError, State
+from nulltrace_webcore.plan import StepRole
+from nulltrace_webcore.protocol import Job, Mode, ResultError, SessionState, State
+from nulltrace_webcore.stopsignal import revoked_event
 
-from nulltrace_webexec import egress, zap
-from nulltrace_webexec.engine import GateBinding, RunReport, Ticket, Unproven
-from nulltrace_webexec.stand import VerifiedPlan
+from nulltrace_webexec import egress, session, zap
+from nulltrace_webexec.engine import GateBinding, RunReport, Ticket, Unproven, expected_steps
+from nulltrace_webexec.stand import PlannedRequest, VerifiedPlan
 
 log = logging.getLogger("nulltrace_webexec.runner")
 
@@ -98,6 +106,7 @@ STATUS_RE = re.compile(rb"HTTP/1\.[01] ([1-5][0-9]{2})(?: [\x20-\x7e]*)?\r?\n")
 LABEL_RE = re.compile(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?")
 SAFE_PATH_RE = re.compile(r"/[\x21-\x7e]*")  # путь из манифеста: печатный ASCII без пробелов
 METHODS = frozenset({"GET", "HEAD"})
+GATE_ACTIONS = {StepRole.AUTH_LOGIN: "login", StepRole.AUTH_LOGOUT: "logout"}
 
 
 @dataclass(frozen=True, slots=True)
@@ -117,6 +126,7 @@ class RunnerLimits:
     # она укладывается в R_clean до T_end (очистка ZAP — свой бюджет `cleanup_s`).
     gate_end_s: float = egress.END_WAIT_S
     gate_ledger_s: float = egress.LEDGER_WAIT_S
+    close_reserve_s: float = 15.0  # T-030 §4: закрытие сессии GRAY_BOX внутри срока стадий
 
 
 # Разрешение имени: (имя, срок, с) → IPv4 или None (неверное имя или ответ, ошибка сокета, не одна
@@ -238,14 +248,52 @@ class _Run:
     journal: list[zap.SentRequest] = field(default_factory=list)
     attempts: list[egress.StepAttempt] = field(default_factory=list)  # шаги с разрешением
     snapshot: obs.Snapshot | None = None  # ред. 4 §5: строится один раз после §5
+    form: bytes = field(default=b"", repr=False)  # тело AUTH_LOGIN
+    jar: session.Jar | None = None  # cookies входа; None — закрывать нечего
+    session: SessionState | None = None  # GRAY_BOX — всегда задано
 
     @property
     def total(self) -> int:
         return len(self.plan.requests)
 
+    def phases(
+        self,
+    ) -> tuple[list[PlannedRequest], list[PlannedRequest], list[PlannedRequest]]:
+        """Вход и проверка, маршруты, выход и контроль (у BLACK_BOX — только маршруты)."""
+        opening = (StepRole.AUTH_LOGIN, StepRole.AUTH_VERIFY)
+        steps = self.plan.requests
+        return (
+            [s for s in steps if s.role in opening],
+            [s for s in steps if s.role is StepRole.ROUTE],
+            [s for s in steps if s.role is not StepRole.ROUTE and s.role not in opening],
+        )
+
+
+def _plan_ok(job: Job, plan: VerifiedPlan) -> bool:
+    """Шаги снимка: маршруты задания по порядку (GET, HEAD); у GRAY_BOX — ещё четыре действия
+    в порядке плана, у BLACK_BOX действий и формы нет."""
+    roles = [r.role.value for r in plan.requests]
+    routes = [StepRole.ROUTE.value] * len(job.route_ids)
+    actions = list(obs.AUTH_METHODS)
+    gray = job.mode is Mode.GRAY_BOX
+    return (
+        roles == ([*actions[:2], *routes, *actions[2:]] if gray else routes)
+        and (plan.auth is not None) == gray
+        and (plan.auth.secret_slot if plan.auth is not None else None) == job.secret_slot
+        and all(
+            SAFE_PATH_RE.fullmatch(r.path) is not None
+            and (
+                r.method in METHODS
+                if r.role is StepRole.ROUTE
+                else r.method == obs.AUTH_METHODS[r.role] and r.expected_status is not None
+            )
+            for r in plan.requests
+        )
+    )
+
 
 class HttpRunner:
-    """`engine.Runner` для BLACK_BOX через web-zap. Вызывается движком в отдельном потоке."""
+    """`engine.Runner` через web-zap. Вызывается движком в отдельном потоке."""
 
     def __init__(
         self,
@@ -260,6 +308,7 @@ class HttpRunner:
         retire: Callable[[], None],
         engine_version: str,
         zap_port: int = zap.ZAP_PORT,
+        slots: session.SlotReader = session.slot_reader(session.DEFAULT_SLOTS_DIR),  # noqa: B008
         sleep: Callable[[float], None] = time.sleep,
     ) -> None:
         self._limits = limits or RunnerLimits()
@@ -272,6 +321,7 @@ class HttpRunner:
         self._retire = retire  # `ZapClearance.retire` (Q16)
         self._engine_version = engine_version  # заголовок снимка = `ping.engine_version` (§8.1)
         self._zap_port = zap_port
+        self._slots = slots
         self._sleep = sleep
 
     def __call__(
@@ -281,7 +331,23 @@ class HttpRunner:
         stop: threading.Event,
         progress: Callable[[int, int], None],
     ) -> RunReport | Unproven:
-        total = len(job.route_ids)
+        report = self._run(job, ticket, stop, progress)
+        if (
+            isinstance(report, RunReport)
+            and job.mode is Mode.GRAY_BOX
+            and report.session is None  # отказ до входа
+        ):
+            return dataclasses.replace(report, session=SessionState.NOT_OPENED)
+        return report
+
+    def _run(
+        self,
+        job: Job,
+        ticket: Ticket,
+        stop: threading.Event,
+        progress: Callable[[int, int], None],
+    ) -> RunReport | Unproven:
+        total = expected_steps(job)
         plan, address, zap_address = ticket.plan, ticket.stand_address, ticket.zap_address
         binding = ticket.gate
         if (
@@ -300,10 +366,7 @@ class HttpRunner:
             or plan.manifest_digest != job.manifest_digest
             or plan.scheme != "http"
             or not 1 <= plan.port <= 65535
-            or len(plan.requests) != total
-            or any(
-                r.method not in METHODS or not SAFE_PATH_RE.fullmatch(r.path) for r in plan.requests
-            )
+            or not _plan_ok(job, plan)
             or _qname(plan.host) is None
         ):
             log.error("job %s: admission snapshot does not match the job", job.audit_id)
@@ -334,6 +397,17 @@ class HttpRunner:
         )
         if stop.is_set():
             return RunReport(State.STOPPED, None, total, 0)
+        if plan.auth is not None:  # T-030 §3: до обращений к gate, ZAP и стенду
+            run.session = SessionState.NOT_OPENED
+            try:
+                run.form = session.form_body(
+                    plan.auth.username_field,
+                    plan.auth.password_field,
+                    self._slots(plan.auth.secret_slot),
+                )
+            except session.SessionError as exc:
+                log.warning("job %s: secret slot refused (%s)", job.audit_id, exc)
+                return RunReport(State.FAILED, ResultError.AUTH_FAILED, total, 0)
         before = self._dns(run)
         if before is not None:
             if before is ResultError.AREA_CHANGED:
@@ -365,8 +439,10 @@ class HttpRunner:
             return self._unproven(run, type(exc).__name__)
         snapshot = run.snapshot if state is State.COMPLETED else None
         if state is State.COMPLETED and snapshot is None:  # недостижимо: COMPLETED — после снимка
-            return RunReport(State.FAILED, ResultError.INTERNAL, total, run.done)
-        return RunReport(state, error, total, run.done, snapshot, run.gate.run_id)
+            return RunReport(
+                State.FAILED, ResultError.INTERNAL, total, run.done, session=run.session
+            )
+        return RunReport(state, error, total, run.done, snapshot, run.gate.run_id, run.session)
 
     # --- стадии -----------------------------------------------------------------------------------
 
@@ -406,83 +482,196 @@ class HttpRunner:
         return outcome
 
     def _steps(self, run: _Run, analyzer: zap.ZapAnalyzer, api: zap.StageApi) -> Outcome | None:
-        """Шаги через прокси; None — все шаги выполнены. Каждый отправленный запрос доказан
-        записью ZAP до следующего шага и до возврата (§19.2)."""
-        limits, plan = self._limits, run.plan
-        authority = f"{run.stand}:{plan.port}"
-        for step in plan.requests:
-            if run.journal:  # пауза — от найденной записи предыдущего шага
-                left = max(run.work_end - self._clock(), 0.0)
-                if run.stop.wait(min(limits.pause_s, left)):
-                    return State.STOPPED, None
-                if left <= limits.pause_s:  # полная пауза не укладывается в срок: шага нет
-                    return State.FAILED, ResultError.TIMEOUT
-            if run.stop.is_set():
-                return State.STOPPED, None
-            if run.work_end - self._clock() <= 0:
-                return State.FAILED, ResultError.TIMEOUT
-            try:  # своё разрешение на шаг; без него запрос не отправляется (§28.7.4)
-                permit = run.gate.permit(step.ordinal, step.method, step.path)
-            except egress.BootChangedError:
-                log.warning(
-                    "job %s: gate boot changed before step %d", run.job.audit_id, step.ordinal
-                )
-                return State.FAILED, ResultError.AREA_CHANGED
-            except egress.GateError as exc:
-                log.warning(
-                    "job %s: no gate permit for step %d (%s)",
-                    run.job.audit_id,
-                    step.ordinal,
-                    type(exc).__name__,
-                )
-                return State.FAILED, ResultError.ANALYSIS_FAILED
-            request = (
-                f"{step.method} http://{authority}{step.path} HTTP/1.1\r\nHost: {authority}\r\n"
-                f"User-Agent: {USER_AGENT}\r\nAccept: */*\r\nX-NT-Permit: {permit.token}\r\n"
-                "Connection: close\r\n\r\n"
-            ).encode("ascii")
-            sent_at: list[float] = []
-            code: int | None = None
-            failure: Outcome | None = None
-            try:
-                code = self._exchange(
-                    (run.zap_address, self._zap_port),
-                    request,
-                    run.stop,
-                    run.work_end,
-                    sent_at,
-                )
-            except _StopRequestedError:
-                failure = State.STOPPED, None
-            except _StepFailedError:
-                timed_out = run.work_end - self._clock() <= 0
-                error = ResultError.TIMEOUT if timed_out else ResultError.STEP_FAILED
-                failure = State.FAILED, error
-            if sent_at:
-                run.gate.sent_with_permit = True  # токен мог дойти до gate: обмен мог начаться
-            run.attempts.append(
-                egress.StepAttempt(step.ordinal, permit.permit_id, bool(sent_at), code)
-            )
-            if sent_at:  # `sendall` начат: запрос в журнале, запись ZAP обязательна
-                entry = zap.SentRequest(step.ordinal, step.method, step.path, step.template, code)
-                run.journal.append(entry)
-                drain_end = sent_at[0] + limits.drain_s  # не урезается сроком стадий (§6)
-                api.limit(drain_end)
-                analyzer.await_record(entry, drain_end)
-                api.limit(run.work_end)
-            revoked = self._gate_revoke(run, permit)
-            if failure is None and revoked is not None:
-                failure = revoked
+        """Шаги через прокси; None — все шаги выполнены. GRAY_BOX (T-030 §4, §5): вход и проверка →
+        маршруты → выход и контроль, находки ZAP — по фазам. Если вход мог открыть сессию, она
+        закрывается при любом исходе, в том числе при отмене: одна попытка, резерв времени. При
+        отзыве области или смене её состояния новых запросов нет, в том числе выхода."""
+        opening, routes, closing = run.phases()
+        if not closing:
+            return self._sequence(run, analyzer, api, routes, run.work_end)
+        end = run.work_end - self._limits.close_reserve_s
+        outcome = self._sequence(run, analyzer, api, opening, end, phase=True)
+        if outcome is None:
+            outcome = self._sequence(run, analyzer, api, routes, end, phase=True)
+        revoked = revoked_event(run.stop)
+        changed = outcome is not None and outcome[1] is ResultError.AREA_CHANGED
+        if run.jar is None or revoked.is_set() or changed:
+            return outcome
+        end = min(self._clock() + self._limits.close_reserve_s, run.work_end)
+        closed = self._sequence(run, analyzer, api, closing, end, stop=revoked)
+        return outcome if outcome is not None else closed
+
+    def _sequence(
+        self,
+        run: _Run,
+        analyzer: zap.ZapAnalyzer,
+        api: zap.StageApi,
+        steps: Sequence[PlannedRequest],
+        end: float,
+        *,
+        stop: threading.Event | None = None,
+        phase: bool = False,
+    ) -> Outcome | None:
+        """Шаги одной фазы до `end`. `stop` — событие остановки (у закрытия сессии — своё: отмена
+        аудита его не прерывает). `phase` — затем собрать и удалить находки фазы. Шаг выхода с иным
+        кодом не отменяет контрольный запрос: состояние сессии определяет он."""
+        halt = stop if stop is not None else run.stop
+        outcome: Outcome | None = None
+        for step in steps:
+            failure = self._step(run, analyzer, api, step, end, halt)
             if failure is not None:
-                if failure[1] is ResultError.STEP_FAILED:
-                    log.warning("job %s: step %d failed", run.job.audit_id, step.ordinal)
-                return failure
-            run.done += 1
-            run.progress(run.done, run.total)
-            if code == 504:  # §5 п. 7: тайм-аут прокси неотличим от ответа стенда
-                log.warning("job %s: step %d proxy timeout", run.job.audit_id, step.ordinal)
-                return State.FAILED, ResultError.STEP_FAILED
+                outcome = outcome or failure
+                if step.role is not StepRole.AUTH_LOGOUT:
+                    return outcome
+        if outcome is None and phase:
+            api.limit(end)
+            return self._analysis(run, lambda: self._close_phase(run, analyzer, end))
+        return outcome
+
+    def _close_phase(self, run: _Run, analyzer: zap.ZapAnalyzer, end: float) -> Outcome | None:
+        if not analyzer.wait_passive(run.stop, end):
+            return self._interrupted(run)
+        analyzer.close_phase()
         return None
+
+    @staticmethod
+    def _interrupted(run: _Run) -> Outcome:
+        if run.stop.is_set():
+            return State.STOPPED, None
+        return State.FAILED, ResultError.TIMEOUT
+
+    def _step(
+        self,
+        run: _Run,
+        analyzer: zap.ZapAnalyzer,
+        api: zap.StageApi,
+        step: PlannedRequest,
+        end: float,
+        stop: threading.Event,
+    ) -> Outcome | None:
+        """Один шаг; None — выполнен. Каждый отправленный запрос доказан записью ZAP до следующего
+        шага и до возврата (§19.2)."""
+        limits = self._limits
+        if run.journal:  # пауза — от найденной записи предыдущего шага
+            left = max(end - self._clock(), 0.0)
+            if stop.wait(min(limits.pause_s, left)):
+                return State.STOPPED, None
+            if left <= limits.pause_s:  # полная пауза не укладывается в срок: шага нет
+                return State.FAILED, ResultError.TIMEOUT
+        if stop.is_set():
+            return State.STOPPED, None
+        if end - self._clock() <= 0:
+            return State.FAILED, ResultError.TIMEOUT
+        content = run.form if step.role is StepRole.AUTH_LOGIN else b""
+        cookie = run.jar.header(step.path) if run.jar is not None else None
+        try:  # своё разрешение на шаг; без него запрос не отправляется (§28.7.4)
+            permit = run.gate.permit(
+                step.ordinal,
+                step.method,
+                step.path,
+                action=GATE_ACTIONS.get(step.role),
+                content=content,
+            )
+        except egress.BootChangedError:
+            log.warning("job %s: gate boot changed before step %d", run.job.audit_id, step.ordinal)
+            return State.FAILED, ResultError.AREA_CHANGED
+        except egress.GateError as exc:
+            log.warning(
+                "job %s: no gate permit for step %d (%s)",
+                run.job.audit_id,
+                step.ordinal,
+                type(exc).__name__,
+            )
+            return State.FAILED, ResultError.ANALYSIS_FAILED
+        authority = f"{run.stand}:{run.plan.port}"
+        head = (
+            f"{step.method} http://{authority}{step.path} HTTP/1.1\r\nHost: {authority}\r\n"
+            f"User-Agent: {USER_AGENT}\r\nAccept: */*\r\nX-NT-Permit: {permit.token}\r\n"
+        )
+        if cookie is not None:
+            head += f"Cookie: {cookie}\r\n"
+        if step.method == "POST":
+            head += f"Content-Type: {session.FORM}\r\nContent-Length: {len(content)}\r\n"
+        request = (head + "Connection: close\r\n\r\n").encode("ascii") + content
+        sent_at: list[float] = []
+        received: list[bytes] = []
+        code: int | None = None
+        failure: Outcome | None = None
+        try:
+            code = self._exchange(
+                (run.zap_address, self._zap_port), request, stop, end, sent_at, received
+            )
+        except _StopRequestedError:
+            failure = State.STOPPED, None
+        except _StepFailedError:
+            timed_out = end - self._clock() <= 0
+            failure = State.FAILED, ResultError.TIMEOUT if timed_out else ResultError.STEP_FAILED
+        if sent_at:
+            run.gate.sent_with_permit = True  # токен мог дойти до gate: обмен мог начаться
+            if step.role is StepRole.AUTH_LOGIN:
+                run.session = SessionState.NOT_TERMINATED  # пока не доказано обратное
+        run.attempts.append(egress.StepAttempt(step.ordinal, permit.permit_id, bool(sent_at), code))
+        if sent_at:  # `sendall` начат: запрос в журнале, запись ZAP обязательна
+            entry = zap.SentRequest(
+                step.ordinal,
+                step.method,
+                step.path,
+                step.template,
+                code,
+                step.role is not StepRole.ROUTE,
+                content.decode("ascii"),
+                cookie,
+            )
+            run.journal.append(entry)
+            drain_end = sent_at[0] + limits.drain_s  # не урезается сроком стадий (§6)
+            api.limit(drain_end)
+            analyzer.await_record(entry, drain_end)
+            api.limit(end)
+        if code is not None and step.role is not StepRole.ROUTE:
+            failure = self._auth_result(run, step, code, received[0])
+        revoked = self._gate_revoke(run, permit)
+        if failure is None and revoked is not None:
+            failure = revoked
+        if failure is not None:
+            if failure[1] in (ResultError.STEP_FAILED, ResultError.AUTH_FAILED):
+                log.warning(
+                    "job %s: step %d failed (%s)", run.job.audit_id, step.ordinal, failure[1]
+                )
+            return failure
+        run.done += 1
+        run.progress(run.done, run.total)
+        if code == 504:  # §5 п. 7: тайм-аут прокси неотличим от ответа стенда
+            log.warning("job %s: step %d proxy timeout", run.job.audit_id, step.ordinal)
+            return State.FAILED, ResultError.STEP_FAILED
+        return None
+
+    def _auth_result(
+        self, run: _Run, step: PlannedRequest, code: int, head: bytes
+    ) -> Outcome | None:
+        """T-030 §4: код действия и состояние сессии. Повторов нет. Ответ прокси или gate вместо
+        ответа стенда (502, 504) о сессии ничего не доказывает."""
+        if code in egress.SYNTHETIC_CODES and code != step.expected_status:
+            return State.FAILED, ResultError.STEP_FAILED
+        matched = code == step.expected_status
+        if step.role is StepRole.AUTH_POST_LOGOUT_VERIFY:
+            if matched:
+                run.session = SessionState.TERMINATED
+            else:
+                log.warning("job %s: session not terminated", run.job.audit_id)
+            return None  # `SESSION_NOT_TERMINATED` — признак результата, а не ошибка
+        if step.role is StepRole.AUTH_LOGIN:
+            try:
+                jar = session.parse_login(
+                    head, step.path, frozenset({run.stand, run.plan.host.lower()})
+                )
+            except session.SessionError as exc:  # сессия могла открыться: закрыть её нечем
+                log.warning("job %s: login cookies refused (%s)", run.job.audit_id, exc)
+                return State.FAILED, ResultError.AUTH_FAILED
+            if jar.cookies:
+                run.jar = jar
+            else:  # закрывать нечем; отсутствие сессии на стенде этим не доказано
+                matched = False
+        return None if matched else (State.FAILED, ResultError.AUTH_FAILED)
 
     # --- gate (T-028 §28.7.3–§28.7.5) ---------------------------------------------------------
 
@@ -546,6 +735,12 @@ class HttpRunner:
             if v.cls is not None:
                 log.info("job %s: step %d gate %s (%s)", run.job.audit_id, v.ordinal, v.cls, v.why)
         classes = {v.cls for v in verdicts}
+        control = run.plan.requests[-1].ordinal
+        if run.session is SessionState.TERMINATED and (
+            egress.StepClass.INTEGRITY in classes
+            or not any(v.ordinal == control and v.cls is egress.StepClass.O1 for v in verdicts)
+        ):
+            run.session = SessionState.NOT_TERMINATED  # контрольный ответ стенда не доказан
         if egress.StepClass.INTEGRITY in classes:
             return State.FAILED, ResultError.ANALYSIS_FAILED
         if classes & {egress.StepClass.O2, egress.StepClass.O3, egress.StepClass.O4}:
@@ -557,19 +752,36 @@ class HttpRunner:
     def _analyze(self, run: _Run, analyzer: zap.ZapAnalyzer, api: zap.StageApi) -> Outcome:
         """§4.2 пп. 3–5: пассивный анализ, строгая проверка, DNS после прогона — до `work_end`."""
         api.limit(run.work_end)
-        try:
+
+        def verified() -> Outcome | None:
             if not analyzer.wait_passive(run.stop, run.work_end):
-                return (
-                    (State.STOPPED, None)
-                    if run.stop.is_set()
-                    else (
-                        State.FAILED,
-                        ResultError.TIMEOUT,
-                    )
-                )
-            templates = [r.template for r in run.plan.requests]
-            observations = analyzer.collect(run.journal, templates)
-            run.snapshot = self._snapshot(run, observations)
+                return self._interrupted(run)
+            templates = [r.template for r in run.plan.requests if r.role is StepRole.ROUTE]
+            run.snapshot = self._snapshot(run, analyzer.collect(run.journal, templates))
+            return None
+
+        failure = self._analysis(run, verified)
+        if failure is not None:
+            return failure
+        assert run.snapshot is not None  # noqa: S101 - verified() без отказа строит снимок
+        after = self._dns(run)
+        if after is not None:
+            if after is ResultError.AREA_CHANGED:
+                log.warning("job %s: area addresses not confirmed after the run", run.job.audit_id)
+            return State.FAILED, after
+        log.info(
+            "job %s: observations verified: steps %d, findings %d, pages %d",
+            run.job.audit_id,
+            run.snapshot.steps,
+            run.snapshot.findings,
+            len(run.snapshot.pages),
+        )
+        return State.COMPLETED, None
+
+    def _analysis(self, run: _Run, stage: Callable[[], Outcome | None]) -> Outcome | None:
+        """Стадия анализа ZAP: отказы → исход. `ZapUnprovenError` — наружу."""
+        try:
+            return stage()
         except zap.ZapUnprovenError:
             raise
         except zap.DeadlineExceededError:
@@ -585,27 +797,16 @@ class HttpRunner:
         except zap.ZapError:  # нарушение §5, отказ API при анализе
             log.warning("job %s: zap analysis failed", run.job.audit_id)
             return State.FAILED, ResultError.ANALYSIS_FAILED
-        after = self._dns(run)
-        if after is not None:
-            if after is ResultError.AREA_CHANGED:
-                log.warning("job %s: area addresses not confirmed after the run", run.job.audit_id)
-            return State.FAILED, after
-        log.info(
-            "job %s: observations verified: steps %d, findings %d, pages %d",
-            run.job.audit_id,
-            run.snapshot.steps,
-            run.snapshot.findings,
-            len(run.snapshot.pages),
-        )
-        return State.COMPLETED, None
 
     def _snapshot(self, run: _Run, observations: zap.Observations) -> obs.Snapshot:
         """Ред. 4 §2, §5, §8: проверенные результаты → неизменяемый снимок (один раз). Описание
         шага — из проверенного плана (индекс, `route_id`, метод, шаблон), без конкретного пути."""
-        # §8.2: `i` — позиция шага в `route_ids` задания (= порядок шагов ROUTE плана), а журнал и
-        # результаты §5 нумеруют шаги по `ordinal` плана (с 1).
+        # §8.2: `i` — позиция шага в плане (у BLACK_BOX — в `route_ids` задания), а журнал и
+        # результаты §5 нумеруют шаги по `ordinal` плана (с 1). GRAY_BOX — `nulltrace-obs/2`.
+        gray = run.job.mode is Mode.GRAY_BOX
+        routes = [r.route_id for r in run.plan.requests if r.role is StepRole.ROUTE]
         index = {req.ordinal: i for i, req in enumerate(run.plan.requests)}
-        if [req.route_id for req in run.plan.requests] != list(run.job.route_ids):
+        if routes != list(run.job.route_ids):
             raise obs.ObservationsError("plan order")
         steps = []
         for st in observations.steps:
@@ -614,9 +815,13 @@ class HttpRunner:
                 raise obs.ObservationsError("step outside the plan")
             planned = run.plan.requests[i]
             rd = st.rd.value if st.rd is not None else None
-            steps.append(
-                obs.step_item(i, planned.route_id, planned.method, planned.template, st.status, rd)
-            )
+            method, template = planned.method, planned.template
+            if gray:
+                role = planned.role.value
+                item = obs.step_item_v2(i, role, planned.route_id, method, template, st.status, rd)
+            else:
+                item = obs.step_item(i, planned.route_id or "", method, template, st.status, rd)
+            steps.append(item)
         findings = []
         for f in observations.findings:
             i = index.get(f.step)
@@ -626,7 +831,11 @@ class HttpRunner:
                 obs.finding_item(i, f.rule_ref, f.plugin_id, f.risk, f.confidence, f.cwe)
             )
         header = obs.Header(
-            run.job.audit_id, run.job.plan_digest, self._engine_version, zap.EXPECTED_VERSION
+            run.job.audit_id,
+            run.job.plan_digest,
+            self._engine_version,
+            zap.EXPECTED_VERSION,
+            obs.FORMAT_V2 if gray else obs.FORMAT,
         )
         return obs.build(header, steps, findings)
 
@@ -665,9 +874,11 @@ class HttpRunner:
         stop: threading.Event,
         run_deadline: float,
         sent: list[float],
+        received: list[bytes],
     ) -> int:
-        """Один запрос и ответ; код статуса. В `sent` — время начала `sendall` (только после
-        установленного соединения). Сокет закрывается до возврата в любом исходе."""
+        """Один запрос и ответ; код статуса, в `received` — заголовок ответа. В `sent` —
+        время начала `sendall` (только после установленного соединения). Сокет закрывается до
+        возврата в любом исходе."""
         limits = self._limits
         end = min(self._clock() + limits.request_timeout_s, run_deadline)
 
@@ -700,7 +911,9 @@ class HttpRunner:
                     buf += chunk
             except OSError:
                 raise _StepFailedError from None
-        return final_status(buf)
+        code, head = final_response(buf)
+        received.append(head)
+        return code
 
     def _open(
         self,
@@ -731,8 +944,12 @@ class HttpRunner:
 
 
 def final_status(buf: bytes) -> int:
-    """Код конечного ответа: промежуточные 1xx (кроме 101) пропускаются; 101, только 1xx,
-    неверная строка статуса — отказ шага."""
+    return final_response(buf)[0]
+
+
+def final_response(buf: bytes) -> tuple[int, bytes]:
+    """Код и заголовок конечного ответа: промежуточные 1xx (кроме 101) пропускаются; 101,
+    только 1xx, неверная строка статуса — отказ шага."""
     pos = 0
     while True:
         match = STATUS_RE.match(buf, pos)
@@ -740,7 +957,7 @@ def final_status(buf: bytes) -> int:
             raise _StepFailedError
         code = int(match.group(1))
         if code >= 200:
-            return code
+            return code, buf[pos:].partition(b"\r\n\r\n")[0]
         if code == 101:
             raise _StepFailedError  # смена протокола не запрашивалась
         end = buf.find(b"\r\n\r\n", match.start())

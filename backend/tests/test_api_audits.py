@@ -44,6 +44,7 @@ AUDIT_KEYS = {
     "scenario_version",
     "error_code",
     "cancel_requested",
+    "session_state",
 }
 SCENARIO = registry.REGISTRY[PROFILE].scenario_version
 

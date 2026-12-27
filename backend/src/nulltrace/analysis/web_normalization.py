@@ -11,7 +11,8 @@
 - покрытие: каждый шаг плана наблюдался ровно один раз, лишних нет. Код `ROUTE` — 100–599 и с
   ожидаемым не сравнивается; код `AUTH_*` равен `expected_status`, кроме
   `AUTH_POST_LOGOUT_VERIFY` (несоответствие — признак незавершённой сессии, а не отказ).
-  Снимок `nulltrace-obs/1` шагов `AUTH_*` не содержит, поэтому план GRAY_BOX до T-030 отклоняется;
+  Формат снимка определяет план (T-030): с шагами `AUTH_*` — `nulltrace-obs/2` (номер `i` — по всем
+  шагам, роль совпадает), без них — `nulltrace-obs/1`; иное сочетание отклоняется;
 - fingerprint v2 — правило, метод и шаблон. Находка на нескольких шагах — одна логическая находка с
   вариантами по шагам. Основной вариант выбирается сначала среди шагов `ROUTE`, затем по
   приоритету v1: служебные шаги аутентификации не меняют атрибуты находок обычных маршрутов.
@@ -75,9 +76,18 @@ class StepFinding:
     cwe_id: int | None
 
 
+def plan_format(roles: Iterable[PlanStepRole]) -> str:
+    """Формат снимка плана: только `ROUTE` — `nulltrace-obs/1`, с `AUTH_*` — `nulltrace-obs/2`."""
+    return obs.FORMAT if all(r is PlanStepRole.ROUTE for r in roles) else obs.FORMAT_V2
+
+
 def snapshot_digest(audit_id: uuid.UUID, snapshot: WebSnapshot) -> str:
     header = obs.Header(
-        audit_id, snapshot.plan_digest, snapshot.engine_version, snapshot.zap_version
+        audit_id,
+        snapshot.plan_digest,
+        snapshot.engine_version,
+        snapshot.zap_version,
+        snapshot.format,
     )
     return obs.digest(header, snapshot.items)
 
@@ -91,7 +101,7 @@ def _items(audit_id: uuid.UUID, snapshot: WebSnapshot) -> list[dict[str, Any]]:
     for data in snapshot.items:
         try:
             item = json.loads(data)
-            canonical = obs.check_item(item)
+            canonical = obs.check_item(item, snapshot.format)
         except ValueError:  # включая ObservationsError и ошибки разбора
             raise NormalizationError("snapshot item") from None
         if canonical != data:
@@ -103,20 +113,22 @@ def _items(audit_id: uuid.UUID, snapshot: WebSnapshot) -> list[dict[str, Any]]:
 def normalize_snapshot(
     audit_id: uuid.UUID, snapshot: WebSnapshot, plan_digest: str, plan: Sequence[PlanStep]
 ) -> NormalizedResult:
-    """Снимок `nulltrace-obs/1` + сохранённый план → результат norm/2, иначе отказ."""
+    """Снимок + сохранённый план → результат norm/2, иначе отказ."""
     if snapshot.plan_digest != plan_digest:
         raise NormalizationError("snapshot plan")
+    planned = sorted(plan, key=lambda s: s.ordinal)
+    if snapshot.format != plan_format(s.role for s in planned):
+        raise NormalizationError("snapshot format")
     items = _items(audit_id, snapshot)
-    routes = [s for s in sorted(plan, key=lambda s: s.ordinal) if s.role is PlanStepRole.ROUTE]
     steps: list[StepObservation] = []
     findings: list[StepFinding] = []
     for item in items:
         index = item["i"]
-        if index >= len(routes):
+        if index >= len(planned):
             raise NormalizationError("step not planned")
-        step = routes[index]
+        step = planned[index]
         if item["t"] == "S":
-            if item["rid"] != step.route_id:
+            if (item["rid"], item.get("rl", obs.ROUTE)) != (step.route_id, step.role.value):
                 raise NormalizationError("step mismatch")
             redirect = None if item["rd"] is None else RedirectScope(item["rd"])
             steps.append(

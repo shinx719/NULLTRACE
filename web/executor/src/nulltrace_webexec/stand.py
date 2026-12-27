@@ -6,8 +6,9 @@
 параметров и лимит ответа: всё, что получит Runner, соответствует digest, сверенному при допуске.
 
 Проверка задания — в порядке контракта §4 п. 5: `policy_version` (до любых digest) →
-`stand_id` → `manifest_digest` → `route_ids` по своему манифесту → `mode` = BLACK_BOX и
-`secret_slot` = null → пересчитанный `plan_digest`. Полученный digest не копируется. Ошибки ядра
+`stand_id` → `manifest_digest` → `route_ids` по своему манифесту → `mode` и `secret_slot` (BLACK_BOX
+— null; GRAY_BOX — слот манифеста, T-030 §3) → пересчитанный `plan_digest`. Полученный digest не
+копируется. Ошибки ядра
 (`PlanError`) отображаются только в коды протокола v2. Сетевых операций нет.
 """
 
@@ -19,19 +20,38 @@ from pathlib import Path
 from typing import Any
 
 from nulltrace_webcore.manifest import StandManifest, parse, parse_template, read_document
-from nulltrace_webcore.plan import PlanError, build_plan, resolve_routes, route_set_digest
+from nulltrace_webcore.plan import (
+    PlanError,
+    PlanErrorCode,
+    StepRole,
+    build_plan,
+    resolve_routes,
+    route_set_digest,
+)
 from nulltrace_webcore.protocol import Admit, ErrorCode, Job, Mode
 
 
 @dataclass(frozen=True, slots=True)
 class PlannedRequest:
-    """Шаг BLACK_BOX: конкретный путь — шаблон манифеста с его синтетическими значениями."""
+    """Шаг плана. ROUTE: конкретный путь — шаблон манифеста с его синтетическими значениями;
+    `AUTH_*` (T-030): путь действия манифеста, `route_id` нет, есть ожидаемый код."""
 
     ordinal: int
-    route_id: str
+    route_id: str | None
     method: str
     path: str
     template: str  # `path_template` манифеста (T-028 §5: сверка записи ZAP)
+    role: StepRole = StepRole.ROUTE
+    expected_status: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class AuthForm:
+    """Форма входа из манифеста; значений секретов здесь нет."""
+
+    secret_slot: str
+    username_field: str
+    password_field: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -47,6 +67,7 @@ class VerifiedPlan:
     port: int
     max_response_bytes: int
     requests: tuple[PlannedRequest, ...]
+    auth: AuthForm | None = None  # только GRAY_BOX
 
 
 def _concrete_path(template: str, params: dict[str, str]) -> str:
@@ -69,7 +90,6 @@ class TrustedStand:
         self._paths = {
             r["route_id"]: _concrete_path(r["path_template"], r["params"]) for r in doc["routes"]
         }
-        self._templates = {r["route_id"]: str(r["path_template"]) for r in doc["routes"]}
 
     @classmethod
     def load(cls, path: Path, policy_versions: tuple[str, ...]) -> TrustedStand:
@@ -100,16 +120,21 @@ class TrustedStand:
             routes = resolve_routes(self._manifest, job.route_ids)
         except PlanError:
             return ErrorCode.UNKNOWN_ROUTE  # пусто, повтор, больше 200, нет в манифесте (§4 п. 5)
-        if job.mode is not Mode.BLACK_BOX or job.secret_slot is not None:
+        if job.mode is Mode.BLACK_BOX and job.secret_slot is not None:
             return ErrorCode.MODE_NOT_SUPPORTED
         try:
             built = build_plan(
                 manifest=self._manifest,
-                mode=Mode.BLACK_BOX.value,
+                mode=job.mode.value,
                 routes=routes,
                 policy_version=job.policy_version,
             )
-        except PlanError:
+        except PlanError as exc:
+            if exc.code is PlanErrorCode.AUTH_NOT_SUPPORTED:
+                return ErrorCode.MODE_NOT_SUPPORTED
+            return ErrorCode.PLAN_MISMATCH
+        auth = self._manifest.auth if job.mode is Mode.GRAY_BOX else None
+        if auth is not None and job.secret_slot != auth.secret_slot:
             return ErrorCode.PLAN_MISMATCH
         if built.plan_digest != job.plan_digest:
             return ErrorCode.PLAN_MISMATCH
@@ -119,11 +144,12 @@ class TrustedStand:
                 s.ordinal,
                 s.route_id,
                 s.method,
-                self._paths[s.route_id],
-                self._templates[s.route_id],
+                self._paths[s.route_id] if s.route_id is not None else s.path_template,
+                s.path_template,
+                s.role,
+                s.expected_status,
             )
             for s in built.steps
-            if s.route_id is not None
         )
         return VerifiedPlan(
             audit_id=str(job.audit_id),
@@ -135,6 +161,11 @@ class TrustedStand:
             port=port,
             max_response_bytes=self._max_response,
             requests=requests,
+            auth=(
+                AuthForm(auth.secret_slot, auth.username_field, auth.password_field)
+                if auth is not None
+                else None
+            ),
         )
 
     def check_admit(self, request: Admit) -> ErrorCode | str:

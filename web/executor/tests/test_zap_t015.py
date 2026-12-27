@@ -57,6 +57,7 @@ def test_allowed_operations_are_t015_plus_timeout_and_upstream(t015: ModuleType)
         "network/view/getHttpProxy",
         "network/view/isHttpProxyEnabled",
         "network/view/getHttpProxyExclusions",
+        "alert/action/deleteAllAlerts",  # T-030 §5: находки по фазам
     }
     assert extra == zap.ALLOWED_API_PATHS - t015.ALLOWED_API_PATHS
     assert t015.ALLOWED_API_PATHS <= zap.ALLOWED_API_PATHS

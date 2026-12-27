@@ -113,6 +113,7 @@ MAX_REPLIES: dict[str, dict[str, Any]] = {
     },
     "status": {"audit_id": str(AUDIT), "state": "STOPPING"},
     "stop": {"audit_id": str(AUDIT), "state": "STOPPED", "tombstone": True},
+    "revoke": {"audit_id": str(AUDIT), "state": "STOPPED", "tombstone": True},
     "result": {
         "audit_id": str(AUDIT),
         "state": "FAILED",
@@ -121,6 +122,7 @@ MAX_REPLIES: dict[str, dict[str, Any]] = {
         "steps_total": p.MAX_STEPS,
         "steps_done": p.MAX_STEPS,
         "observations": None,  # ред. 4 §3: не COMPLETED — null
+        "session_state": None,
     },
 }
 
@@ -222,7 +224,7 @@ def test_invalid_jobs_rejected(changes: dict[str, Any]) -> None:
 
 
 def test_addressed_ops_require_instance() -> None:
-    for op in ("status", "stop", "result"):
+    for op in ("status", "stop", "revoke", "result"):
         req = p.Addressed(op, INSTANCE, AUDIT)
         assert p.decode_request(p.encode_request(req)) == req
         with pytest.raises(p.ProtocolError):

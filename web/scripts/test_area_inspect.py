@@ -20,6 +20,7 @@ from area_inspect import (
     gate_problems,
     idle_state_problems,
     listener_problems,
+    manifest_auth_actions,
     started_ns,
     zap_problems,
 )
@@ -221,6 +222,29 @@ class GateProblemsTest(unittest.TestCase):
         self.assertTrue(any("GATE_TARGET" in p for p in found), found)
         found = gate_problems({k: v for k, v in GATE_ENV.items() if k != "GATE_TARGET"}, ADDR, 8080)
         self.assertTrue(any("GATE_TARGET" in p for p in found), found)
+
+    def test_auth_actions(self) -> None:
+        """T-030 §2: действия сессии — точно как в манифесте; лишние и отсутствующие — отказ."""
+        acts = "login=/login logout=/logout"
+        self.assertEqual(
+            gate_problems({**GATE_ENV, "GATE_AUTH_ACTIONS": acts}, ADDR, 8080, acts), []
+        )
+        for env, expected in (
+            ({}, acts),
+            ({"GATE_AUTH_ACTIONS": acts}, None),
+            ({"GATE_AUTH_ACTIONS": "login=/x logout=/logout"}, acts),
+            ({"GATE_AUTH_ACTIONS": ""}, ""),  # манифест не разобран
+        ):
+            with self.subTest(env=env):
+                found = gate_problems({**GATE_ENV, **env}, ADDR, 8080, expected)
+                self.assertTrue(any("GATE_AUTH_ACTIONS" in p for p in found), found)
+
+    def test_manifest_auth_actions_of_both_stands(self) -> None:
+        self.assertEqual(manifest_auth_actions("helpdesk"), "login=/login logout=/logout")
+        self.assertEqual(
+            manifest_auth_actions("catalog"), "login=/session/open logout=/session/close"
+        )
+        self.assertEqual(manifest_auth_actions("missing"), "")
 
     def test_undetermined(self) -> None:
         for ips, port in (({**ADDR, "stand": {}}, 8080), (ADDR, None), (ADDR, "8080")):

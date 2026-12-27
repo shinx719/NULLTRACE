@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import enum
 import hashlib
+import hmac
 import json
 import re
 import secrets
@@ -28,7 +29,7 @@ import socket
 import time
 import uuid
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from nulltrace_webcore import gateledger
@@ -82,6 +83,11 @@ def load_key(path: str) -> str:
 
 def token_sha256(token: str) -> str:
     return hashlib.sha256(token.encode("ascii")).hexdigest()
+
+
+def body_mac(token: str, body: bytes) -> str:
+    """T-030 §2: HMAC-SHA256 тела действия аутентификации; ключ — токен разрешения."""
+    return hmac.new(token.encode("ascii"), body, hashlib.sha256).hexdigest()
 
 
 SocketFactory = Callable[[], socket.socket]
@@ -202,7 +208,7 @@ class GateClient:
 class Permit:
     step: int
     permit_id: str
-    token: str  # 32 hex — только в памяти потока прогона; в журнал не попадает
+    token: str = field(repr=False)  # 32 hex — только в памяти потока прогона
 
 
 class GateRun:
@@ -258,9 +264,12 @@ class GateRun:
             raise
         self._checked(doc)
 
-    def permit(self, step: int, method: str, path: str) -> Permit:
+    def permit(
+        self, step: int, method: str, path: str, *, action: str | None = None, content: bytes = b""
+    ) -> Permit:
+        """`action` (T-030 §2) — `login` или `logout`: gate получает длину и `body_mac` тела."""
         token = secrets.token_bytes(16).hex()
-        body = {
+        body: dict[str, Any] = {
             "op_id": str(uuid.uuid4()),
             "run_id": self.run_id,
             "step": step,
@@ -268,6 +277,12 @@ class GateRun:
             "path": path,
             "token_sha256": token_sha256(token),
         }
+        if action is not None:
+            body["auth"] = {
+                "action": action,
+                "body_len": len(content),
+                "body_mac": body_mac(token, content),
+            }
         doc = self._checked(self._client.call("POST", "/v1/permit", body))
         pid = doc.get("permit_id")
         if not isinstance(pid, str) or doc.get("state") != "ISSUED":

@@ -26,7 +26,13 @@ from urllib.parse import parse_qsl, urlsplit
 
 from nulltrace_webcore.protocol import loads_strict
 
-from nulltrace_gate.core import GateCore, GateError, LedgerFullError
+from nulltrace_gate.core import (
+    AUTH_ACTIONS,
+    MAX_AUTH_BODY,
+    GateCore,
+    GateError,
+    LedgerFullError,
+)
 from nulltrace_gate.http1 import SILENT, RequestError, parse_request, read_head, rst, send_response
 from nulltrace_gate.proxy import Proxy, log
 
@@ -95,6 +101,18 @@ def _str(v: Any, name: str, limit: int) -> str:
     if not isinstance(v, str) or not 0 < len(v) <= limit:
         raise BadRequestError(name)
     return v
+
+
+def _auth(v: Any) -> dict[str, Any]:
+    """T-030 §2: действие аутентификации — точный набор полей."""
+    if not isinstance(v, dict) or set(v) != {"action", "body_len", "body_mac"}:
+        raise BadRequestError("auth")
+    if v["action"] not in AUTH_ACTIONS:
+        raise BadRequestError("auth")
+    if type(v["body_len"]) is not int or not 0 <= v["body_len"] <= MAX_AUTH_BODY:
+        raise BadRequestError("auth")
+    _match(v["body_mac"], _SHA, "auth")
+    return dict(v)
 
 
 def _body(doc: Any, keys: set[str]) -> dict[str, Any]:
@@ -261,7 +279,9 @@ class Ctl:
                 finally:  # отказ или повтор op_id закрытого прогона — снова DRAINING
                     self.proxy.drain_if_idle_locked()
         if url.path == "/v1/permit":
-            d = _body(doc, {"op_id", "run_id", "step", "method", "path", "token_sha256"})
+            keys = {"op_id", "run_id", "step", "method", "path", "token_sha256"}
+            with_auth = isinstance(doc, dict) and "auth" in doc
+            d = _body(doc, keys | {"auth"} if with_auth else keys)
             step = d["step"]
             if not isinstance(step, int) or isinstance(step, bool) or not 0 <= step < 1_000_000:
                 raise BadRequestError("step")
@@ -272,6 +292,7 @@ class Ctl:
                 _str(d["method"], "method", 8),
                 _str(d["path"], "path", 2048),
                 _match(d["token_sha256"], _SHA, "token_sha256"),
+                _auth(d["auth"]) if with_auth else None,
             )
         if url.path == "/v1/revoke":
             d = _body(doc, {"op_id", "run_id", "permit_id"})

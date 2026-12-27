@@ -211,7 +211,10 @@ def env_of(c: dict[str, Any]) -> dict[str, str]:
 
 
 def gate_problems(
-    gate_env: dict[str, str], ips: dict[str, dict[str, str]], stand_port: Any
+    gate_env: dict[str, str],
+    ips: dict[str, dict[str, str]],
+    stand_port: Any,
+    auth_actions: str | None = None,
 ) -> list[str]:
     """AG-01: цель и адреса gate — только из доверенной конфигурации, точное совпадение строк."""
     out: list[str] = []
@@ -234,7 +237,25 @@ def gate_problems(
         )
     if gate_env.get("GATE_CTL_LISTEN") != f"{gate['ctl-net']}:{GATE_CTL_PORT}":
         out.append(f"участник gate: GATE_CTL_LISTEN не равен адресу gate в ctl-net:{GATE_CTL_PORT}")
+    if gate_env.get("GATE_AUTH_ACTIONS") != auth_actions or auth_actions == "":
+        out.append("участник gate: GATE_AUTH_ACTIONS не равен действиям сессии манифеста (T-030)")
     return out
+
+
+def manifest_auth_actions(area: str) -> str | None:
+    """T-030 §2: ожидаемое `GATE_AUTH_ACTIONS` по манифесту; без `auth` — переменной нет. Манифест
+    не разобран — пустая строка: не совпадает ни с чем, область не подтверждается."""
+    path = os.environ.get("MANIFEST_OVERRIDE") or f"web/stands/{area}/manifest.json"
+    try:
+        with open(path, encoding="utf-8") as fh:
+            auth = json.load(fh)["auth"]
+        return (
+            None
+            if auth is None
+            else f"login={auth['login']['path']} logout={auth['logout']['path']}"
+        )
+    except (OSError, ValueError, KeyError, TypeError):
+        return ""
 
 
 def trusted_config(area: str) -> dict[str, Any]:
@@ -463,7 +484,11 @@ def inspect(project: str, area: str, manifest_digest: str) -> dict[str, Any]:
 
     problems.extend(zap_problems(by_role))
     if len(by_role["gate"]) == 1:
-        problems.extend(gate_problems(env_of(by_role["gate"][0]), ips, manifest_port(area)))
+        problems.extend(
+            gate_problems(
+                env_of(by_role["gate"][0]), ips, manifest_port(area), manifest_auth_actions(area)
+            )
+        )
     participants.sort(key=lambda p: p["role"])
     fingerprint = {
         "check_version": CHECK_VERSION,

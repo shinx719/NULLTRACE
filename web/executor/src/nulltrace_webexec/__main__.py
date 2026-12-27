@@ -58,7 +58,7 @@ ENGINE_VERSION = "web-executor-0.2.0"
 POLICY_VERSIONS = ("web-policy/1",)
 # Q17 (T-028 §24.2): срок ожидания подтверждения остановки, не гарантия физической остановки;
 # не подтверждено в срок — backend сохраняет неопределённое состояние (D-017).
-STOP_GRACE_S = 10
+STOP_GRACE_S = 40  # завершение обмена, закрытие тестовой сессии (15 с, T-030 §4) и очистка
 
 log = logging.getLogger("nulltrace_webexec")
 

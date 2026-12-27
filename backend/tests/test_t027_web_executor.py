@@ -69,6 +69,9 @@ class FakeV2:
         self.polls: dict[uuid.UUID, int] = {}
         self.submits: list[tuple[uuid.UUID, uuid.UUID]] = []  # (instance, audit_id)
         self.stops: list[tuple[uuid.UUID, uuid.UUID]] = []
+        self.stop_ops: list[str] = []  # "stop" | "revoke" (T-030 §4)
+        self.session: str | None = None  # `result.session_state`
+        self.sticky_stop = 0  # сколько опросов задание остаётся STOPPING
         self.admits: list[dict[str, Any]] = []
         self.inject: dict[str, list[str]] = {}  # op → ["transport" | "<КОД>" | "restart"]
         # T-028 Q16: прекращение не доказано — задание остаётся STOPPING, `available: false`
@@ -171,8 +174,9 @@ class FakeV2:
                 tombstone=False,
                 ticket_id=TICKET,
             )
-        if op == "stop":
+        if op in ("stop", "revoke"):
             self.stops.append((self.instance, audit_id))
+            self.stop_ops.append(op)
             if audit_id not in self.jobs:
                 self.jobs[audit_id] = "STOPPED"
                 return self._reply(
@@ -191,6 +195,8 @@ class FakeV2:
                 if self.polls[audit_id] >= self.unproven_at:
                     self.jobs[audit_id] = state = "STOPPING"  # Q16: retire, не конечное
                     self.available = False
+            elif state == "STOPPING" and self.sticky_stop > 0:
+                self.sticky_stop -= 1
             elif state == "STOPPING":
                 self.jobs[audit_id] = state = "STOPPED"
             elif state == "RUNNING":
@@ -214,6 +220,7 @@ class FakeV2:
             steps_total=total,
             steps_done=done,
             observations=self._summary(audit_id) if outcome == "COMPLETED" else None,
+            session_state=self.session,
         )
 
     def snapshot(self, aid: uuid.UUID) -> obs.Snapshot:

@@ -310,6 +310,18 @@ class Audit(Base):
     findings: Mapped[list[Finding]] = relationship(
         back_populates="audit", cascade="all, delete-orphan", passive_deletes=True
     )
+    session_outcome: Mapped[WebSessionOutcome | None] = relationship(
+        primaryjoin="Audit.id == foreign(WebSessionOutcome.audit_id)",
+        lazy="joined",
+        viewonly=True,
+        uselist=False,
+    )
+
+    @property
+    def session_state(self) -> SessionState | None:
+        """Только завершённый GRAY_BOX веб-аудита (T-030); у нового объекта связи ещё нет."""
+        outcome = self.__dict__.get("session_outcome")
+        return outcome.session_state if isinstance(outcome, WebSessionOutcome) else None
 
     @validates("error_code")
     def _validate_error_code(self, _key: str, value: str | None) -> str | None:
@@ -727,7 +739,8 @@ class AuditPlanStep(Base):
 
 
 class WebObservationSnapshot(Base):
-    """Проверенный снимок наблюдений веб-аудита `nulltrace-obs/1` (T-029); 1:1 с планом.
+    """Проверенный снимок наблюдений веб-аудита (T-029); 1:1 с планом. Формат определяет режим
+    аудита: BLACK_BOX — `nulltrace-obs/1`, GRAY_BOX — `nulltrace-obs/2` (T-030).
 
     Записывается в одной транзакции с переходом в COMPLETED. `items` — канонические элементы снимка
     через перевод строки: по ним `digest` пересчитывается при чтении. Только шаблоны маршрутов,
@@ -753,6 +766,25 @@ class WebObservationSnapshot(Base):
     engine_version: Mapped[str] = mapped_column(String(VERSION_MAX))
     zap_version: Mapped[str] = mapped_column(String(VERSION_MAX))
     items: Mapped[str] = mapped_column(Text)
+
+
+class SessionState(enum.StrEnum):
+    """Тестовая сессия GRAY_BOX после конечного итога (T-030 §4)."""
+
+    NOT_OPENED = "NOT_OPENED"  # доказано: запрос входа не отправлялся
+    TERMINATED = "TERMINATED"
+    NOT_TERMINATED = "NOT_TERMINATED"  # завершение сессии не доказано
+
+
+class WebSessionOutcome(Base):
+    """Состояние тестовой сессии GRAY_BOX (T-030); пишется в транзакции конечного итога аудита."""
+
+    __tablename__ = "web_session_outcome"
+
+    audit_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("audit_plan.audit_id", ondelete="CASCADE"), primary_key=True
+    )
+    session_state: Mapped[SessionState] = mapped_column(_enum(SessionState, "session_state"))
 
 
 class WebStepObservation(Base):

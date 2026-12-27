@@ -31,6 +31,9 @@ services:
       stand-net:
         ipv4_address: 10.231.40.18
         aliases: [stand-catalog]  # имя манифеста; в пути данных не разрешается (ZAP — IP-литерал, gate — GATE_TARGET)
+    environment:
+      STAND_CREDENTIALS_FILE: /run/secrets/stand_credentials
+    secrets: [stand_credentials]
     volumes:
       - ../probe/probe.py:/opt/nt-probe/probe.py:ro
     cpus: 0.5
@@ -67,7 +70,14 @@ services:
       # Каталог подтверждений и билетов (контракт §7 п. 3) — только чтение; путь задаёт area-check.sh.
       - ${NT_ATTEST_DIR:?запуск через web/scripts/area-check.sh}:/run/nulltrace-attest:ro
     # Ключ API web-zap (T-028): подтверждение чистоты ZAP, пассивный анализ; gate_key — управление gate (§28.7.3).
-    secrets: [zap_api_key, gate_key]
+    # stand_credentials (T-030 §3) — слот тестовой сессии: тот же локальный файл, что у стенда, только чтение.
+    secrets:
+      - zap_api_key
+      - gate_key
+      - source: stand_credentials
+        target: /run/secrets/slots/catalog-session.json
+    # Завершение обмена, закрытие тестовой сессии и очистка ZAP (STOP_GRACE_S = 40).
+    stop_grace_period: 50s
     cpus: 0.5
     mem_limit: 128m
     pids_limit: 64
@@ -131,6 +141,8 @@ services:
         ipv4_address: 10.231.40.35
     environment:
       GATE_TARGET: "10.231.40.18:8080"
+      # Действия тестовой сессии (T-030 §2) — пути манифеста; area_inspect сверяет. Нет — POST запрещён.
+      GATE_AUTH_ACTIONS: "login=/session/open logout=/session/close"
       GATE_PROXY_LISTEN: "10.231.40.4:3128"
       GATE_CTL_LISTEN: "10.231.40.35:3129"
     volumes:
@@ -187,6 +199,9 @@ networks:
       org.nulltrace.area: catalog
 
 secrets:
+  stand_credentials:
+    # Локальный файл вне Git: bash web/scripts/generate-stand-secrets.sh (каталог web/.secrets-v02dev).
+    file: ../.secrets-v02dev/catalog/stand_credentials.json
   zap_api_key:
     # Локальный файл вне Git: bash web/scripts/generate-stand-secrets.sh (каталог web/.secrets-v02dev).
     file: ../.secrets-v02dev/catalog/zap_api_key

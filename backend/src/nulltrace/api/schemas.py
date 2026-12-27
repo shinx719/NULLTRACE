@@ -29,6 +29,7 @@ from nulltrace.db.models import (
     HttpMethod,
     PlanStepRole,
     ScopeStatus,
+    SessionState,
     Severity,
     TargetType,
 )
@@ -249,6 +250,9 @@ class AuditOut(BaseModel):
     engine_version: str | None
     scenario_version: str | None
     error_code: str | None
+    # Тестовая сессия GRAY_BOX веб-аудита после итога (T-030). NOT_TERMINATED — признак
+    # SESSION_NOT_TERMINATED: завершение сессии не доказано; null — не применимо или нет итога.
+    session_state: SessionState | None = None
     cancel_requested: bool = False
 
 
@@ -333,6 +337,7 @@ class ResultSummaryOut(BaseModel):
     normalization_version: str | None  # null — наблюдения сохранены до T-016
     http_observations: int
     unique_endpoints: int
+    session_state: SessionState | None = None  # T-030; см. AuditOut
     observations_by_class: dict[ResponseClass, int]
     unique_endpoints_by_class: dict[ResponseClass, int]
     findings: int

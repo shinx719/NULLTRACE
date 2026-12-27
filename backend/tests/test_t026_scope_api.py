@@ -138,7 +138,7 @@ def test_web_stands_listing_has_no_origin_or_values(db_url: str, manifests: Path
     stands = client.get("/v1/web-stands").json()
     assert [s["stand_id"] for s in stands] == ["catalog", "helpdesk"]
     assert {s["stand_id"]: s["auth_supported"] for s in stands} == {
-        "catalog": False,
+        "catalog": True,
         "helpdesk": True,
     }
     text = json.dumps(stands)
@@ -180,8 +180,9 @@ def test_register_web_target_creates_draft_revision(db_url: str, manifests: Path
     registry = ManifestRegistry.from_directory(manifests)
     catalog = registry.get("catalog")
     assert catalog is not None and rev["manifest_digest"] == catalog.digest
-    # У стенда без аутентификации профиля нет; у helpdesk — один профиль со слотом из манифеста.
-    assert client.get(f"/v1/targets/{target['id']}/auth-profiles").json() == []
+    # У цели — один профиль со слотом из манифеста своего стенда.
+    (own,) = client.get(f"/v1/targets/{target['id']}/auth-profiles").json()
+    assert own["secret_slot"] == "catalog-session"  # noqa: S105
     hd = register(client, "helpdesk", HELPDESK_ROUTES)
     (profile,) = client.get(f"/v1/targets/{hd['id']}/auth-profiles").json()
     # Имя слота у исполнителя, не секрет.
@@ -411,8 +412,12 @@ def test_black_box_plan_routes_only(db_url: str, manifests: Path, web: FakeWebEx
 def test_gray_box_plan_and_auth_profile_rules(
     db_url: str, manifests: Path, web: FakeWebExecutor
 ) -> None:
+    doc = json.loads((manifests / "catalog.json").read_text(encoding="utf-8"))
+    doc["auth"] = None  # стенд без тестовой сессии
+    (manifests / "catalog.json").write_text(json.dumps(doc), encoding="utf-8")
     client = client_for(db_url, manifests, web)
     catalog, _ = approved_target(client)
+    assert client.get(f"/v1/targets/{catalog['id']}/auth-profiles").json() == []
     assert_error(create_audit(client, catalog["id"], "GRAY_BOX"), 422, "AUTH_NOT_SUPPORTED")
 
     hd, _ = approved_target(client, "helpdesk", HELPDESK_ROUTES)
@@ -503,9 +508,8 @@ def test_web_job_contains_only_templates(
     assert not any(f"'{v}'" in text for r in doc["routes"] for v in r["params"].values())
     web.finish.set()
     assert service_of(client.app).runner.wait_idle(5)  # type: ignore[arg-type]
-    # Снимок без шагов AUTH_* не покрывает план GRAY_BOX (T-030): отказ без данных (T-029).
     done = client.get(f"/v1/audits/{audit['id']}").json()
-    assert (done["status"], done["error_code"]) == ("FAILED", "ANALYSIS_FAILED")
+    assert (done["status"], done["error_code"]) == ("COMPLETED", None)
     assert done["scenario_version"] == "web-policy/1"
 
 

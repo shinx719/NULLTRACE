@@ -19,7 +19,7 @@ import uuid
 from collections.abc import Callable
 from typing import Any
 
-from nulltrace_gate.core import GateCore
+from nulltrace_gate.core import GateCore, body_mac
 from nulltrace_gate.ctl import Ctl
 from nulltrace_gate.netinfo import downstream_sockets, listening, upstream_sockets
 from nulltrace_gate.proxy import Limits, Proxy
@@ -42,6 +42,7 @@ class Stand:
         self.sock.listen(64)
         self.addr = f"127.0.0.1:{self.sock.getsockname()[1]}"
         self.requests: list[str] = []
+        self.bodies: list[bytes] = []  # тела POST, полученные стендом
         self.connections = 0
         self.lock = threading.Lock()
         self.stop = threading.Event()
@@ -88,6 +89,13 @@ class Stand:
         with self.lock:
             self.requests.append(line)
         method, path = line.split(" ")[0], line.split(" ")[1]
+        if method == "POST":
+            head, _, body = data.partition(b"\r\n\r\n")
+            size = int(head.lower().partition(b"content-length:")[2].split(b"\r\n")[0])
+            while len(body) < size:
+                body += c.recv(4096)
+            with self.lock:
+                self.bodies.append(body)
         try:
             how = SCENARIOS.get(path, _ok)(c, method)
         except OSError:
@@ -326,6 +334,28 @@ class Gate:
         )
         assert code == 200, obj
         return token, str(obj["permit_id"])
+
+    def permit_auth(
+        self, action: str, path: str, body: bytes, **override: Any
+    ) -> tuple[int, dict[str, Any], str]:
+        """Разрешение действия аутентификации (T-030): (код, ответ, токен)."""
+        token = secrets.token_hex(16)
+        self.step += 1
+        doc = {
+            "op_id": op(),
+            "run_id": self.run_id,
+            "step": self.step,
+            "method": "POST",
+            "path": path,
+            "token_sha256": hashlib.sha256(token.encode()).hexdigest(),
+            "auth": {
+                "action": action,
+                "body_len": len(body),
+                "body_mac": body_mac(token, body),
+            },
+        } | override
+        code, obj = self.call("POST", "/v1/permit", doc)
+        return code, obj, token
 
     def end(self) -> dict[str, Any]:
         code, obj = self.call("POST", "/v1/run/end", {"op_id": op(), "run_id": self.run_id})

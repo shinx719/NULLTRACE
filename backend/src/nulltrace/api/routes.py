@@ -249,6 +249,7 @@ def get_audit_summary(audit_id: uuid.UUID, results: Results) -> ResultSummaryOut
         engine_version=audit.engine_version,
         scenario_version=audit.scenario_version,
         normalization_version=audit.normalization_version,
+        session_state=audit.session_state,
         http_observations=summary.http_observations,
         unique_endpoints=summary.unique_endpoints,
         observations_by_class=summary.observations_by_class,

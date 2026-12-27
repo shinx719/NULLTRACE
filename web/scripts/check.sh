@@ -22,7 +22,7 @@ if [ -n "${WSL_DISTRO_NAME:-}" ] || grep -qi microsoft /proc/sys/kernel/osreleas
   PATH="$(tr ':' '\n' <<<"${PATH}" | grep -v '^/mnt/' | paste -sd:)"; export PATH
 fi
 
-ALL=(selftest selftest-interrupt interrupt zap-quiesce selftest-arm web-mode gate-integration gate-e2e seal zap-negative)
+ALL=(selftest selftest-interrupt interrupt zap-quiesce selftest-arm web-mode gate-integration gate-e2e seal zap-negative gray)
 command_of() {
   case "$1" in
     selftest|selftest-interrupt|selftest-arm) echo "web/scripts/area-check.sh $1" ;;
@@ -33,6 +33,7 @@ command_of() {
     gate-e2e) echo "web/scripts/gate-e2e-check.sh" ;;
     seal) echo "web/scripts/area-seal-check.sh" ;;
     zap-negative) echo "web/scripts/web-zap-negative-check.sh" ;;
+    gray) echo "web/scripts/gray-check.sh" ;;
     *) return 1 ;;
   esac
 }
@@ -105,7 +106,7 @@ fast_scripts() {
   py() { uv run --no-sync --project backend python "$@"; }
   py web/tools/test_stand_manifest.py && py web/probe/test_probe.py \
     && py web/scripts/test_area_inspect.py && py web/scripts/test_area_seal.py \
-    && py web/stands/negative/test_app.py
+    && py web/stands/negative/test_app.py && py web/scripts/test_marker_scan.py
 }
 fast() {  # проекты независимы — параллельно
   local p names=() pids=() i rc t0="${SECONDS}" list
@@ -131,6 +132,7 @@ level_of() {  # уровень, компонент → проверки
     "smoke area") echo zap-quiesce ;;
     "smoke gate") echo gate-integration ;;
     "smoke executor") echo web-mode ;;
+    "smoke session"|"regression session") echo gray ;;
     "smoke seal") echo seal ;;
     "regression area") echo zap-quiesce selftest selftest-arm interrupt ;;
     "regression gate") echo gate-integration gate-e2e zap-negative ;;

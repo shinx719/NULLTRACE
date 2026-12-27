@@ -11,6 +11,7 @@
                                             # | badpath | badmethod | twotokens | badhost
     end RUN BOOT                             # run/end и подтверждение quiesced (≤ 8 с)
     ledger RUN BOOT                          # учёт: критерии 1–9 и счётчики допусков
+    events                                   # учёт последнего прогона полностью (T-030)
     permit RUN STEP METHOD PATH              # разрешение без запроса (истечение, квоты)
     cycle N PREFIX TARGET BOOT MAC           # до N пар run/begin + run/end — до первого отказа
                                             # (заполнение квоты прогонов gate)
@@ -206,6 +207,12 @@ def main(argv: list[str]) -> int:
             t0 = time.monotonic()
             ok = gr.end()
             return _out({"quiesced": ok, "seconds": round(time.monotonic() - t0, 2)})
+        if cmd == "events" and not args:
+            st = _client().state()
+            boot, run = str(st["boot"]), str(st["run_id"])
+            gr = egress.GateRun(_client(), boot=boot, target="-", stand_mac="-", run_id=run)
+            read, problems = gr.ledger()
+            return _out({"problems": problems, "events": read.events})
         if cmd == "ledger" and len(args) == 2:
             gr = egress.GateRun(_client(), boot=args[1], target="-", stand_mac="-", run_id=args[0])
             read, problems = gr.ledger()

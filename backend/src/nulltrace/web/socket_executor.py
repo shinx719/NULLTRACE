@@ -62,11 +62,13 @@ from nulltrace_webcore.protocol import (
     Submit,
 )
 from nulltrace_webcore.protocol import ErrorCode as Wire
+from nulltrace_webcore.stopsignal import revoked_event
 from nulltrace_webcore.transport import TransportError
 
+from nulltrace.analysis.web_normalization import plan_format
 from nulltrace.audits.executor import ExecutionOutcome, ExecutionResult, WebSnapshot
 from nulltrace.core.errors import ErrorCode
-from nulltrace.db.models import PlanStepRole
+from nulltrace.db.models import AuditMode, PlanStepRole, SessionState
 from nulltrace.web.executor import AdmitRequest, AdmitResult, WebExecutionJob, WebJobStep
 
 log = logging.getLogger("nulltrace.web.socket_executor")
@@ -82,6 +84,7 @@ RESULT_CODES = {
     "TIMEOUT": ErrorCode.AUDIT_TIMEOUT,
     "ANALYSIS_FAILED": ErrorCode.ANALYSIS_FAILED,
     "LIMIT_EXCEEDED": ErrorCode.LIMIT_EXCEEDED,
+    "AUTH_FAILED": ErrorCode.AUTH_FAILED,
 }
 
 # §4 пп. 4–7 и ошибки формы запроса: на первую доставленную попытку — задание не принято.
@@ -104,9 +107,22 @@ REFUSED_BEFORE_START = frozenset(
 )
 
 
+def snapshot_steps(job: WebExecutionJob) -> tuple[WebJobStep, ...]:
+    """Шаги снимка: `S.i` — позиция здесь. BLACK_BOX — маршруты, GRAY_BOX — весь план (T-030)."""
+    return job.steps if job.mode is AuditMode.GRAY_BOX else route_steps(job)
+
+
 def route_steps(job: WebExecutionJob) -> tuple[WebJobStep, ...]:
-    """Шаги `ROUTE` задания в порядке `route_ids` (§3; ред. 4 §8.2: `S.i` — позиция здесь)."""
+    """Шаги `ROUTE` задания в порядке `route_ids` (§3)."""
     return tuple(s for s in job.steps if s.role is PlanStepRole.ROUTE and s.route_id)
+
+
+def _session(final: Reply) -> SessionState | None:
+    """`result.session_state`. «Надгробие» (0 шагов) задание не выполняло — `NOT_OPENED`."""
+    value = final.fields["session_state"]
+    if value is not None:
+        return SessionState(value)
+    return SessionState.NOT_OPENED if final.fields["steps_total"] == 0 else None
 
 
 class _RejectedError(Exception):
@@ -222,10 +238,26 @@ class SocketWebExecutor:
 
     # --- выполнение ------------------------------------------------------------------------------
 
-    def _result(self, outcome: ExecutionOutcome, code: ErrorCode | None = None) -> ExecutionResult:
-        return ExecutionResult(outcome, self.engine_version, code)
+    def _result(
+        self,
+        outcome: ExecutionOutcome,
+        code: ErrorCode | None = None,
+        session: SessionState | None = None,
+    ) -> ExecutionResult:
+        return ExecutionResult(outcome, self.engine_version, code, session_state=session)
 
     def execute(self, job: WebExecutionJob, stop: threading.Event) -> ExecutionResult:
+        """T-030 §4: у GRAY_BOX состояние сессии есть всегда; не доказано — `NOT_TERMINATED`."""
+        result = self._execute(job, stop)
+        if job.mode is not AuditMode.GRAY_BOX:
+            return dataclasses.replace(result, session_state=None)
+        if result.session_state is None:
+            return dataclasses.replace(result, session_state=SessionState.NOT_TERMINATED)
+        return result
+
+    def _execute(self, job: WebExecutionJob, stop: threading.Event) -> ExecutionResult:
+        never = SessionState.NOT_OPENED  # задание не принималось: запросов не было
+        revoked = revoked_event(stop)
         aid = job.audit_id
         wire = wire_job(job)
         instance: uuid.UUID | None = None  # адресат задания
@@ -234,7 +266,7 @@ class SocketWebExecutor:
         submit_sent = False
         ever_uncertain = False  # была попытка submit без достоверного ответа
         ambiguous = False  # отказ после неопределённой попытки: сначала stop (ревью PR #6)
-        stop_sent = False
+        stop_sent = ""  # принятая адресатом операция: "stop" или "revoke" (T-030 §4)
         gone: ExecutionResult | None = None  # адресат завершён; ждём чистый новый экземпляр (E1)
         while True:
             if gone is not None:
@@ -245,25 +277,28 @@ class SocketWebExecutor:
                 continue
             if instance is None:
                 if stop.is_set():
-                    return self._result(ExecutionOutcome.STOPPED)  # submit не отправлялся
+                    return self._result(ExecutionOutcome.STOPPED, None, never)  # не отправлялся
                 ping = self._ping()
                 if ping is None or not ping.ok or ping.fields["available"] is not True:
                     self._sleep(self._poll)
                     continue
                 if ping.fields["stand_id"] != job.stand_id:
                     log.warning("audit %s: executor serves another stand", aid)
-                    return self._result(ExecutionOutcome.FAILED, ErrorCode.EXECUTOR_START_FAILED)
+                    return self._result(
+                        ExecutionOutcome.FAILED, ErrorCode.EXECUTOR_START_FAILED, never
+                    )
                 instance, engine = ping.instance, str(ping.fields["engine_version"])
             if not accepted:
                 if stop.is_set() or ambiguous:
-                    res = stop_once(self._call, instance, aid)
+                    op = "revoke" if revoked.is_set() else "stop"
+                    res = stop_once(self._call, instance, aid, op)
                     if res.verdict is Verdict.INSTANCE_CHANGED:
                         if not submit_sent:
-                            return self._result(ExecutionOutcome.STOPPED)
+                            return self._result(ExecutionOutcome.STOPPED, None, never)
                         gone = self._result(ExecutionOutcome.FAILED, ErrorCode.AUDIT_INTERRUPTED)
                         continue
                     if res.state is not None:  # состояние у адресата: «надгробие» или остановка
-                        stop_sent = accepted = True
+                        stop_sent, accepted = op, True
                         continue
                     self._sleep(self._poll)
                     continue
@@ -277,7 +312,9 @@ class SocketWebExecutor:
                     log.warning("audit %s: addressed executor instance is gone", aid)
                     code = ErrorCode.AUDIT_INTERRUPTED if ever_uncertain else None
                     gone = self._result(
-                        ExecutionOutcome.FAILED, code or ErrorCode.EXECUTOR_START_FAILED
+                        ExecutionOutcome.FAILED,
+                        code or ErrorCode.EXECUTOR_START_FAILED,
+                        None if ever_uncertain else never,
                     )
                     continue
                 if reply.ok:
@@ -295,20 +332,23 @@ class SocketWebExecutor:
                     continue
                 if reply.error in REFUSED_BEFORE_START and not ever_uncertain:
                     log.warning("audit %s: executor refused job: %s", aid, reply.error)
-                    return self._result(ExecutionOutcome.FAILED, ErrorCode.EXECUTOR_START_FAILED)
+                    return self._result(
+                        ExecutionOutcome.FAILED, ErrorCode.EXECUTOR_START_FAILED, never
+                    )
                 log.warning("audit %s: ambiguous refusal: %s", aid, reply.error)
                 ambiguous = True
                 self._sleep(self._poll)
                 continue
-            if (stop.is_set() or ambiguous) and not stop_sent:
-                res = stop_once(self._call, instance, aid)
+            op = "revoke" if revoked.is_set() else "stop"  # отзыв может прийти и после stop
+            if (stop.is_set() or ambiguous) and stop_sent not in (op, "revoke"):
+                res = stop_once(self._call, instance, aid, op)
                 if res.verdict is Verdict.INSTANCE_CHANGED:
                     gone = self._result(ExecutionOutcome.FAILED, ErrorCode.AUDIT_INTERRUPTED)
                     continue
                 # V2-12: принятием остановки считается только ответ адресата с состоянием задания;
                 # отказ операции (`BAD_REQUEST`, `TOO_LARGE`) и неопределённость — повтор `stop`.
-                stop_sent = res.state is not None
-                if not stop_sent:
+                stop_sent = op if res.state is not None else stop_sent
+                if res.state is None:
                     log.warning("audit %s: stop not accepted (%s), will retry", aid, res.verdict)
             status = safe_call(self._call, Addressed("status", instance, aid), aid)
             verdict = classify(instance, status)
@@ -325,7 +365,9 @@ class SocketWebExecutor:
                         and not (stop.is_set())
                     ):
                         return self._result(  # остановка подтверждена: задание не выполнялось
-                            ExecutionOutcome.FAILED, ErrorCode.EXECUTOR_START_FAILED
+                            ExecutionOutcome.FAILED,
+                            ErrorCode.EXECUTOR_START_FAILED,
+                            _session(final),
                         )
                     return self._finish(job, instance, engine, final, stop)
             self._sleep(self._poll)
@@ -349,17 +391,21 @@ class SocketWebExecutor:
             final.fields["steps_done"],
             final.fields["steps_total"],
         )
+        session = _session(final)
         if outcome == State.COMPLETED.value:
             try:
-                return self._observations(job, instance, engine, final.fields["observations"], stop)
+                result = self._observations(
+                    job, instance, engine, final.fields["observations"], stop, session
+                )
+                return dataclasses.replace(result, session_state=session)
             except _RejectedError as exc:
                 log.warning("audit %s: observations rejected: %s", aid, exc)
-                return self._result(ExecutionOutcome.FAILED, ErrorCode.ANALYSIS_FAILED)
+                return self._result(ExecutionOutcome.FAILED, ErrorCode.ANALYSIS_FAILED, session)
         if outcome == State.STOPPED.value:
-            return self._result(ExecutionOutcome.STOPPED)
+            return self._result(ExecutionOutcome.STOPPED, None, session)
         code = final.fields["error_code"]
         return self._result(
-            ExecutionOutcome.FAILED, RESULT_CODES.get(code, ErrorCode.EXECUTOR_ERROR)
+            ExecutionOutcome.FAILED, RESULT_CODES.get(code, ErrorCode.EXECUTOR_ERROR), session
         )
 
     def _observations(
@@ -369,17 +415,21 @@ class SocketWebExecutor:
         engine: str,
         summary: dict[str, Any],
         stop: threading.Event,
+        session: SessionState | None,
     ) -> ExecutionResult:
         """Ред. 4 §6, §8.1, §8.4, §8.5: загрузка и проверка снимка; отказ — `_RejectedError`.
         Форма сводки (`format`, `zap_version` 2.17.1, диапазоны, `steps` = `steps_total`) проверена
         декодером `result`."""
         aid = job.audit_id
-        routes = route_steps(job)
+        planned = snapshot_steps(job)
+        fmt = plan_format(s.role for s in job.steps)
+        if summary["format"] != fmt:
+            raise _RejectedError("format")
         if summary["plan_digest"] != job.plan_digest:
             raise _RejectedError("plan_digest")
         if summary["engine_version"] != engine:
             raise _RejectedError("engine_version")
-        if summary["steps"] != len(routes):
+        if summary["steps"] != len(planned):
             raise _RejectedError("steps")
         deadline = self._clock() + LOAD_DEADLINE_S  # WZB-01: один абсолютный срок загрузки
         pages: list[list[Any]] = []
@@ -418,20 +468,25 @@ class SocketWebExecutor:
                 break
             if stop.is_set():  # WZB-02: остановка во время передачи страницы
                 return self._load_stopped(aid)
-        header = obs.Header(aid, job.plan_digest, engine)
+        header = obs.Header(aid, job.plan_digest, engine, format=fmt)
         try:
             items = obs.verify(
                 header, summary["steps"], summary["findings"], summary["digest"], pages
             )
         except obs.ObservationsError as exc:
             raise _RejectedError(str(exc)) from None
-        for item, step in zip(items, routes, strict=False):  # первые N — `S` (проверено verify)
-            if (item["rid"], item["m"], item["tp"]) != (
+        for item, step in zip(items, planned, strict=False):  # первые N — `S` (проверено verify)
+            if (item.get("rl", obs.ROUTE), item["rid"], item["m"], item["tp"]) != (
+                step.role.value,
                 step.route_id,
                 step.method,
                 step.path_template,
             ):
                 raise _RejectedError("plan")
+            if step.role is PlanStepRole.AUTH_POST_LOGOUT_VERIFY and (
+                item["s"] == step.expected_status
+            ) != (session is SessionState.TERMINATED):
+                raise _RejectedError("session state")
         if stop.is_set():  # WZB-02: непосредственно перед успешным возвратом
             return self._load_stopped(aid)
         log.info(
@@ -447,6 +502,7 @@ class SocketWebExecutor:
             obs.ZAP_VERSION,
             summary["digest"],
             tuple(obs.canonical_item(item) for item in items),
+            fmt,
         )
         result = self._result(ExecutionOutcome.COMPLETED)
         return dataclasses.replace(result, observations=snapshot)
@@ -468,13 +524,15 @@ class SocketWebExecutor:
 
     # --- восстановление ------------------------------------------------------------------------
 
-    def confirm_not_running(self, audit_id: uuid.UUID, stand_id: str) -> bool:
+    def confirm_not_running(
+        self, audit_id: uuid.UUID, stand_id: str, *, revoked: bool = False
+    ) -> bool:
         """Recovery (§11.1): `ping` → `available: true` и стенд аудита → `stop` этому экземпляру;
         True — только конечное состояние у него до `stop_grace_s`. Иной стенд, недоступность,
         неопределённость — False (аудит RUNNING, блокировка сохраняется)."""
         deadline = self._clock() + self.stop_grace_s
         while True:
-            result = recover_stop(self._call, audit_id, stand_id)
+            result = recover_stop(self._call, audit_id, stand_id, "revoke" if revoked else "stop")
             if result.confirmed:
                 log.info("audit %s: stop confirmed by executor %s", audit_id, result.instance)
                 return True

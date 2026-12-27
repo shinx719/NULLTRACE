@@ -35,7 +35,7 @@ import threading
 import time
 import urllib.parse
 from collections.abc import Callable, Iterator, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 from nulltrace_webcore.manifest import TYPE_RE, Segment, parse_template
@@ -69,6 +69,7 @@ ALLOWED_API_PATHS = frozenset(
         "core/view/numberOfAlerts",
         "core/view/messages",
         "core/view/alerts",
+        "alert/action/deleteAllAlerts",  # T-030 §5: находки по фазам GRAY_BOX
         "core/view/optionTimeoutInSecs",
         "core/action/setOptionTimeoutInSecs",
         # T-028 §4.1 п. 6, §28.7.8 п. 6: upstream-прокси web-zap — gate (`zap-net.gate`:3128).
@@ -94,6 +95,7 @@ T_Z_S = 4  # тайм-аут простоя ZAP к стенду (§4.1 п. 3)
 D_DRAIN_S = 60.0  # предел ожидания записи запроса от его отправки (§6)
 POLL_S = 0.25
 SETTLE_S = 1.0  # интервал двух чтений (§8)
+QUIET_S = 0.5  # интервал двух чтений, подтверждающих завершение анализа фазы (T-030 §5)
 IDLE_WAIT_S = 10.0  # предел ожидания простоя пассивного анализа при очистке (ZAP-07)
 CONTEXT = "nulltrace"
 
@@ -473,12 +475,35 @@ def idle(api: ZapApi) -> bool:
     return queue == 0 and not tasks
 
 
-def _await_idle(api: ZapApi, sleep: Callable[[float], None]) -> bool:
-    for _ in range(round(IDLE_WAIT_S / POLL_S)):
-        if idle(api):
-            return True
+def _await_idle(api: ZapApi, sleep: Callable[[float], None], wait_s: float) -> float | None:
+    """Время ожидания простоя (не больше `wait_s`); None — не дождались."""
+    waited = 0.0
+    while not idle(api):
+        if waited >= wait_s:
+            return None
         sleep(POLL_S)
-    return idle(api)
+        waited += POLL_S
+    return waited
+
+
+def _await_settled(api: ZapApi, sleep: Callable[[float], None]) -> None:
+    """Простой и неизменные счётчики в двух чтениях с интервалом `SETTLE_S`.
+
+    Одиночного простоя мало: между выборкой записи из очереди и регистрацией задачи ZAP сообщает
+    пустую очередь без задач, а находка появляется позже (T-030, наблюдалось после отмены). Тогда
+    ожидание повторяется, всего не дольше `IDLE_WAIT_S`."""
+    left = IDLE_WAIT_S
+    while True:
+        waited = _await_idle(api, sleep, left)
+        if waited is None:
+            raise ZapUnprovenError("zap passive scan not idle")
+        before = totals(api)
+        sleep(SETTLE_S)
+        if idle(api) and totals(api) == before:
+            return
+        left -= waited + SETTLE_S
+        if left <= 0:
+            raise ZapUnprovenError("zap session not settled")
 
 
 def clean_session(api: ZapApi, sleep: Callable[[float], None] = time.sleep) -> None:
@@ -486,20 +511,15 @@ def clean_session(api: ZapApi, sleep: Callable[[float], None] = time.sleep) -> N
 
     1. `clearQueue`, затем простой пассивного анализа не дольше `IDLE_WAIT_S`: выполняющаяся задача
        могла бы записать находку уже в новую сессию;
-    2. простой и неизменные числа сообщений и находок в двух чтениях с интервалом `SETTLE_S`:
-       записанные обмены прокси (проверочные или прогона) завершены, новых нет;
+    2. простой и неизменные числа сообщений и находок в двух чтениях с интервалом `SETTLE_S`
+       (`_await_settled`): записанные обмены прокси (проверочные или прогона) завершены, новых нет;
     3. `newSession`; 0 сообщений, 0 находок и простой — в двух чтениях с интервалом `SETTLE_S`
        (поздняя запись в новой сессии, E11).
 
     Не доказано — `ZapUnprovenError`; до п. 2 `newSession` не выполняется.
     """
     _ok(api.get("pscan/action/clearQueue"))
-    if not _await_idle(api, sleep):
-        raise ZapUnprovenError("zap passive scan not idle")
-    before = totals(api)
-    sleep(SETTLE_S)
-    if not idle(api) or totals(api) != before:
-        raise ZapUnprovenError("zap session not settled")
+    _await_settled(api, sleep)
     _ok(api.get("core/action/newSession"))
     for attempt in range(2):
         if attempt:
@@ -618,6 +638,8 @@ class _Record:
     rd: Redirect | None = None  # только для 3xx
     service_ok: bool = False  # формат служебной записи (E1, E9)
     problem: str | None = None
+    body: str = field(default="", repr=False)  # T-030 §5: сверка в памяти, без вывода
+    cookies: tuple[str, ...] = field(default=(), repr=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -629,6 +651,9 @@ class SentRequest:
     path: str  # конкретный путь
     template: str  # шаблон этого шага
     code: int | None  # конечный код, прочитанный исполнителем; None — не прочитан
+    auth: bool = False  # действие аутентификации (T-030): шаблон = путь
+    body: str = field(default="", repr=False)
+    cookie: str | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -713,6 +738,8 @@ class ZapAnalyzer:
         self._matched = 0  # запросов журнала с доказанной записью
         self._next = 0  # индекс записи, с которой ищется следующая запись журнала
         self._last_id = 0
+        self._phase: dict[int, int] = {}  # сообщение текущей фазы → шаг (T-030 §5)
+        self._found: list[FindingObs] = []  # находки закрытых фаз
 
     # --- §4.1 ---------------------------------------------------------------------------------
 
@@ -785,6 +812,7 @@ class ZapAnalyzer:
                     self._next += 1
                     if self._is(rec, entry):
                         self._matched += 1
+                        self._phase[rec.msg_id] = entry.step
                         return
                 if self._clock() >= stop_at:
                     raise ZapUnprovenError("zap record not found")
@@ -795,20 +823,51 @@ class ZapAnalyzer:
             raise ZapUnprovenError("zap record not proven") from None
 
     def wait_passive(self, stop: threading.Event, stop_at: float) -> bool:
-        """§4.2 п. 3: True — пассивный анализ завершён; False — остановка или срок `stop_at`."""
+        """§4.2 п. 3: True — пассивный анализ завершён; False — остановка или срок `stop_at`.
+
+        Завершён — простой и неизменные счётчики в двух чтениях с интервалом `QUIET_S`: одиночный
+        простой бывает ложным (`_await_settled`), и поздняя находка потерялась бы."""
         while not stop.is_set():
             if idle(self._api):
-                return True
+                before = totals(self._api)
+                self._sleep(QUIET_S)
+                if idle(self._api) and totals(self._api) == before:
+                    return True
             if self._clock() >= stop_at:
                 return False
             self._sleep(self._poll)
         return False
 
+    def close_phase(self) -> None:
+        """T-030 §5: после простоя пассивного анализа — находки фазы (каждая относится к её
+        сообщению), затем `deleteAllAlerts` и 0 находок. ZAP не повторяет находку для того же
+        метода и URL (Z2): без удаления находка маршрута приписалась бы шагу `AUTH_*`."""
+        try:
+            before = totals(self._api)
+            if not idle(self._api):  # простой подтверждается и здесь: поздних находок нет
+                raise AnalysisFailedError("zap passive scan not idle")
+            if before[1] > MAX_FINDINGS:
+                raise LimitExceededError("too many findings")
+            self._found.extend(self._alerts(before[1], self._phase))
+            if len(self._found) > MAX_FINDINGS:
+                raise LimitExceededError("too many findings")
+            if not idle(self._api) or totals(self._api) != before:
+                raise AnalysisFailedError("zap session changed")
+            _ok(self._api.get("alert/action/deleteAllAlerts"))
+            if totals(self._api) != (before[0], 0):
+                raise AnalysisFailedError("zap alerts not cleared")
+            self._phase = {}
+        except (AnalysisFailedError, LimitExceededError, DeadlineExceededError):
+            raise
+        except ZapError:
+            raise AnalysisFailedError("zap api failure") from None
+
     # --- §5 -----------------------------------------------------------------------------------
 
     def collect(self, journal: Sequence[SentRequest], templates: Sequence[str]) -> Observations:
         """Строгая проверка среза сессии (§5) после доказательства §6 для всего журнала и простоя
-        пассивного анализа. `templates` — шаблоны всех шагов плана."""
+        пассивного анализа. `templates` — шаблоны всех шагов ROUTE плана. Находки ZAP — только
+        последней фазы (у BLACK_BOX она единственная), остальные собраны `close_phase`."""
         if self._matched != len(journal):
             raise ZapUnprovenError("zap records not proven")
         try:
@@ -822,7 +881,11 @@ class ZapAnalyzer:
             if len(self._records) != before[0]:
                 raise AnalysisFailedError("zap session changed")
             steps, by_id = self._verify(journal, templates)
-            findings = self._alerts(before[1], by_id)
+            last = {m: s for m, s in by_id.items() if m in self._phase}
+            found = [*self._found, *self._alerts(before[1], last)]
+            if len(found) > MAX_FINDINGS:
+                raise LimitExceededError("too many findings")
+            findings = tuple(sorted(found, key=_finding_order))
             if totals(self._api) != before:  # п. 10: запись появилась во время чтения
                 raise AnalysisFailedError("zap session changed")
         except (
@@ -922,7 +985,10 @@ class ZapAnalyzer:
                 port=self._port,
                 names=self._names,
             )
-        return _Record(int(msg_id), True, method, url, host, close, code, rd)
+        cookies = tuple(v for n, v, _ in req.fields if n == "cookie")
+        return _Record(
+            int(msg_id), True, method, url, host, close, code, rd, body=texts[2], cookies=cookies
+        )
 
     def _nodes(self, url: str) -> set[str]:
         """Узлы дерева сайта, которые порождает запись прокси (E1, E9): источник и собственные
@@ -946,9 +1012,16 @@ class ZapAnalyzer:
         for rec, entry in zip(proxied, journal, strict=True):
             if not self._is(rec, entry):
                 raise AnalysisFailedError("proxy message mismatch")  # п. 4
-            if {t for t, s in parsed.items() if _template_matches(s, entry.path)} != {
-                entry.template
-            }:
+            if rec.body != entry.body or rec.cookies != (
+                (entry.cookie,) if entry.cookie is not None else ()
+            ):
+                raise AnalysisFailedError("proxy message content")  # T-030 §5
+            matched = (
+                {entry.path}
+                if entry.auth
+                else {t for t, s in parsed.items() if _template_matches(s, entry.path)}
+            )
+            if matched != {entry.template}:
                 raise AnalysisFailedError("path template mismatch")
             if entry.code is not None and rec.status != entry.code:
                 raise AnalysisFailedError("status mismatch")  # п. 6

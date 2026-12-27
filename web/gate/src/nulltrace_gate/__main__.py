@@ -4,6 +4,9 @@
 - `GATE_PROXY_LISTEN` — адрес gate в `zap-net` и порт 3128; `GATE_CTL_LISTEN` — адрес gate в
 `ctl-net` и порт
   3129 (оба — конкретный IPv4, не `0.0.0.0`; §28.7.1);
+- `GATE_AUTH_ACTIONS` — `login=<путь> logout=<путь>` из манифеста стенда (T-030 §2; сверяет
+`area_inspect`);
+  не задано — POST запрещён полностью;
 - `GATE_KEY_FILE` — файл секрета `gate_key` (64 hex), по умолчанию `/run/secrets/gate_key`.
 
 Первая строка журнала — `{"ev": "ready", "boot": …}` (AG-04): `boot` создаётся при старте процесса и
@@ -24,7 +27,7 @@ from collections.abc import Callable
 from pathlib import Path
 from types import FrameType
 
-from nulltrace_gate.core import GateCore
+from nulltrace_gate.core import AUTH_ACTIONS, GateCore, valid_path
 from nulltrace_gate.ctl import Ctl
 from nulltrace_gate.netinfo import downstream_sockets, listening, peer_mac, upstream_sockets
 from nulltrace_gate.proxy import Proxy, log
@@ -66,6 +69,21 @@ def read_key(path: Path) -> bytes:
     return text.encode()
 
 
+def auth_actions(value: str) -> dict[str, str]:
+    """T-030 §2: `login=<путь> logout=<путь>` — оба действия; пусто — POST запрещён полностью."""
+    if not value:
+        return {}
+    pairs = [item.partition("=") for item in value.split(" ")]
+    actions = {name: path for name, _, path in pairs}
+    if (
+        len(pairs) != len(AUTH_ACTIONS)
+        or set(actions) != set(AUTH_ACTIONS)
+        or not all(valid_path(p) for p in actions.values())
+    ):
+        raise ConfigError("GATE_AUTH_ACTIONS")
+    return actions
+
+
 def test_connect_delay() -> Callable[[str], None] | None:
     """Только испытания (GATE-S02: остановка gate в CONNECTING): `GATE_TEST=1` и
     `GATE_TEST_CONNECT_DELAY_S` — пауза между допуском и connect(). Без `GATE_TEST=1` не
@@ -103,12 +121,13 @@ def main() -> None:
         ctl_addr = endpoint(os.environ.get("GATE_CTL_LISTEN", ""), "GATE_CTL_LISTEN", listen=True)
         if proxy_addr == ctl_addr:
             raise ConfigError("GATE_CTL_LISTEN")
+        actions = auth_actions(os.environ.get("GATE_AUTH_ACTIONS", ""))
         key = read_key(Path(os.environ.get("GATE_KEY_FILE", "/run/secrets/gate_key")))
     except ConfigError as e:
         print(f"gate: неверная конфигурация: {e}", file=sys.stderr)
         sys.exit(2)
     target = f"{target_ip}:{target_port}"
-    core = GateCore(target)
+    core = GateCore(target, auth_actions=actions)
     proxy = Proxy(
         core, target, mac_of=test_peer_mac() or peer_mac, before_connect=test_connect_delay()
     )
@@ -139,6 +158,7 @@ def main() -> None:
         target=target,
         proxy=f"{proxy_addr[0]}:{proxy_addr[1]}",
         ctl=f"{ctl_addr[0]}:{ctl_addr[1]}",
+        auth=sorted(actions),
     )
     for t in threads:
         t.start()

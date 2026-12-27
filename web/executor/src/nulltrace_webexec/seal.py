@@ -121,6 +121,7 @@ class AreaSeal:
                 steps_done=report.steps_done,
                 engine_version=self._engine_version,
                 observations_digest=report.snapshot.digest,
+                session_state=report.session.value if report.session is not None else None,
             ),
         )
 
