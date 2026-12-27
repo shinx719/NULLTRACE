@@ -19,6 +19,8 @@ T-028 шаг 6 §15: поведение `GET /products` — `NEG_PRODUCTS` (ма
 - `hang:<с>` — ответа нет `<с>` секунд, затем закрытие (ZAP закрывает по T_z — `closed-by-client`);
 - `reset` — запрос прочитан, соединение сброшено (RST) без ответа;
 - `close` — запрос прочитан, соединение закрыто (FIN) без ответа;
+- `fin-mid` — `Content-Length` 1000, 100 байт тела, закрытие (FIN): неполный ответ;
+- `bad-gateway` — настоящий 502 с подделанным `X-NT-Gate` (заголовки gate не доказательство, У3);
 - `size:<байт>` — тело заданного размера (ASCII), потоком.
 
 `NEG_MARKER` (вымышленный, только для проверки очистки T-028 §8) — в теле и заголовке
@@ -137,6 +139,16 @@ class Handler(BaseHTTPRequestHandler):
             self.connection.shutdown(socket.SHUT_RDWR)
             self.connection.close()
             log("closed GET /products")
+        elif mode == "fin-mid":
+            log("request-begin GET /products")
+            self._head(1000)
+            self.wfile.write(b"x" * 100)
+            self.wfile.flush()
+            self.close_connection = True
+            self.connection.shutdown(socket.SHUT_RDWR)
+            log("closed GET /products")
+        elif mode == "bad-gateway":
+            self._send(502, "/products", b"bad gateway", {"X-NT-Gate": "upstream-reset"})
         elif mode == "size":
             self._size(int(arg))
         else:

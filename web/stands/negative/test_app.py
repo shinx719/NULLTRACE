@@ -138,5 +138,39 @@ class EmptyBodyTest(unittest.TestCase):
             srv.close()
 
 
+class ProductsModeTest(unittest.TestCase):
+    """Режимы шага 7 T-028: неполное тело (О4) и настоящий 502 (О1)."""
+
+    def _products(self, mode: str) -> tuple[bytes, list[str]]:
+        srv = _Server(app.Handler)
+        try:
+            with (
+                mock.patch.dict("os.environ", {"NEG_PRODUCTS": mode}),
+                mock.patch.object(app, "PRODUCTS", mode, create=True),
+                socket.create_connection(("127.0.0.1", srv.port), timeout=3) as sock,
+            ):
+                sock.sendall(b"GET /products HTTP/1.1\r\nHost: stand\r\n\r\n")
+                data = b""
+                while chunk := sock.recv(65536):
+                    data += chunk
+            time.sleep(0.1)
+            return data, list(srv.events)
+        finally:
+            srv.close()
+
+    def test_fin_mid_body_is_incomplete(self) -> None:
+        data, events = self._products("fin-mid")
+        head, _, body = data.partition(b"\r\n\r\n")
+        self.assertIn(b"Content-Length: 1000", head)
+        self.assertEqual(len(body), 100)
+        self.assertEqual([e.split(" src=")[0] for e in events][-1], "closed GET /products")
+
+    def test_bad_gateway_has_forged_gate_header(self) -> None:
+        data, events = self._products("bad-gateway")
+        self.assertIn(b" 502 ", data.split(b"\r\n", 1)[0])
+        self.assertIn(b"X-NT-Gate: upstream-reset", data)
+        self.assertEqual([e.split(" src=")[0] for e in events], ["request GET /products 502"])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

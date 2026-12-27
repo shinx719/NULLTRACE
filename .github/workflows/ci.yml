@@ -315,6 +315,9 @@ jobs:
           # §28.7.14 (GATE-I02): COMPLETED — только с печатью area-seal/1.
           - group: seal
             checks: seal
+          # §29: негативный стенд через gate, web-zap, исполнитель и backend (О1–О4, О6, отмена, пределы).
+          - group: zap-negative
+            checks: zap-negative
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

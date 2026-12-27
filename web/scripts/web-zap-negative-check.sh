@@ -11,15 +11,15 @@
 #   2. 7,5 МиБ — ниже лимита ответа API 8 МиБ: то же.
 #   3. 8,5 МиБ — выше лимита API: zap_unproven; аудит RUNNING, слот занят; check без пересоздания не снимает флаг;
 #      данные ZAP не очищены (положительный контроль маркера); пересоздание области — FAILED/AUDIT_INTERRUPTED.
-#   4. 32 МиБ — ZAP не записывает сообщение: после D_drain — zap_unproven; отмена во время ожидания (Q16) — аудит
-#      RUNNING до пересоздания области, затем CANCELLED.
-#   5. Медленное тело (байт каждые 3 с, 24 с) — срок шага исполнителя истёк, конечное состояние — только после
-#      завершения обмена web-zap со стендом; область до этого не освобождается.
+#   3b. То же и отмена (Q16): аудит RUNNING до пересоздания области, затем CANCELLED.
+#   4. 32 МиБ — gate обрывает на B_gate (О4 max-bytes): FAILED/STEP_FAILED, снимок не публикуется.
+#   5. Медленное тело (байт каждые 3 с, 24 с) — gate обрывает по D_gate = 6 с (О4 deadline); до прекращения обмена
+#      задание не завершается, область не освобождается.
 #   6. Стенд молчит — web-zap закрывает соединение по T_z (504): FAILED, обмен завершён до конечного состояния.
-#   7. Обрыв соединения стендом до ответа (RST, FIN) — запись 502: COMPLETED исполнителя, снимок проверен; требуется
-#      ровно один физический запрос к стенду на шаг. ZAP 2.17.1 повторяет запрос (4 запроса) — выявленное нарушение
-#      Q21: до решения эти две проверки проваливаются (T-028 §28.4).
-#   8. Отмена во время медленного тела (V2-07, D-017) — CANCELLED только после записи ZAP; новых событий нет.
+#   7. Обрыв до ответа (RST, FIN) — О3, STEP_FAILED; ровно один физический запрос к стенду на шаг (Q21).
+#   7b. FIN посреди тела — О4, хотя ZAP записал 200; 7c. настоящий 502 с подделанным X-NT-Gate — О1, COMPLETED;
+#   7d. стенд остановлен после arm — О2, STEP_FAILED, обращений нет.
+#   8. Отмена во время медленного тела (V2-07, D-017) — CANCELLED только после прекращения обмена; новых событий нет.
 #   9. Редирект 302 на стенд B и страница со ссылками — запросов вне плана нет, Location не раскрывается;
 #      Spider, AJAX Spider, Active Scan не запускаются (API web-zap: дополнений нет, сканов нет).
 # После каждого сценария: план стенда (только маршруты плана), стенд B без запросов, состояние исполнителя (ping,
@@ -129,6 +129,17 @@ clean_after() {  # итог очистки после конечного сос�
   check "$(attest_markers)" 0 "маркеры pending/unclean отсутствуют"
   check "$(running_audits)" 0 "слот backend свободен (RUNNING-аудитов нет)"
 }
+failed_step() {  # подпись, «класс (причина)» учёта gate, событие стенда — FAILED/STEP_FAILED, ровно один запрос (О2–О4)
+  # Прекращение обмена доказывает учёт gate (О3/О4 — только при полном учёте, иначе О6): стенд узнаёт об обрыве лишь при
+  # следующей записи, поэтому его событие ожидается отдельно.
+  check "$(wait_final "${A}" 90)" "FAILED EXECUTOR_ERROR" "${1}: конечное состояние"
+  check "$(backend_result "${A}" | cut -d' ' -f1)" "FAILED/STEP_FAILED" "${1}: исполнитель"
+  exec_log "${A}" | grep -qF "step 1 gate ${2}" && ok "${1}: учёт gate — ${2}" || fail "${1}: $(exec_log "${A}")"
+  check "$(backend_obs "${A}")" "" "${1}: снимок не публикуется"
+  wait_stand "^${3} GET /products" 5
+  # T-027/T-028: один физический запрос на шаг (Q21) — точное сравнение всех событий стенда.
+  check "$(plan_log "${m}")" "request-begin GET /products;${3} GET /products;" "${1}: ровно один физический запрос к стенду"
+}
 helpdesk_hits() { hits helpdesk; }
 
 # --- подготовка ------------------------------------------------------------------------------------------------------
@@ -184,17 +195,13 @@ recreate
 check "$(wait_final "${A}" 120)" "FAILED AUDIT_INTERRUPTED" "после пересоздания: прежний экземпляр завершён"
 clean_after
 
-echo "## 4. Ответ 32 МиБ — ZAP не записывает сообщение; отмена во время ожидания (§6, Q16)"
-set_mode "size:$(( 32 * MIB ))"
+echo "## 3b. Отмена при zap_unproven (§6, Q16, D-017)"
+set_mode "size:$(( 17 * MIB / 2 ))"
 m="$(( $(log_lines) + 1 ))"
 start_audit products
-wait_stand "^request GET /products 200" 30 && ok "стенд отдал ответ целиком" || fail "стенд не завершил ответ"
-sleep 3
-check "$(call POST "/v1/audits/${A}/cancel")" 202 "cancel во время ожидания записи ZAP"
-check "$(zap_view | cut -d' ' -f1)" "messages=0" "записи сообщения в web-zap нет"
-wait_exec "${A}" "zap unproven" 90 && ok "исполнитель: zap unproven после D_drain ($(exec_log "${A}"))" \
-  || fail "zap unproven не зафиксирован: $(exec_log "${A}")"
-sleep 2
+wait_exec "${A}" "zap unproven" 90 && ok "исполнитель: zap unproven" || fail "zap unproven не зафиксирован: $(exec_log "${A}")"
+check "$(call POST "/v1/audits/${A}/cancel")" 202 "cancel при недоказанном прекращении"
+sleep 4
 check "$(audit_state "${A}")" "RUNNING None" "отмена не подтверждена: аудит RUNNING (D-017, Q16)"
 check "$(running_audits)" 1 "слот backend занят"
 check "$(exec_state)" "available=False quiesced=False" "исполнитель недоступен (zap_unproven)"
@@ -203,22 +210,28 @@ recreate
 check "$(wait_final "${A}" 120)" "CANCELLED None" "после пересоздания: отмена подтверждена"
 clean_after
 
-echo "## 5. Медленное тело: байт каждые 3 с, 24 с (§6, E10b)"
+echo "## 4. Ответ 32 МиБ — gate обрывает на B_gate = 16 МиБ (О4, §28.7.7)"
+set_mode "size:$(( 32 * MIB ))"
+m="$(( $(log_lines) + 1 ))"
+start_audit products
+failed_step "О4: 32 МиБ" "O4 (max-bytes)" "aborted"
+clean_after
+
+echo "## 5. Медленное тело: байт каждые 3 с, 24 с — gate обрывает по D_gate = 6 с (О4, §28.7.7)"
 set_mode "drip:24"
 m="$(( $(log_lines) + 1 ))"
 start_audit products
 wait_stand "^request-begin GET /products" 10 || fail "запрос не начат"
-sleep 10
-check "$(audit_state "${A}")" "RUNNING None" "через 10 с (срок шага 5 с истёк): аудит RUNNING, область не освобождена"
+t0="${SECONDS}"; sleep 2
+check "$(audit_state "${A}")" "RUNNING None" "во время обмена аудит RUNNING, область не освобождена"
 check "$(running_audits)" 1 "слот backend занят"
-exec_log "${A}" | grep -q 'finished' && fail "исполнитель завершил задание до записи ZAP" \
-  || ok "исполнитель: задание не завершено до записи ZAP ($(exec_log "${A}"))"
-check "$(wait_final "${A}" 60)" "FAILED EXECUTOR_ERROR" "конечное состояние"
-check "$(plan_log "${m}")" "request-begin GET /products;request GET /products 200;" \
-  "обмен web-zap со стендом завершён до конечного состояния"
+exec_log "${A}" | grep -q 'finished' && fail "исполнитель завершил задание во время обмена" \
+  || ok "исполнитель: во время обмена задание не завершено ($(exec_log "${A}"))"
+failed_step "О4: медленное тело" "O4 (deadline)" "aborted"
+[ "$((SECONDS - t0))" -lt 24 ] && ok "обмен оборван до конца тела стенда (24 с): $((SECONDS - t0)) с" \
+  || fail "обмен не ограничен сроком gate: $((SECONDS - t0)) с"
 before="$(plan_log "${m}")"; sleep 5
 check "$(plan_log "${m}")" "${before}" "после конечного состояния событий нет"
-echo "INFO: исполнитель: $(exec_log "${A}")"
 clean_after
 
 echo "## 6. Стенд молчит: web-zap закрывает соединение по T_z (§5 п. 7, E7)"
@@ -231,28 +244,45 @@ check "$(plan_log "${m}")" "request-begin GET /products;closed-by-client GET /pr
   "web-zap закрыл соединение со стендом до конечного состояния"
 clean_after
 
-abort_case() {  # режим стенда, событие стенда, подпись — обрыв соединения стендом до ответа (Q21)
+fail_case() {  # режим стенда, событие стенда, класс и причина gate, подпись
   set_mode "$1" || return
-  local m events n; m="$(( $(log_lines) + 1 ))"
+  m="$(( $(log_lines) + 1 ))"
   start_audit products || return
-  sealed_ok "${A}"
-  check "$(wait_final "${A}" 60)" "FAILED EXECUTOR_ERROR" "${3}: итог аудита до T-029 (Q20)"
-  check "$(backend_result "${A}")" "COMPLETED/None 1/1" "${3}: исполнитель: ответ web-zap (502) — шаг выполнен"
-  check "$(backend_obs "${A}")" "verified: steps 1;" "${3}: backend загрузил и проверил снимок"
-  sleep 2
-  events="$(plan_log "${m}" | tr ';' '\n' | grep -v '^$')"
-  check "$(grep -cv -E "^(request-begin|$2) GET /products\$" <<<"${events}")" 0 "${3}: стенд — только маршрут плана GET /products"
-  n="$(grep -c '^request-begin GET /products$' <<<"${events}")"
-  check "$(grep -c "^$2 GET /products\$" <<<"${events}")" "${n}" "${3}: каждый запрос завершён до конечного состояния"
-  # T-027/T-028: один физический запрос на шаг. ZAP 2.17.1 (network 0.33.0) повторяет запрос при I/O-ошибке до ответа
-  # (maxRetriesOnIoError = 3, без настройки) — до решения Q21 это выявленное нарушение, проверка не ослабляется.
-  check "${n}" 1 "${3}: ровно один физический запрос к стенду на шаг (Q21)"
+  failed_step "$4" "$3" "$2"
   clean_after
 }
 
-echo "## 7. Обрыв соединения стендом до ответа: RST и FIN (Q21)"
-abort_case reset reset "RST"
-abort_case close closed "FIN"
+echo "## 7. Обрыв соединения стендом до ответа: RST и FIN (О3, Q21) — один физический запрос, STEP_FAILED"
+fail_case reset reset "O3 (upstream-reset)" "RST"
+fail_case close closed "O3 (upstream-fin)" "FIN"
+
+echo "## 7b. Обрыв посреди тела: FIN — ZAP записывает 200, полнота — только по учёту gate (О4, AG-02)"
+fail_case fin-mid closed "O4 (upstream-fin)" "FIN посреди тела"
+
+echo "## 7c. Настоящий 502 стенда с подделанным X-NT-Gate — полный ответ стенда (О1, Q22)"
+set_mode bad-gateway
+m="$(( $(log_lines) + 1 ))"
+start_audit products
+sealed_ok "${A}"
+check "$(wait_final "${A}" 90)" "FAILED EXECUTOR_ERROR" "502 стенда: итог аудита до T-029 (Q20)"
+check "$(backend_result "${A}")" "COMPLETED/None 1/1" "502 стенда: исполнитель COMPLETED"
+wait_stand "^request GET /products 502" 5
+check "$(plan_log "${m}")" "request GET /products 502;" "502 стенда: ровно один запрос плана"
+exec_log "${A}" | grep -qF "step 1 gate O1 (complete)" && ok "502 стенда: О1 по учёту gate" || fail "502 стенда: $(exec_log "${A}")"
+clean_after
+
+echo "## 7d. Стенд недоступен перед шагом: 502 шлюза — не ответ стенда (О2)"
+set_mode slow
+t="$(approved_target products)" || fail "approve (products)"
+A="$(new_audit "${t}")"; arm_audit "${A}" || fail "arm execute"
+sd="$(stand_id catalog)"; docker stop -t 1 "${sd}" >/dev/null
+n0="$(docker logs "${sd}" 2>&1 | grep -c '^request-begin GET /products' || true)"
+check "$(call POST "/v1/audits/${A}/start")" 202 "start при остановленном стенде"
+check "$(wait_final "${A}" 90)" "FAILED EXECUTOR_ERROR" "О2: конечное состояние"
+check "$(backend_result "${A}" | cut -d' ' -f1)" "FAILED/STEP_FAILED" "О2: исполнитель"
+exec_log "${A}" | grep -qF "step 1 gate O2 (connect-failed)" && ok "О2 по учёту gate" || fail "О2: $(exec_log "${A}")"
+check "$(docker logs "${sd}" 2>&1 | grep -c '^request-begin GET /products' || true)" "${n0}" "О2: обращений к стенду нет"
+AREA_OVERRIDES="${NEG}" "${AC[@]}" down catalog >/dev/null 2>&1
 
 echo "## 8. Отмена во время медленного тела (V2-07, D-017)"
 set_mode "drip:15"
@@ -261,12 +291,15 @@ start_audit products
 wait_stand "^request-begin GET /products" 10 || fail "запрос не начат"
 sleep 2
 check "$(call POST "/v1/audits/${A}/cancel")" 202 "cancel во время передачи тела"
-sleep 4
-check "$(audit_state "${A}")" "RUNNING None" "до записи ZAP отмена не подтверждена (аудит RUNNING)"
+sleep 1  # до срока gate (D_gate = 6 с от допуска) обмен ещё идёт
+check "$(audit_state "${A}")" "RUNNING None" "до прекращения обмена отмена не подтверждена (аудит RUNNING)"
 check "$(wait_final "${A}" 60)" "CANCELLED None" "аудит остановлен"
 check "$(backend_result "${A}")" "STOPPED/None 0/1" "исполнитель STOPPED"
-check "$(plan_log "${m}")" "request-begin GET /products;request GET /products 200;" \
-  "обмен web-zap со стендом завершён до конечного состояния"
+exec_log "${A}" | grep -qF "gate O4 (deadline)" && ok "прекращение доказано учётом gate (deadline)" \
+  || echo "INFO: исполнитель: $(exec_log "${A}")"
+wait_stand "^aborted GET /products" 5
+check "$(plan_log "${m}")" "request-begin GET /products;aborted GET /products;" \
+  "обмен со стендом оборван gate, новых запросов нет"
 before="$(plan_log "${m}")"; sleep 5
 check "$(plan_log "${m}")" "${before}" "после конечного состояния событий нет"
 clean_after
