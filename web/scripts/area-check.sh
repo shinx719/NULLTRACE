@@ -8,6 +8,7 @@
 #   bash web/scripts/area-check.sh verify AREA           # подтверждение действительно сейчас? (иначе аннулируется)
 #   bash web/scripts/area-check.sh arm AREA execute AUDIT_ID PLAN_DIGEST   # билет area-ticket/2 (120 с) —
 #   bash web/scripts/area-check.sh arm AREA admit REVISION_ID ROUTE_SET_DIGEST  # перед запуском / допуском
+#   bash web/scripts/area-check.sh seal AREA AUDIT_ID    # печать area-seal/1: без неё COMPLETED не публикуется
 #   bash web/scripts/area-check.sh selftest              # обе области, ослабления, аннулирование, отказы
 #   bash web/scripts/area-check.sh selftest-interrupt    # прерывание selftest (INT, TERM) не оставляет ресурсов
 #   bash web/scripts/area-check.sh selftest-arm          # билет: выпуск, приём исполнителем, отказы
@@ -55,7 +56,7 @@
 #      ctl:3129 и zap-net:3128 → upstream web-zap = gate → запрос без токена 403 → запрос с разрешением 200 и
 #      повтор тем же токеном 403 → run/end, quiesced ≤ 8 с → снова DRAINING; учёт: критерии 1–9, ровно один
 #      допуск и одно полное соединение, peer_mac = MAC стенда; независимый счётчик стенда (docker logs, строки
-#      `request`, без /healthz) вырос ровно на 1;
+#      `request`, без штатного healthcheck) вырос ровно на 1;
 #   6. только при полном успехе и неизменном отпечатке — файл подтверждения (ATTEST_DIR, 0444, с gate_boot);
 #   7. (T-028 §19.1) завершение изменяющей фазы: маркер pending проверки снимается по критерию on_exit (иначе
 #      исполнитель не снимает zap_unproven); verify; area-zap-clear/1 для текущего экземпляра исполнителя и ожидание
@@ -225,6 +226,12 @@ manifest_of() { echo "${MANIFEST_OVERRIDE:-web/stands/$1/manifest.json}"; }
 attest_file() { echo "${ATTEST_DIR}/$1.json"; }
 ticket_file() { echo "${ATTEST_DIR}/$1.ticket.json"; }
 zapclear_file() { echo "${ATTEST_DIR}/$1.zap-clear.json"; }  # area-zap-clear/1 (T-028 §19.1)
+seal_file() { echo "${ATTEST_DIR}/$1.seal.json"; }  # area-seal/1 (T-028 §28.7.14)
+watch_file() { echo "${ATTEST_DIR}/$1.watch"; }     # журнал наблюдателя области (arm execute → seal)
+# Предельный срок наблюдателя: билет 120 + T_end 900 + очистка 60 + запас стадий 60 + S_seal 120 с = 1260 < 1500.
+WATCH_MAX_S=1500
+WATCH_RE='area_seal\.py watch '
+WATCH_AREA=""  # arm начал наблюдение, но билет ещё не выпущен: при выходе наблюдатель останавливается
 ZAP_IMAGE="nulltrace-zap:v02dev"
 ZAP_PORT=8090
 GATE_PROXY_PORT=3128  # gate в zap-net (T-028 §28.7.1)
@@ -245,7 +252,8 @@ AREA_WAIT_S=180  # up --wait: web-zap готов (healthcheck) за start_period
 # его не принимает (T-028 §19.1), а флаг, уже снятый экземпляром, файлом не управляется.
 annul() {
   local a="$1" m
-  rm -f "$(zapclear_file "${a}")" 2>/dev/null || true
+  watch_stop "${a}"  # без подтверждения печать невозможна: наблюдатель и прежняя печать не нужны
+  rm -f "$(zapclear_file "${a}")" "$(seal_file "${a}")" 2>/dev/null || true
   case "${FAULT}" in annul|annul-nomarker) ;; *) rm -f "$(attest_file "${a}")" "$(ticket_file "${a}")" 2>/dev/null ;; esac
   [ -e "$(attest_file "${a}")" ] || [ -e "$(ticket_file "${a}")" ] || return 0
   m="${ATTEST_DIR}/unclean-annul-${a}-${TMP}.txt"
@@ -287,11 +295,13 @@ need_area() {
 # стенд свой; admit без билета отклоняется (AREA_UNCONFIRMED). Ответ ping — не разрешение исполнения.
 # Режим instance (для arm): те же проверки пользователя и стенда, вывод — `INSTANCE <uuid>` экземпляра.
 # Режим available (T-028 §19.1): вывод — `AVAILABLE True|False <uuid>` (ping.available и instance).
+# Режим pending (T-028 §28.7.14; 4-й аргумент — audit_id): вывод — `PENDING <привязка JSON>` ожидаемой печати или
+# `STATE <состояние задания>` (UNKNOWN — задания нет).
 # Режим quiesced (T-028 ZAP-09): вывод — `QUIESCED True|False <uuid>` (операция quiesced и instance ответа).
 EXECUTOR_USER="10021:10020"
 EXECUTOR_SOCKET="/run/nulltrace-web/executor.sock"
 executor_selfcheck() { executor_query "$1" selfcheck "$2" "$3" "$4"; }  # контейнер, stand_id, manifest_digest, route_id
-executor_query() {  # контейнер, режим (selfcheck|instance|available|quiesced), stand_id, [manifest_digest, route_id]
+executor_query() {  # контейнер, режим (selfcheck|instance|available|quiesced|pending), stand_id, [manifest_digest, route_id]
   local user
   user="$(docker inspect -f '{{.Config.User}}' "$1" 2>/dev/null || echo INSPECT_FAILED)"
   [ "${user}" = "${EXECUTOR_USER}" ] || { echo "USER ${user:-root}"; return 0; }
@@ -322,6 +332,14 @@ if mode == "available":
 if mode == "quiesced":
     q = ask({"v": 2, "op": "quiesced"})
     print("QUIESCED", q.get("ok") is True and q.get("quiesced") is True, q.get("instance")); sys.exit()
+if mode == "pending":
+    q = ask({"v": 2, "op": "seal_pending"})
+    if q.get("ok") is not True:
+        print("PENDING_FAILED", q.get("error")); sys.exit()
+    if q["pending"] is not None:
+        print("PENDING", json.dumps(q["pending"])); sys.exit()
+    audit = md or str(uuid.UUID(int=0))
+    print("STATE", ask({"v": 2, "op": "status", "instance": ping["instance"], "audit_id": audit}).get("state")); sys.exit()
 adm = ask({"v": 2, "op": "admit", "revision_id": str(uuid.uuid4()), "stand_id": area,
            "manifest_digest": md, "policy_version": "web-policy/1", "route_ids": [route]})
 if adm.get("ok") is not True or adm.get("admitted") is not False or adm.get("reason") != "AREA_UNCONFIRMED":
@@ -355,9 +373,12 @@ gate_listeners() {
     print(open("/proc/" + f).read(), end="")' </dev/null 2>/dev/null \
     | python3 web/scripts/area_inspect.py listeners "$2" "$3" "$4" || true
 }
-# Независимый счётчик обращений к стенду: строки `request` журнала стенда, кроме /healthz (контейнер стенда).
+# Штатный healthcheck образа стенда (HEALTHCHECK: GET /healthz с 127.0.0.1 внутри контейнера) — единственная строка
+# `request`, исключаемая из независимого счёта; обращение к /healthz с иного адреса считается (GATE-I02).
+STAND_HC='request GET /healthz 200 src=127.0.0.1'
+# Независимый счётчик обращений к стенду: строки `request` журнала стенда, кроме штатного healthcheck.
 stand_requests() {
-  docker logs "$1" 2>&1 | grep '^request ' | grep -vc ' /healthz ' || true
+  docker logs "$1" 2>&1 | grep '^request ' | grep -vcxF "${STAND_HC}" || true
 }
 # Адреса и имена участников из inspect (JSON stdin) — одной строкой.
 area_addresses() {
@@ -575,6 +596,7 @@ on_exit() {
     docker network rm "${TMP}-second" >/dev/null 2>&1
     purge_label "${RUN_LABEL}" || unclean+=("удаление по метке прогона не подтверждено за ${PURGE_S} с (остатки или ошибка чтения Docker)")
   fi
+  [ -z "${WATCH_AREA}" ] || watch_stop "${WATCH_AREA}"
   # Области selftest удаляются до решения о маркере: их операции журналируются в маркер, пока он существует.
   if [ "${SELFTEST_ACTIVE}" = 1 ]; then
     local a; for a in "${AREAS[@]}"; do cmd_down "${a}"; done
@@ -619,6 +641,7 @@ resource_leftovers() {  # остатки проверок и областей б
     [ ! -e "$(ticket_file "${a}")" ] || echo "ticket ${a}"
   done
   pgrep -f "${CANARY_RE}" | sed 's/^/canary pid /' || true
+  pgrep -f "${WATCH_RE}$(attest_re)" | sed 's/^/watch pid /' || true
 }
 leftovers() { resource_leftovers; cleanup_markers | sed 's/^/marker /'; }
 # Маркеры других прогонов: неподтверждённая очистка (unclean-*.txt, в т. ч. unclean-annul-*) и незавершённая
@@ -996,7 +1019,7 @@ for p in json.load(sys.stdin)["participants"]: print(p["role"], p["name"])' <<<"
       total=$((total + 1))
       if [[ "$3" == *"$2"* ]]; then echo "OK:   gate: $1"; else echo "FAIL: gate: $1 — ${3:-нет ответа}"; fails=$((fails + 1)); gate_ok=0; fi
     }
-    gout="$(gate_probe "${ex_name}" "${gw_ctl}" begin "${run_id}" "${st_ip}:${origin_port}" "${boot}")"
+    gout="$(gate_probe "${ex_name}" "${gw_ctl}" begin "${run_id}" "${st_ip}:${origin_port}" "${boot}" "${st_mac}")"
     gstep "run/begin (цель ${st_ip}:${origin_port})" '"rseq_begin": 1' "${gout}"
     gstep "в OPEN слушают ровно ctl:${GATE_CTL_PORT} и zap-net:${GATE_PROXY_PORT}" LISTENERS_OK       "$(gate_listeners "${gw_name}" OPEN "${gw_ctl}" "${gw_zap}")"
     gout="$(gate_probe "${ex_name}" "${gw_ctl}" upstream "${zap_ip}" "${gw_zap}")"
@@ -1185,6 +1208,146 @@ for p in json.load(sys.stdin)["participants"]: print(p["role"], p["name"])' <<<"
   echo "${out}"
 }
 
+# --- наблюдение и печать области (T-028 §28.7.14, GATE-I02) -------------------------------------------------
+# Наблюдатель — фоновый процесс area_seal.py watch (не служба): один непрерывный поток `docker events` по участникам и
+# сетям подтверждения, от `arm execute` до печати. Работает в своей сессии (сигнал группе arm его не прерывает),
+# блокировку сериализации не наследует; завершает его seal, следующий arm, annul (down, check, cleanup) или срок.
+attest_abs() { (cd "${ATTEST_DIR}" 2>/dev/null && pwd) || echo "${ATTEST_DIR}"; }
+attest_re() { sed 's/[.[\*^$+?(){|]/\\&/g' <<<"$(attest_abs)/"; }  # наблюдатели только этого каталога подтверждений
+watch_stop() {  # область — остановить её наблюдателя (pid — по командной строке) и удалить журнал
+  local i pat; pat="${WATCH_RE}$(attest_re)$1\.json "
+  if pkill -f "${pat}" 2>/dev/null; then
+    for i in $(seq 1 30); do pgrep -f "${pat}" >/dev/null || break; sleep 0.1; done
+    pkill -KILL -f "${pat}" 2>/dev/null || true
+  fi
+  rm -f "$(watch_file "$1")" 2>/dev/null || true
+}
+watch_start() {  # область — новый наблюдатель; код 0 — барьер прочитан
+  local ex
+  watch_stop "$1"
+  setsid python3 web/scripts/area_seal.py watch "$(attest_abs)/$1.json" "$(watch_file "$1")" "${WATCH_MAX_S}" \
+    </dev/null >/dev/null 2>&1 9>&- &
+  ex="$(area_role "$1" executor)"
+  watch_barrier "$1" "${ex:-none}" >/dev/null
+}
+# Барьер: событие exec с одноразовым значением. Наблюдатель записал его — значит, прочитал и все более ранние события.
+watch_barrier() {  # область, контейнер → `OK <с, мс> <по, мс>` (0) или причина (1)
+  local nonce out rc i
+  nonce="$(python3 -c 'import secrets; print(secrets.token_hex(16))')" || { echo observation-lost; return 1; }
+  for i in $(seq 1 50); do [ -s "$(watch_file "$1")" ] && break; sleep 0.1; done
+  docker exec "$2" true "nt-barrier-${nonce}" </dev/null >/dev/null 2>&1 || true
+  for i in $(seq 1 50); do
+    rc=0; out="$(python3 web/scripts/area_seal.py status "$(watch_file "$1")" "${nonce}")" || rc=$?
+    [ "${rc}" -eq 3 ] || { echo "${out:-observation-lost}"; return "${rc}"; }
+    sleep 0.1
+  done
+  echo observation-lost; return 1
+}
+area_role() {  # область, роль → контейнер участника
+  docker ps -q --no-trunc --filter "label=com.docker.compose.project=$(project "$1")" \
+    --filter "label=org.nulltrace.area.role=$2" 2>/dev/null | head -n 1
+}
+seal_pending() {  # область, [audit_id] → ответ исполнителя (режим pending)
+  local ex; ex="$(area_role "$1" executor)"
+  executor_query "${ex:-none}" pending "$(json_get 'd["stand_id"]' < "$(manifest_of "$1")")" "${2:-}"
+}
+seal_outcome() {  # область, audit_id → состояние задания после рассмотрения печати исполнителем (до 40 опросов)
+  local st i
+  for i in $(seq 1 40); do
+    st="$(seal_pending "$1" "$2")"
+    [[ "${st}" == PENDING\ * || "${st}" == "STATE RUNNING" ]] || break
+    sleep 0.25
+  done
+  echo "${st}"
+}
+# Ожидание фазы печати — без блокировки сериализации: до конца прогона (T_end и очистка) check и verify других
+# вызовов не задерживаются. Задание завершилось без COMPLETED или неизвестно исполнителю — печать не нужна (код 2).
+SEAL_WAIT_S="${AREA_CHECK_SEAL_WAIT_S:-1080}"
+seal_wait() {  # область, audit_id
+  local out="" end=$((SECONDS + SEAL_WAIT_S)) unknown=0
+  need_area "$1"
+  [[ "$2" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] || { echo "seal: ожидается audit_id" >&2; return 2; }
+  while :; do
+    [ "$(python3 web/scripts/area_seal.py show "$2" "$(seal_file "$1")")" != PASS ] || return 0  # уже выпущена
+    out="$(seal_pending "$1" "$2")"
+    case "${out}" in
+      PENDING\ *) return 0 ;;
+      "STATE RUNNING"|"STATE STOPPING") unknown=0 ;;
+      "STATE UNKNOWN") unknown=$((unknown + 1)) ;;  # submit мог ещё не дойти
+      *) echo "ОТКАЗ seal ($1): задание $2 не ждёт печати (${out})" >&2; return 2 ;;
+    esac
+    if [ "${unknown}" -gt 30 ] || [ "${SECONDS}" -ge "${end}" ]; then
+      echo "ОТКАЗ seal ($1): задание $2 не дошло до ожидания печати (${out})" >&2; return 2
+    fi
+    sleep 0.5
+  done
+}
+# Печать area-seal/1: коды 0 — выпущена и принята исполнителем; 1 — отказ (печать FAIL, область аннулирована) или
+# исполнитель не принял; 2 — печатать нечего (маркеры, задание не ждёт печати). Повторный вызов для уже
+# запечатанного задания — код 0 без изменений. Порядок: сверка привязки с билетом и подтверждением, полный verify
+# (состояние: Id, StartedAt, RestartCount, образы, сети, IP, MAC, boot gate, gate неактивен), прогон gate — тот же,
+# затем барьер наблюдателя: изменения во время самой сверки тоже видны.
+cmd_seal() {
+  local a="$1" audit="$2" f pend doc why="" out from to now st ex ctl tmp
+  need_area "${a}"; f="$(seal_file "${a}")"
+  if [ "$(python3 web/scripts/area_seal.py show "${audit}" "${f}")" = PASS ]; then
+    # Файл не доказывает публикацию: код 0 — только если исполнитель печать принял.
+    st="$(seal_outcome "${a}" "${audit}")"
+    if [ "${st}" != "STATE COMPLETED" ]; then
+      echo "ОТКАЗ seal (${a}): печать для ${audit} есть, но исполнителем не принята (${st})" >&2; return 1
+    fi
+    echo "OK:   печать ${a} для ${audit} уже выпущена и принята — без изменений"; return 0
+  fi
+  if [ -n "$(cleanup_markers)" ]; then
+    echo "ОТКАЗ seal (${a}): очистка не подтверждена или операция не завершена ($(cleanup_markers | tr '\n' ' '))" >&2; return 2
+  fi
+  pend="$(seal_pending "${a}" "${audit}")"
+  [[ "${pend}" == PENDING\ * ]] || { echo "ОТКАЗ seal (${a}): задание ${audit} не ждёт печати (${pend})" >&2; return 2; }
+  doc="${pend#PENDING }"
+  if [ "$(json_get 'd["audit_id"]' <<<"${doc}")" != "${audit}" ]; then
+    echo "ОТКАЗ seal (${a}): печати ждёт другое задание" >&2; return 2
+  fi
+  ex="$(area_role "${a}" executor)"
+  out="$(python3 web/scripts/area_seal.py match "${a}" "${audit}" "$(ticket_file "${a}")" "$(attest_file "${a}")" <<<"${doc}")" \
+    || { why=binding-mismatch; echo "INVALID: привязка: ${out:-ошибка}"; }
+  if [ -z "${why}" ]; then
+    ctl="$(python3 -c 'import json,sys
+print(json.load(open(sys.argv[1], "rb"))["addresses"]["ctl-net"]["gate"])' "$(ticket_file "${a}")")"
+    # Барьер до verify: причина «изменение» или «потеря наблюдения» — до аннулирования, удаляющего журнал.
+    out="$(watch_barrier "${a}" "${ex:-none}")" || why="${out}"
+  fi
+  if [ -z "${why}" ]; then
+    out="$(cmd_verify "${a}")" || { why=area-state; echo "${out}"; }
+  fi
+  if [ -z "${why}" ]; then
+    st="$(gate_probe "${ex}" "${ctl}" state | json_get '"%s %s %s" % (d.get("boot"), d.get("run_id"), d.get("run_state"))' 2>/dev/null)" || st=-
+    [ "${st}" = "$(json_get '"%s %s CLOSED" % (d["gate_boot"], d["run_id"])' <<<"${doc}")" ] \
+      || { why=gate-run; echo "INVALID: gate: прогон (${st})"; }
+  fi
+  if [ -z "${why}" ]; then
+    out="$(watch_barrier "${a}" "${ex}")" || why="${out}"
+  fi
+  if [ -z "${why}" ]; then read -r _ from to <<<"${out}"
+  else
+    now="$(date +%s%3N)"; from="${now}"; to="${now}"
+    annul "${a}" || true
+  fi
+  watch_stop "${a}"
+  tmp="${ATTEST_DIR}/.seal-${TMP}.tmp"
+  if ! python3 web/scripts/area_seal.py build "${why:--}" "${from}" "${to}" "${tmp}" <<<"${doc}" \
+      || ! chmod 0444 "${tmp}" || ! mv -f "${tmp}" "${f}"; then
+    rm -f "${tmp}" 2>/dev/null; echo "ОТКАЗ seal (${a}): печать не записана — COMPLETED не публикуется" >&2; return 1
+  fi
+  st="$(seal_outcome "${a}" "${audit}")"
+  if [ -n "${why}" ]; then
+    echo "ОТКАЗ seal (${a}): ${why} — подтверждение аннулировано, задание ${audit}: ${st}" >&2; return 1
+  fi
+  if [ "${st}" != "STATE COMPLETED" ]; then
+    echo "ОТКАЗ seal (${a}): печать выпущена, но исполнитель её не принял (${st})" >&2; return 1
+  fi
+  echo "OK:   печать ${a}: задание ${audit} — COMPLETED; наблюдение $((to - from)) мс — ${f}"
+}
+
 # --- arm ----------------------------------------------------------------------------------------------------
 # Билет области area-ticket/2 (контракт §7 п. 2, §11.2; T-028 §28.7.2): непосредственно перед допуском ревизии (admit) или запуском
 # аудита (execute). Прежний билет области удаляется сразу; отказ на любом шаге — билета нет. Шаги: нет маркеров
@@ -1196,6 +1359,12 @@ for p in json.load(sys.stdin)["participants"]: print(p["role"], p["name"])' <<<"
 cmd_arm() {
   local a="$1" purpose="$2" subject="$3" sdigest="$4" md json f tf tmp ex stand_id fp inst out t0 boot gst port
   need_area "${a}"
+  # §28.7.14: область зарезервирована прогоном, ожидающим печати, — следующему заданию не передаётся.
+  if [[ "$(seal_pending "${a}" 2>/dev/null)" == PENDING\ * ]]; then
+    echo "ОТКАЗ arm (${a}): прогон ждёт печати — выполните seal" >&2; return 2
+  fi
+  watch_stop "${a}"; rm -f "$(seal_file "${a}")" 2>/dev/null || true
+  if [ -e "$(seal_file "${a}")" ]; then echo "ОТКАЗ arm (${a}): прежняя печать не удалена" >&2; return 2; fi
   tf="$(ticket_file "${a}")"
   case "${FAULT}" in annul|annul-nomarker) ;; *) rm -f "${tf}" 2>/dev/null ;; esac
   if [ -e "${tf}" ]; then  # прежний билет не удалён: аннулирование области (маркер или останов исполнителя)
@@ -1210,7 +1379,11 @@ cmd_arm() {
     echo "ОТКАЗ arm (${a}): очистка не подтверждена или операция не завершена ($(cleanup_markers | tr '\n' ' ')) — выполните cleanup" >&2
     return 2
   fi
+  # Наблюдение — до verify: интервал печати покрывает и проверки arm.
+  local watched=1
+  if [ "${purpose}" = execute ]; then WATCH_AREA="${a}"; watch_start "${a}" || watched=0; fi
   cmd_verify "${a}" || { echo "ОТКАЗ arm (${a}): verify — подтверждение аннулировано, билет не выпущен" >&2; return 1; }
+  [ "${watched}" = 1 ] || { echo "ОТКАЗ arm (${a}): наблюдение событий Docker не начато" >&2; return 2; }
   f="$(attest_file "${a}")"
   md="$(python3 web/tools/stand_manifest.py digest "$(manifest_of "${a}")")" || return 2
   stand_id="$(json_get 'd["stand_id"]' < "$(manifest_of "${a}")")"
@@ -1281,6 +1454,7 @@ print(json.loads(raw)["ticket_id"])' "${a}" "${purpose}" "${inst}" "${stand_id}"
     return 2
   fi
   rm -f "${tmp}.err"
+  WATCH_AREA=""  # билет выпущен: наблюдатель работает до seal
   echo "OK:   билет ${purpose} ${a}: ticket_id $(cat "${tmp}.id"), instance ${inst}, срок 120 с — ${tf}"
   rm -f "${tmp}.id"
 }
@@ -1879,8 +2053,8 @@ cmd_selftest_arm() {
   expect 0 "check" bash "${SELF}" check "${a}"
   ex="$(dc "${a}" ps -q executor)"; inst="$(executor_query "${ex}" instance "${sid}" | sed -n 's/^INSTANCE //p')"
   local st_id hits0; st_id="$(dc "${a}" ps -q stand)"
-  # HEALTHCHECK образа стенда запрашивает /healthz (не маршрут манифеста, исполнитель его не запрашивает) — не считается.
-  stand_hits() { docker logs "${st_id}" 2>&1 | grep '^request ' | grep -vc '^request GET /healthz ' || true; }
+  # Штатный HEALTHCHECK стенда (STAND_HC) не считается; иные обращения, в т.ч. к /healthz, — считаются.
+  stand_hits() { stand_requests "${st_id}"; }
   hits0="$(stand_hits)"
   ask "REFUSED UNKNOWN_ROUTE" "admit: маршрута нет в манифесте исполнителя" admit "$(admit_req "${rev}" "${md}" '["admin"]')"
   ask "REFUSED MANIFEST_MISMATCH" "admit: чужой manifest_digest" admit "$(admit_req "${rev}" "${rsd}" '["home"]')"
@@ -1904,12 +2078,14 @@ cmd_selftest_arm() {
   all_ids='["home","about","products","product","product-head"]'
   plan_all="$(core_digest plan "${m}" home about products product product-head)"
   ask "ACCEPTED RUNNING new" "submit: сверка и билет пройдены — задание запущено" submit "$(submit_req "${inst}" "${job}" "${plan_home}" '["home"]')"
+  expect 0 "seal: печать области принята исполнителем" bash "${SELF}" seal "${a}" "${job}"
   res="$(job_result "${ex}" "{\"instance\":\"${inst}\",\"audit_id\":\"${job}\"}")"
   if [ "${res}" = "COMPLETED None 1/1" ]; then echo "OK:   result: COMPLETED, 1/1 (DNS 127.0.0.11 = адрес стенда из билета)"
   else echo "FAIL: result: ${res}"; ST_FAILS=$((ST_FAILS + 1)); fi
   hits_equal "один шаг — ровно один запрос к стенду" "$((hits0 + 1))"
-  # HEALTHCHECK стенда (GET /healthz каждые 5 с) исключается, как и в stand_hits.
-  if docker logs "${st_id}" 2>&1 | grep '^request ' | grep -v '^request GET /healthz ' | tail -n 1 | grep -qx 'request GET / 200'; then
+  # Штатный HEALTHCHECK стенда исключается, как и в stand_hits; источник запроса в сравнении не участвует.
+  if docker logs "${st_id}" 2>&1 | grep '^request ' | grep -vxF "${STAND_HC}" | sed -E 's/ src=[^ ]+$//' | tail -n 1 \
+    | grep -qx 'request GET / 200'; then
     echo "OK:   стенд получил запрос плана: GET / 200"
   else echo "FAIL: последний запрос стенда — не GET / 200"; ST_FAILS=$((ST_FAILS + 1)); fi
   ask "ACCEPTED COMPLETED duplicate" "submit: повтор — duplicate, повторного запуска нет" submit "$(submit_req "${inst}" "${job}" "${plan_home}" '["home"]')"
@@ -1993,11 +2169,12 @@ case "${1:-}" in
   check) serialize; cmd_check "${2:?область}" && check_zap_clear "$2" ;;  # T-028 §19.1: area-zap-clear/1
   verify) serialize; cmd_verify "${2:?область}" ;;
   arm) serialize; cmd_arm "${2:?область}" "${3:?admit|execute}" "${4:?идентификатор}" "${5:?digest}" ;;
+  seal) seal_wait "${2:?область}" "${3:?audit_id}" || exit 2; serialize; cmd_seal "$2" "$3" ;;  # area-seal/1
   selftest) serialize; cmd_selftest ;;
   selftest-interrupt) serialize; cmd_selftest_interrupt ;;
   # selftest-arm изменяет области: журнал операций до первой из них (L4a.4-G, review #12).
   selftest-arm) serialize; cmd_selftest_arm ;;  # журнал — маркер тестового режима (enter_test_mode)
   selftest-units) cmd_selftest_units ;;  # без Docker и без изменения состояния (выполняется и в selftest-arm)
   cleanup) serialize; begin_mutation || exit 2; cmd_cleanup ;;
-  *) sed -n '2,13p' "$0" >&2; exit 2 ;;
+  *) sed -n '2,16p' "$0" >&2; exit 2 ;;
 esac

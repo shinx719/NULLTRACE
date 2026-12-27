@@ -163,7 +163,13 @@ def gate_run(g: FakeGate, **kw: Any) -> egress.GateRun:
         clock[0] += s
 
     return egress.GateRun(
-        g, boot=BOOT, target="127.0.0.1:8080", clock=lambda: clock[0], sleep=tick, **kw
+        g,
+        boot=BOOT,
+        target="127.0.0.1:8080",
+        stand_mac=STAND_MAC,
+        clock=lambda: clock[0],
+        sleep=tick,
+        **kw,
     )
 
 
@@ -342,7 +348,13 @@ def slow_run(
         clock[0] += s
 
     gr = egress.GateRun(
-        g, boot=BOOT, target="127.0.0.1:8080", clock=lambda: clock[0], sleep=tick, **kw
+        g,
+        boot=BOOT,
+        target="127.0.0.1:8080",
+        stand_mac=STAND_MAC,
+        clock=lambda: clock[0],
+        sleep=tick,
+        **kw,
     )
     return g, gr, clock
 
@@ -657,9 +669,20 @@ def test_not_proven_after_send_is_unproven(stand: Stand, spoil: Callable[[FakeGa
 
 
 def test_peer_mac_mismatch_analysis_failed(stand: Stand) -> None:
-    """Замена контейнера стенда с сохранением IP: иной MAC в учёте — fail-closed."""
+    """Замена контейнера стенда с сохранением IP: gate отклоняет соединение до отправки байтов
+    (GATE-I02), стенд запроса не получает; иной MAC в учёте — нарушение целостности."""
     stand.gate.mac = "02:42:0a:e7:28:99"
     assert outcome(go(stand)) == (p.State.FAILED, p.ResultError.ANALYSIS_FAILED)
+    assert stand.hits == 0
+    assert stand.gate.peer_mac_refused >= 1  # каждый шаг отклонён gate до отправки
+
+
+def test_begin_carries_ticket_stand_mac() -> None:
+    """GATE-I02: run/begin передаёт MAC стенда из билета."""
+    g = FakeGate()
+    gate_run(g).begin()
+    (run,) = g.runs.values()
+    assert run["stand_mac"] == STAND_MAC
 
 
 def test_incomplete_body_with_zap_200_is_step_failed(stand: Stand) -> None:

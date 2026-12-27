@@ -714,6 +714,22 @@ def self_digest(doc: dict[str, Any]) -> str:
 IGNORED_ACTIONS = ("exec_create", "exec_start", "exec_die", "health_status", "top", "archive-path")
 
 
+def event_change(ev: dict[str, Any], net_ids: set[str], ids: set[str]) -> str | None:
+    """Событие Docker, меняющее участника или сеть области; None — постороннее или чтение."""
+    actor = ev.get("Actor") or {}
+    action = str(ev.get("Action") or ev.get("status") or "")
+    if action.startswith(IGNORED_ACTIONS):
+        return None
+    attrs = actor.get("Attributes") or {}
+    if ev.get("Type") == "container" and actor.get("ID") in ids:
+        return f"container {action.split(':')[0]}"
+    if ev.get("Type") == "network" and (
+        actor.get("ID") in net_ids or attrs.get("container") in ids
+    ):
+        return f"network {action}"
+    return None
+
+
 def events_after(since: float, net_ids: set[str], ids: set[str]) -> list[str]:
     """События участников и сети области после начала проверки (в т. ч. ослабление с возвратом).
 
@@ -749,17 +765,9 @@ def events_after(since: float, net_ids: set[str], ids: set[str]) -> list[str]:
             ev = json.loads(line)
         except ValueError as exc:
             raise UnavailableError("docker events: формат") from exc
-        actor = ev.get("Actor") or {}
-        action = str(ev.get("Action") or ev.get("status") or "")
-        if action.startswith(IGNORED_ACTIONS):
-            continue
-        attrs = actor.get("Attributes") or {}
-        if ev.get("Type") == "container" and actor.get("ID") in ids:
-            found.append(f"container {action.split(':')[0]}")
-        elif ev.get("Type") == "network" and (
-            actor.get("ID") in net_ids or attrs.get("container") in ids
-        ):
-            found.append(f"network {action}")
+        change = event_change(ev, net_ids, ids)
+        if change is not None:
+            found.append(change)
     return found
 
 

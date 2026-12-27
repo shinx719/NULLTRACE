@@ -214,6 +214,7 @@ class GateRun:
         *,
         boot: str,
         target: str,
+        stand_mac: str,
         run_id: str | None = None,
         end_wait_s: float = END_WAIT_S,
         ledger_wait_s: float = LEDGER_WAIT_S,
@@ -223,6 +224,7 @@ class GateRun:
         self._client = client
         self.boot = boot
         self.target = target
+        self.stand_mac = stand_mac
         self.run_id = run_id or str(uuid.uuid4())
         self._end_wait = end_wait_s
         self._ledger_wait = ledger_wait_s
@@ -239,12 +241,14 @@ class GateRun:
 
     def begin(self) -> None:
         """GATE-I04: `expected_boot` — загрузка из билета; gate сверяет её до изменения состояния
-        (409 `boot-mismatch` — прогон не открыт, `BootChangedError`)."""
+        (409 `boot-mismatch` — прогон не открыт, `BootChangedError`). GATE-I02: `stand_mac` — MAC
+        стенда из билета; gate сверяет с ним соседа каждого соединения до отправки байтов."""
         body = {
             "op_id": str(uuid.uuid4()),
             "run_id": self.run_id,
             "target": self.target,
             "expected_boot": self.boot,
+            "stand_mac": self.stand_mac,
         }
         try:
             doc = self._client.call("POST", "/v1/run/begin", body)

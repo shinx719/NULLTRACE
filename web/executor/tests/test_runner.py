@@ -40,7 +40,7 @@ from nulltrace_webexec.engine import (
 from nulltrace_webexec.stand import PlannedRequest, VerifiedPlan
 from tests.fakegate import BOOT, STAND_MAC, FakeGate
 from tests.fakezap import FakeZap, alert, proxied
-from tests.test_engine import make_job, op, rt, submit
+from tests.test_engine import make_job, op, rt, sealed, submit
 
 LOCAL = "127.0.0.1"
 ZAP_HOST = "zap-proxy"
@@ -103,7 +103,7 @@ class Stand:
                 for _ in range(self.replays):  # повтор ZAP тем же запросом (тот же токен)
                     self.replayed.append(self.gate.admit(head))
                 if pid is None:  # gate: отказ без соединения (403) или стенд недоступен (502)
-                    code = 502 if self.gate.connect_failed else 403
+                    code = 502 if self.gate.connect_failed or self.gate.peer_mac_refused else 403
                     with suppress(OSError):
                         conn.sendall(SYNTHETIC if code == 502 else DENIED)
                     self._log(head, code)
@@ -774,8 +774,18 @@ def engine_for(s: Stand, limits: r.RunnerLimits = FAST) -> tuple[WebEngine, Sock
         available=clearance.available,
         quiesced=lambda: True,
         retire=clearance.retire,
+        seal=sealed,
     )
     return WebEngine(config, SnapshotGate(s.port), traced), sockets, clearance
+
+
+def test_report_carries_the_gate_run(stand: Stand) -> None:
+    """§28.7.14: печать привязана к фактическому прогону gate этого задания."""
+    job = make_job()
+    runner = build(port=stand.port, api=stand.zap, gate=stand.gate)
+    report = runner(job, snapshot(job, stand.port), threading.Event(), lambda *_: None)
+    assert isinstance(report, RunReport) and report.state is p.State.COMPLETED
+    assert report.run_id is not None and report.run_id == stand.gate.current
 
 
 def test_engine_completed_result(stand: Stand) -> None:

@@ -34,6 +34,7 @@ CALL_TIMEOUT_S = 2.0
 MAX_BODY = 4 * 1024
 MAX_RESPONSE = 1024 * 1024
 MAX_CONNS = 8
+_MAC = re.compile(r"^[0-9a-f]{2}(?::[0-9a-f]{2}){5}$")
 _RUN_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 _SHA = re.compile(r"^[0-9a-f]{64}$")
 _PERMIT_ID = re.compile(r"^p[1-9][0-9]{0,8}$")
@@ -80,6 +81,14 @@ def _match(v: Any, rx: re.Pattern[str], name: str) -> str:
     if not isinstance(v, str) or not rx.match(v):
         raise BadRequestError(name)
     return v
+
+
+def _stand_mac(v: Any) -> str:
+    """GATE-I02: MAC стенда из билета — строчные hex через двоеточие, не нулевой и не групповой."""
+    mac = _match(v, _MAC, "stand_mac")
+    if mac == "00:00:00:00:00:00" or int(mac[:2], 16) & 1:
+        raise BadRequestError("stand_mac")
+    return mac
 
 
 def _str(v: Any, name: str, limit: int) -> str:
@@ -231,11 +240,12 @@ class Ctl:
             return 404, {"error": "not-found"}
         doc = self._read_body(c, req, deadline)
         if url.path == "/v1/run/begin":
-            d = _body(doc, {"op_id", "run_id", "target", "expected_boot"})
+            d = _body(doc, {"op_id", "run_id", "target", "expected_boot", "stand_mac"})
             args = (
                 _op_id(d["op_id"]),
                 _match(d["run_id"], _RUN_ID, "run_id"),
                 _str(d["target"], "target", 64),
+                _stand_mac(d["stand_mac"]),
             )
             # GATE-I04: билет прежней загрузки gate не открывает прогон в новой — сверка до
             # любого изменения состояния (слушатель, прогон, кэш op_id, учёт).

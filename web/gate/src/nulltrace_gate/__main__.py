@@ -26,7 +26,7 @@ from types import FrameType
 
 from nulltrace_gate.core import GateCore
 from nulltrace_gate.ctl import Ctl
-from nulltrace_gate.netinfo import downstream_sockets, listening, upstream_sockets
+from nulltrace_gate.netinfo import downstream_sockets, listening, peer_mac, upstream_sockets
 from nulltrace_gate.proxy import Proxy, log
 
 _KEY = re.compile(r"^[0-9a-f]{64}$")
@@ -77,6 +77,15 @@ def test_connect_delay() -> Callable[[str], None] | None:
     return lambda _pid: time.sleep(delay)
 
 
+def test_peer_mac() -> Callable[[str], str | None] | None:
+    """Только испытания на loopback (ARP нет): `GATE_TEST=1` и `GATE_TEST_PEER_MAC` — MAC соседа
+    вместо `/proc/net/arp`. Без `GATE_TEST=1` не действует."""
+    raw = os.environ.get("GATE_TEST_PEER_MAC")
+    if os.environ.get("GATE_TEST") != "1" or not raw:
+        return None
+    return lambda _ip: raw
+
+
 def listen(addr: tuple[str, int]) -> socket.socket:
     s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -100,7 +109,9 @@ def main() -> None:
         sys.exit(2)
     target = f"{target_ip}:{target_port}"
     core = GateCore(target)
-    proxy = Proxy(core, target, before_connect=test_connect_delay())
+    proxy = Proxy(
+        core, target, mac_of=test_peer_mac() or peer_mac, before_connect=test_connect_delay()
+    )
     listen_proxy = f"{proxy_addr[0]}:{proxy_addr[1]}"
 
     def sockets() -> dict[str, int]:

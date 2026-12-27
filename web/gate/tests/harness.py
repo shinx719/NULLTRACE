@@ -198,6 +198,9 @@ SCENARIOS: dict[str, Callable[[socket.socket, str], str]] = {
 }
 
 
+STAND_MAC = "02:00:00:00:00:01"  # loopback без ARP: MAC «стенда» подставляется (GATE-I02)
+
+
 class Gate:
     """gate на 127.0.0.1: ядро, прокси и управление в потоках (как `__main__`)."""
 
@@ -210,8 +213,10 @@ class Gate:
         ctl_timeout_s: float = 2.0,
         before_connect: Callable[[str], None] | None = None,
         after_closed: Callable[[str], None] | None = None,
+        mac_of: Callable[[str], str | None] | None = None,
     ) -> None:
         self.target = target
+        self.stand_mac = STAND_MAC  # stand_mac для run/begin (GATE-I02)
         self.key = secrets.token_hex(32)
         self.core = GateCore(target, **(core_kw or {}))
         self.boot = self.core.boot  # expected_boot для run/begin (GATE-I04)
@@ -221,6 +226,7 @@ class Gate:
             limits or Limits(d_gate_s=1.0, b_gate=64 * 1024),
             before_connect=before_connect,
             after_closed=after_closed,
+            mac_of=mac_of or (lambda _ip: STAND_MAC),
         )
         self.stop = threading.Event()
         self.p_sock = socket.socket()
@@ -295,6 +301,7 @@ class Gate:
                 "run_id": run_id,
                 "target": self.target,
                 "expected_boot": self.boot,
+                "stand_mac": self.stand_mac,
             },
         )
         assert code == 200, obj

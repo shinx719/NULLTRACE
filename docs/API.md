@@ -335,7 +335,9 @@ GET /v1/audits/{id}/report?format=docx
 Реализован backend-контроль области. Без режима `web` утверждение ревизии и запуск веб-аудита возвращают
 `503 EXECUTOR_UNAVAILABLE`. В режиме `web` (T-027) утверждение ревизии требует допуска исполнителем (`admit`, билет
 области от оператора — `area-check.sh arm AREA admit`): отказ — 409 `ADMISSION_REJECTED`; запуск требует билета
-`arm AREA execute` — без него исполнитель отказывает и аудит завершается `FAILED/EXECUTOR_START_FAILED`. До
+`arm AREA execute` — без него исполнитель отказывает и аудит завершается `FAILED/EXECUTOR_START_FAILED`.
+После запуска оператор выполняет `area-check.sh seal AREA AUDIT_ID`: без печати области `area-seal/1` в течение 120 с
+после прогона успешного итога нет (`FAILED/EXECUTOR_ERROR`, до печати аудит `RUNNING`). До
 T-028/T-029 успешный итог исполнителя не принимается: `FAILED/EXECUTOR_ERROR`.
 
 - **Манифесты.** Оператор кладёт манифесты `web-stand/1` в каталог `NULLTRACE_WEB_MANIFESTS_DIR`

@@ -46,11 +46,22 @@ arm_audit() {  # аудит → билет execute по plan_digest плана �
   call GET "/v1/audits/$1/plan" >/dev/null
   "${AC[@]}" arm catalog execute "$1" "$(field 'd["plan_digest"]')" >/dev/null
 }
+# Печать области area-seal/1 (T-028 §28.7.14): ждёт конца прогона и выпускает её; без неё COMPLETED не бывает. Код —
+# seal (2 — задание не ждёт печати: завершилось без COMPLETED); вывод — ${TMPD}/seal.
+seal_audit() { "${AC[@]}" seal catalog "$1" >"${TMPD}/seal" 2>&1; }
+sealed_ok() {  # аудит — печать выпущена и принята; иначе — провал с причиной
+  seal_audit "$1" || fail "seal: $(tail -n 1 "${TMPD}/seal")"
+}
 
 # --- журналы ---------------------------------------------------------------------------------------------------------
 stand_id() { docker ps -q --filter "label=org.nulltrace.area=$1" --filter label=org.nulltrace.area.role=stand | head -n 1; }
+# Штатный healthcheck образа стенда (HEALTHCHECK: GET /healthz с 127.0.0.1 внутри контейнера) — единственная строка
+# `request`, исключаемая из независимого счёта; обращение к /healthz с иного адреса считается (GATE-I02).
+STAND_HC='request GET /healthz 200 src=127.0.0.1'
+# События стенда без штатного healthcheck; поле `src=` срезается — сравнения по методу, шаблону и коду.
 stand_log() { docker logs "$(stand_id "$1")" 2>&1 \
-  | grep -E '^(request|request-begin|closed-by-client|closed|aborted|reset|hang-end) ' | grep -v ' /healthz '; }
+  | grep -E '^(request|request-begin|closed-by-client|closed|aborted|reset|hang-end) ' | grep -vxF "${STAND_HC}" \
+  | sed -E 's/ src=[^ ]+$//'; }
 hits() { stand_log "$1" | grep -c '^request ' || true; }
 # Стенд пишет событие `request` после отправки ответа: исполнитель может завершить шаг раньше, чем строка появится
 # в `docker logs`. Ожидание события (шаблон, предел, с) — до чтения журнала, без ослабления последующей проверки.
@@ -65,7 +76,7 @@ diag() {  # область — хвосты журналов стенда, ис�
   for role in stand executor zap; do
     echo "DIAG ${role}:"
     docker logs "$(docker ps -q --filter "label=org.nulltrace.area=$1" --filter "label=org.nulltrace.area.role=${role}" | head -n 1)" 2>&1 \
-      | grep -v ' /healthz ' | tail -n 25 | sed 's/^/DIAG   /'
+      | grep -vxF "${STAND_HC}" | tail -n 25 | sed 's/^/DIAG   /'
   done
 }
 backend_obs() { docker logs nulltrace-v02dev-backend-1 2>&1 | sed -n "s/.*audit $1: observations \(verified: steps [0-9]*\|rejected\).*/\1/p" | tr '\n' ';'; }

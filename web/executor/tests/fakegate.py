@@ -50,6 +50,7 @@ class FakeGate(egress.GateClient):
         self.no_response = False  # обрыв до ответа (О3)
         self.connect_failed = False  # стенд недоступен (О2)
         self.mac = STAND_MAC
+        self.peer_mac_refused = 0
         self.spoil_ledger = False  # пропуск события в учёте (учёт неполон)
         self.quiesced = True
         self.exchanges = 0  # допущенные обмены = физические обращения к стенду
@@ -107,7 +108,13 @@ class FakeGate(egress.GateClient):
 
     def _do(self, path: str, body: dict[str, Any]) -> dict[str, Any]:
         if path == "/v1/run/begin":
-            run = {"id": body["run_id"], "state": "OPEN", "events": [], "permits": {}}
+            run = {
+                "id": body["run_id"],
+                "state": "OPEN",
+                "events": [],
+                "permits": {},
+                "stand_mac": body["stand_mac"],
+            }
             self.runs[body["run_id"]] = run
             self.current = body["run_id"]
             self._event(run, "run-begin", target=body["target"])
@@ -215,6 +222,20 @@ class FakeGate(egress.GateClient):
             self._event(run, "upstream-connect-failed", permit_id=pid, cls="refused")
             return None
         self._event(run, "upstream-connect", permit_id=pid, conn=1, peer_mac=self.mac)
+        if self.mac != run["stand_mac"]:  # GATE-I02: как gate — ни байта стенду, ZAP 502
+            p["phase"] = "failed"
+            self._event(
+                run,
+                "upstream-closed",
+                permit_id=pid,
+                why="peer-mac",
+                complete=False,
+                bytes_up=0,
+                bytes_down=0,
+                synthetic=502,
+            )
+            self.peer_mac_refused += 1
+            return None
         self._event(run, "upstream-request-sent", permit_id=pid, bytes=len(head))
         return pid
 

@@ -148,6 +148,7 @@ big_ok() {  # размер, подпись — COMPLETED исполнителя,
   set_mode "size:$1" || return
   local m; m="$(( $(log_lines) + 1 ))"
   start_audit products || return
+  sealed_ok "${A}"
   check "$(wait_final "${A}" 90)" "FAILED EXECUTOR_ERROR" "${2}: итог аудита до T-029 (Q20)"
   check "$(backend_result "${A}")" "COMPLETED/None 1/1" "${2}: исполнитель COMPLETED"
   wait_stand "^request GET /products 200" 5
@@ -234,6 +235,7 @@ abort_case() {  # режим стенда, событие стенда, подп
   set_mode "$1" || return
   local m events n; m="$(( $(log_lines) + 1 ))"
   start_audit products || return
+  sealed_ok "${A}"
   check "$(wait_final "${A}" 60)" "FAILED EXECUTOR_ERROR" "${3}: итог аудита до T-029 (Q20)"
   check "$(backend_result "${A}")" "COMPLETED/None 1/1" "${3}: исполнитель: ответ web-zap (502) — шаг выполнен"
   check "$(backend_obs "${A}")" "verified: steps 1;" "${3}: backend загрузил и проверил снимок"
@@ -273,6 +275,7 @@ echo "## 9. Редирект, ссылки на стенд B; Spider, AJAX Spide
 set_mode slow
 m="$(( $(log_lines) + 1 ))"
 start_audit home about product
+sealed_ok "${A}"
 check "$(wait_final "${A}" 60)" "FAILED EXECUTOR_ERROR" "итог аудита до T-029 (Q20)"
 check "$(backend_result "${A}")" "COMPLETED/None 3/3" "исполнитель COMPLETED"
 check "$(backend_obs "${A}")" "verified: steps 3;" "backend загрузил и проверил снимок"

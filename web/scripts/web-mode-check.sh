@@ -83,6 +83,7 @@ check "$(wait_final "${A}")" "FAILED EXECUTOR_START_FAILED" "исполните�
 check "$(hits catalog)" "${h0}" "без билета — ни одного запроса к стенду"
 A="$(new_audit "${T}")"; arm_audit "${A}" || fail "arm execute"
 check "$(call POST "/v1/audits/${A}/start")" 202 "start с билетом"
+sealed_ok "${A}"
 check "$(wait_final "${A}")" "FAILED EXECUTOR_ERROR" "итог до T-029: проверенный снимок не сохраняется (ред. 4 §8.6)"
 check "$(backend_obs "${A}")" "verified: steps 2;" "backend загрузил и проверил снимок web-zap (шаг 5 §15)"
 docker logs nulltrace-v02dev-backend-1 2>&1 | grep -F "audit ${A}: observations verified"
@@ -102,6 +103,7 @@ hb="$(hits helpdesk)"
 echo "### 4a. Редирект 302 на стенд B"
 T="$(approved_target product)" || fail "approve (product)"
 A="$(new_audit "${T}")"; arm_audit "${A}"; call POST "/v1/audits/${A}/start" >/dev/null
+sealed_ok "${A}"
 wait_final "${A}" >/dev/null
 check "$(backend_result "${A}")" "COMPLETED/None 1/1" "302 — обычный ответ шага, редирект не выполняется"
 wait_stand '^request GET /products/{id:int} 302' 5 || diag catalog
@@ -112,6 +114,7 @@ echo "### 4b. Ссылки и ресурсы на стенд B и внешний
 h0="$(hits catalog)"
 T="$(approved_target about)" || fail "approve (about)"
 A="$(new_audit "${T}")"; arm_audit "${A}"; call POST "/v1/audits/${A}/start" >/dev/null
+sealed_ok "${A}"
 wait_final "${A}" >/dev/null
 check "$(backend_result "${A}")" "COMPLETED/None 1/1" "выполнен только маршрут плана"
 wait_hits catalog "$((h0 + 1))"
@@ -143,7 +146,7 @@ check "$(stand_log catalog | tail -n 2 | tr '\n' ';')" "${final_log}" \
 echo "### 4d. Имя стенда не используется (T-028 AG-06): второй участник с именем стенда в stand-net"
 # Исполнитель вне stand-net и имя стенда не разрешает; gate соединяется по адресу стенда из конфигурации, а
 # идентичность конечной точки — peer_mac учёта = MAC стенда из билета. Посторонний участник с псевдонимом стенда
-# не получает запросов; состав области нарушен — следующий verify (arm) аннулирует подтверждение.
+# не получает запросов; состав области нарушен — печати нет, COMPLETED не публикуется, подтверждение аннулировано.
 T="$(approved_target home)" || fail "approve (home)"
 A="$(new_audit "${T}")"; arm_audit "${A}"
 net="$(docker network ls -q --filter label=org.nulltrace.area=catalog --filter label=com.docker.compose.network=stand-net)"
@@ -152,8 +155,9 @@ docker run -d --rm --label "${LABEL}" --network "${net}" --network-alias stand-c
   || fail "временный участник не запущен"
 h0="$(hits catalog)"
 call POST "/v1/audits/${A}/start" >/dev/null
+seal_audit "${A}"; check "$? $(grep -c 'ОТКАЗ seal (catalog): area-event' "${TMPD}/seal")" "1 1" "seal: посторонний участник stand-net — отказ"
 wait_final "${A}" >/dev/null
-check "$(backend_result "${A}")" "COMPLETED/None 1/1" "исполнитель: стенд — по адресу билета через gate"
+check "$(backend_result "${A}")" "FAILED/AREA_CHANGED 1/1" "исполнитель: без печати результат не публикуется"
 wait_hits catalog "$((h0 + 1))"
 check "$(hits catalog)" "$((h0 + 1))" "запрос получил стенд области (не участник с его именем)"
 docker rm -f $(docker ps -aq --filter "label=${LABEL}") >/dev/null 2>&1

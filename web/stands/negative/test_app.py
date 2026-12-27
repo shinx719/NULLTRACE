@@ -88,7 +88,9 @@ class EmptyBodyTest(unittest.TestCase):
             head = _request(srv.port, "GET /products/7", rst=False)
             self.assertTrue(head.startswith(b"HTTP/1.0 302 "), head[:40])
             self.assertIn(b"Content-Length: 0\r\n", head)
-            self.assertTrue(srv.wait("request GET /products/{id:int} 302"), srv.events)
+            self.assertTrue(
+                srv.wait("request GET /products/{id:int} 302 src=127.0.0.1"), srv.events
+            )
         finally:
             srv.close()
 
@@ -96,9 +98,9 @@ class EmptyBodyTest(unittest.TestCase):
         srv = _Server(_PeerClosedHandler)
         try:
             for line, event in (
-                ("HEAD /products/7", "request HEAD /products/{id:int} 200"),
-                ("GET /nope", "request GET <unmatched> 404"),
-                ("POST /", "request POST <method> 405"),
+                ("HEAD /products/7", "request HEAD /products/{id:int} 200 src=127.0.0.1"),
+                ("GET /nope", "request GET <unmatched> 404 src=127.0.0.1"),
+                ("POST /", "request POST <method> 405 src=127.0.0.1"),
             ):
                 _request(srv.port, line, rst=False)
                 self.assertTrue(srv.wait(event), (line, srv.events))
@@ -112,7 +114,9 @@ class EmptyBodyTest(unittest.TestCase):
                 srv.events.clear()
                 head = _request(srv.port, "GET /products/7", rst=rst)
                 self.assertTrue(head.startswith(b"HTTP/1.0 302 "), head[:40])
-                self.assertTrue(srv.wait("request GET /products/{id:int} 302"), (rst, srv.events))
+                self.assertTrue(
+                    srv.wait("request GET /products/{id:int} 302 src=127.0.0.1"), (rst, srv.events)
+                )
         finally:
             srv.close()
 
@@ -126,7 +130,10 @@ class EmptyBodyTest(unittest.TestCase):
                     data += chunk
             self.assertIn(b"HTTP/1.0 200 ", data)
             self.assertTrue(data.endswith(b"</body></html>"))
-            self.assertTrue(srv.wait("request GET /about 200"), srv.events)
+            self.assertTrue(srv.wait("request GET /about 200 src=127.0.0.1"), srv.events)
+            # штатный healthcheck — точная строка, исключаемая из независимого счёта (GATE-I02)
+            _request(srv.port, "GET /healthz", rst=False)
+            self.assertTrue(srv.wait("request GET /healthz 200 src=127.0.0.1"), srv.events)
         finally:
             srv.close()
 

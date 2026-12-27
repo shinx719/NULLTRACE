@@ -28,7 +28,7 @@ from nulltrace_webcore.gateledger import outcome, read_ledger, verify_ledger
 from nulltrace_gate.core import GateCore, GateError
 from nulltrace_gate.netinfo import upstream_sockets
 from nulltrace_gate.proxy import Limits
-from tests.harness import Gate, Stand, op
+from tests.harness import STAND_MAC, Gate, Stand, op
 
 
 class Base(unittest.TestCase):
@@ -156,14 +156,26 @@ class ControlTest(Base):
         code, obj = g.call(
             "POST",
             "/v1/run/begin",
-            {"op_id": op(), "run_id": "r2", "target": g.target, "expected_boot": g.core.boot},
+            {
+                "op_id": op(),
+                "run_id": "r2",
+                "target": g.target,
+                "expected_boot": g.core.boot,
+                "stand_mac": STAND_MAC,
+            },
         )
         self.assertEqual((code, obj["error"]), (409, "run-open"))
         g.end()
         code, obj = g.call(
             "POST",
             "/v1/run/begin",
-            {"op_id": op(), "run_id": "r2", "target": "10.0.0.1:80", "expected_boot": g.core.boot},
+            {
+                "op_id": op(),
+                "run_id": "r2",
+                "target": "10.0.0.1:80",
+                "expected_boot": g.core.boot,
+                "stand_mac": STAND_MAC,
+            },
         )
         self.assertEqual((code, obj["error"]), (409, "target-mismatch"))
 
@@ -483,7 +495,13 @@ class RecoveryTest(Base):
         self.assertEqual(
             g.call("POST", "/v1/permit", body)[1]["state"], "REVOKED"
         )  # повтор после run/end
-        begin = {"op_id": op(), "run_id": "r2", "target": g.target, "expected_boot": g.core.boot}
+        begin = {
+            "op_id": op(),
+            "run_id": "r2",
+            "target": g.target,
+            "expected_boot": g.core.boot,
+            "stand_mac": STAND_MAC,
+        }
         self.lost("/v1/run/begin", begin)
         b1 = g.call("POST", "/v1/run/begin", begin)
         self.assertEqual((b1[0], b1[1]["rseq_begin"]), (200, 1))
@@ -640,7 +658,13 @@ class LifecycleTest(Base):
         code, obj = g.call(
             "POST",
             "/v1/run/begin",
-            {"op_id": op(), "run_id": "q3", "target": g.target, "expected_boot": g.core.boot},
+            {
+                "op_id": op(),
+                "run_id": "q3",
+                "target": g.target,
+                "expected_boot": g.core.boot,
+                "stand_mac": STAND_MAC,
+            },
         )
         self.assertEqual((code, obj["error"]), (409, "runs-limit"))
         self.assertEqual(self.stand.connections, 0)
@@ -713,6 +737,73 @@ class LifecycleTest(Base):
         out = buf.getvalue() + json.dumps(g.core.events)
         for needle in (tok, "hello", "secret-cookie-value", g.key, "wrong"):
             self.assertNotIn(needle, out)
+
+
+class PeerMacTest(unittest.TestCase):
+    """GATE-I02: сосед соединения со стендом сверяется с MAC билета до отправки байтов HTTP."""
+
+    def go(self, mac: str | None) -> tuple[Gate, Stand, str, int | None, bytes]:
+        stand = Stand()
+        g = Gate(stand.addr, mac_of=lambda _ip: mac)
+        self.addCleanup(stand.close)
+        self.addCleanup(g.close)
+        g.begin()
+        tok, pid = g.permit("/ok")
+        code, got, _ = g.zap(tok, "/ok")
+        return g, stand, pid, code, got
+
+    def check_refused(self, mac: str | None) -> None:
+        g, stand, pid, code, got = self.go(mac)
+        self.assertEqual(code, 502)
+        self.assertIn(b"X-NT-Gate: peer-mac", got)
+        time.sleep(0.2)
+        self.assertEqual(stand.requests, [])  # ни одного HTTP-запроса стенду
+        kinds = [e["ev"] for e in g.chain(pid)]
+        self.assertNotIn("upstream-request-sent", kinds)
+        connect = [e for e in g.chain(pid) if e["ev"] == "upstream-connect"]
+        self.assertEqual([e["peer_mac"] for e in connect], [mac])
+        closed = [e for e in g.chain(pid) if e["ev"] == "upstream-closed"]
+        self.assertEqual(
+            [(e["why"], e["complete"], e["bytes_up"], e["synthetic"]) for e in closed],
+            [("peer-mac", False, 0, 502)],
+        )
+        g.end()
+        st = g.wait_closed()
+        self.assertEqual((st["run_state"], st["active"]), ("CLOSED", 0))
+        got_ledger = read_ledger(g.fetch(str(g.run_id), 3))
+        self.assertEqual(verify_ledger(got_ledger, boot=g.core.boot), [])
+
+    def test_other_mac_sends_nothing(self) -> None:
+        self.check_refused("02:00:00:00:00:99")  # стенд заменён с сохранением IP
+
+    def test_unknown_mac_sends_nothing(self) -> None:
+        self.check_refused(None)  # записи ARP нет / недостоверна — fail-closed
+
+    def test_ticket_mac_passes(self) -> None:
+        _g, stand, _pid, code, _ = self.go(STAND_MAC)
+        self.assertEqual((code, stand.count("/ok")), (200, 1))
+
+    def test_bad_stand_mac_is_refused_before_state_change(self) -> None:
+        stand = Stand()
+        g = Gate(stand.addr)
+        self.addCleanup(stand.close)
+        self.addCleanup(g.close)
+        base = {"run_id": "r1", "target": g.target, "expected_boot": g.core.boot}
+        for bad in (
+            None,
+            "",
+            "02:00:00:00:00",
+            "02:00:00:00:00:0G",
+            "02:00:00:00:00:0A",
+            "00:00:00:00:00:00",
+            "01:00:5e:00:00:01",
+            5,
+        ):
+            body = base | {"op_id": op()} | ({} if bad is None else {"stand_mac": bad})
+            code, obj = g.call("POST", "/v1/run/begin", body)
+            self.assertEqual((code, obj.get("error")), (400, "bad-request"), bad)
+        st = g.state()
+        self.assertEqual((st["run_id"], st["proxy_mode"]), (None, "DRAINING"))
 
 
 class ConfigTest(unittest.TestCase):

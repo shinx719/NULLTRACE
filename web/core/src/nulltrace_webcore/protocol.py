@@ -113,6 +113,7 @@ _ADDRESSED_ERRORS = _COMMON_ERRORS | {ErrorCode.INSTANCE_MISMATCH}
 OP_ERRORS: dict[str, frozenset[ErrorCode]] = {
     "ping": _COMMON_ERRORS | {ErrorCode.SHUTTING_DOWN},
     "quiesced": _COMMON_ERRORS,  # T-028 ZAP-09: только хост (`area-check.sh check`)
+    "seal_pending": _COMMON_ERRORS,  # T-028 GATE-I02: только хост (`area-check.sh seal`)
     "admit": _COMMON_ERRORS | {ErrorCode.SHUTTING_DOWN},  # отказы проверки — поле `reason`
     "submit": _ADDRESSED_ERRORS
     | ADMIT_REASONS
@@ -236,6 +237,29 @@ def _keys(obj: dict[str, Any], keys: Sequence[str]) -> bool:
     return set(obj) == set(keys)
 
 
+# Привязка печати `area-seal/1` (T-028 §28.7.14): поля и форматы — здесь и в `seal.py`.
+SEAL_BINDING: dict[str, re.Pattern[str]] = {
+    "area": ID_RE,
+    "stand_id": ID_RE,
+    "instance": UUID_RE,
+    "audit_id": UUID_RE,
+    "ticket_digest": DIGEST_RE,
+    "attestation_digest": DIGEST_RE,
+    "identity_digest": DIGEST_RE,  # отпечаток развёртывания (`fingerprint_digest` билета)
+    "gate_boot": UUID_RE,
+    "run_id": UUID_RE,
+    "result_digest": DIGEST_RE,
+}
+
+
+def seal_binding_ok(doc: Any) -> bool:
+    return (
+        isinstance(doc, dict)
+        and _keys(doc, tuple(SEAL_BINDING))
+        and all(_is_str(doc[k], rx) for k, rx in SEAL_BINDING.items())
+    )
+
+
 def _route_ids(value: Any) -> tuple[str, ...] | None:
     if not isinstance(value, list) or not 1 <= len(value) <= MAX_ROUTES:
         return None
@@ -301,6 +325,14 @@ class Quiesced:
 
 
 @dataclass(frozen=True, slots=True)
+class SealPending:
+    """T-028 GATE-I02: привязка печати `area-seal/1`, которой ждёт активный прогон, или null.
+    Публичное состояние задания при этом — RUNNING."""
+
+    op = "seal_pending"
+
+
+@dataclass(frozen=True, slots=True)
 class Admit:
     revision_id: uuid.UUID
     stand_id: str
@@ -335,7 +367,7 @@ class ObservationsPage:
     op = "observations"
 
 
-Request = Ping | Quiesced | Admit | Submit | Addressed | ObservationsPage
+Request = Ping | Quiesced | SealPending | Admit | Submit | Addressed | ObservationsPage
 ADDRESSED_OPS = frozenset({"status", "stop", "result"})
 
 
@@ -384,6 +416,8 @@ def decode_request(raw: bytes) -> Request:
         return Ping()
     if op == "quiesced" and _keys(obj, ("v", "op")):
         return Quiesced()
+    if op == "seal_pending" and _keys(obj, ("v", "op")):
+        return SealPending()
     if op == "admit" and _keys(
         obj,
         ("v", "op", "revision_id", "stand_id", "manifest_digest", "policy_version", "route_ids"),
@@ -490,6 +524,7 @@ REPLY_FIELDS: dict[str, tuple[str, ...]] = {
         "capacity_left",
     ),
     "quiesced": ("quiesced",),
+    "seal_pending": ("pending",),
     "admit": ("admitted", "reason", "ticket_id"),
     "submit": ("audit_id", "state", "duplicate", "tombstone", "ticket_id"),
     "status": ("audit_id", "state"),
@@ -547,6 +582,11 @@ def _check_ping(f: dict[str, Any]) -> None:
 def _check_quiesced(f: dict[str, Any]) -> None:
     if type(f["quiesced"]) is not bool:
         raise _bad("quiesced")
+
+
+def _check_seal_pending(f: dict[str, Any]) -> None:
+    if f["pending"] is not None and not seal_binding_ok(f["pending"]):
+        raise _bad("pending")
 
 
 def _check_admit(f: dict[str, Any]) -> None:
@@ -637,6 +677,7 @@ def _check_observations(f: dict[str, Any]) -> None:
 _CHECKS = {
     "ping": _check_ping,
     "quiesced": _check_quiesced,
+    "seal_pending": _check_seal_pending,
     "admit": _check_admit,
     "submit": _check_submit,
     "status": lambda f: _state(f["state"]),

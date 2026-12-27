@@ -95,6 +95,14 @@ MAX_REPLIES: dict[str, dict[str, Any]] = {
         "capacity_left": p.MAX_RECORDS,
     },
     "quiesced": {"quiesced": True},  # T-028 ZAP-09
+    "seal_pending": {  # T-028 GATE-I02
+        "pending": {
+            k: "s" * 32
+            if rx is p.ID_RE
+            else (str(AUDIT) if rx is p.UUID_RE else "sha256:" + "f" * 64)
+            for k, rx in p.SEAL_BINDING.items()
+        }
+    },
     "admit": {"admitted": False, "reason": "AREA_UNCONFIRMED", "ticket_id": TICKET},
     "submit": {
         "audit_id": str(AUDIT),
@@ -378,6 +386,7 @@ def test_excessive_nesting_is_rejected_and_codec_stays_usable() -> None:
     # после некорректных сообщений кодек обрабатывает следующие без изменений
     assert p.decode_request(p.encode_request(p.Ping())) == p.Ping()
     assert p.decode_request(p.encode_request(p.Quiesced())) == p.Quiesced()  # ZAP-09
+    assert p.decode_request(p.encode_request(p.SealPending())) == p.SealPending()  # GATE-I02
     assert p.decode_reply("stop", reply("stop"), AUDIT).fields["state"] == "STOPPED"
 
 

@@ -16,6 +16,9 @@
   исключение Runner — не итог: запись остаётся `STOPPING` (`result` — `NOT_FINISHED`), слот не
   освобождается до конца процесса, `ping.available: false`; восстановление — пересоздание области
   (новый экземпляр, `area-zap-clear/1`, D-017).
+- T-028 §28.7.14 (GATE-I02): `COMPLETED` Runner — предварительный. Слот и состояние `RUNNING`
+  сохраняются, пока `EngineConfig.seal` не подтвердит печать `area-seal/1` (внутренняя фаза
+  ожидания, `seal_pending`); без неё — `FAILED/AREA_CHANGED`, при остановке — `STOPPED`.
 """
 
 from __future__ import annotations
@@ -43,9 +46,11 @@ from nulltrace_webcore.protocol import (
     RawJson,
     Request,
     ResultError,
+    SealPending,
     State,
     Submit,
 )
+from nulltrace_webcore.seal import SealBinding
 
 # Только для проверки типов: во время выполнения движок не зависит от модуля стенда (review #8).
 if TYPE_CHECKING:
@@ -65,6 +70,8 @@ class RunReport:
     steps_total: int
     steps_done: int
     snapshot: obs.Snapshot | None = None  # только при COMPLETED (ред. 4 §5)
+    # прогон gate: привязка печати (§28.7.14); в сравнении итогов не участвует (случайный)
+    run_id: str | None = field(default=None, compare=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -78,6 +85,17 @@ class Ticket:
     plan: VerifiedPlan | None = None  # проверенный шлюзом план (review #8: тип без цикла импорта)
     zap_address: str | None = None  # IPv4 web-zap из проверенного билета (T-028 §3)
     gate: GateBinding | None = None  # gate из проверенного `area-ticket/2` (T-028 §28.7.2)
+    area: AreaBinding | None = None  # digest билета и подтверждения для печати (§28.7.14)
+
+
+@dataclass(frozen=True, slots=True)
+class AreaBinding:
+    """Что из потреблённого билета обязана повторить печать `area-seal/1`."""
+
+    ticket_digest: str
+    attestation_digest: str
+    identity_digest: str  # `fingerprint_digest` билета
+    issued_at: int  # наблюдение области обязано начаться не позже выпуска билета
 
 
 @dataclass(frozen=True, slots=True)
@@ -109,6 +127,15 @@ class Unproven:
 # ресурсов: после конечного состояния фоновых задач не остаётся (V2-07). Не доказано — `Unproven`;
 # исключение Runner движок считает тем же (Q16 п. 9).
 Runner = Callable[[Job, Ticket, threading.Event, Callable[[int, int], None]], RunReport | Unproven]
+
+
+# Ожидание печати (§28.7.14): (задание, снимок допуска, предварительный COMPLETED, остановка,
+# публикация привязки для `seal_pending`) → печать действительна. Вызывается в потоке прогона без
+# блокировки движка; ограничено S_seal; остановка прерывает ожидание. Исключение — печати нет.
+SealWait = Callable[
+    [Job, Ticket, RunReport, threading.Event, Callable[[SealBinding], None]],
+    bool,
+]
 
 
 class Gate(Protocol):
@@ -173,6 +200,8 @@ class EngineConfig:
     quiesced: Callable[[], bool] = field(default=lambda: False)
     # T-028 Q16: `ZapClearance.retire` — окончательный `zap_unproven` (идемпотентно, без ZAP).
     retire: Callable[[], None] = field(default=lambda: None)
+    # T-028 §28.7.14: печать области; без него COMPLETED не публикуется (fail-closed).
+    seal: SealWait = field(default=lambda *_: False)
 
 
 class WebEngine:
@@ -193,6 +222,7 @@ class WebEngine:
         self._closing = False
         self._held = False  # Q16: слот удерживается записью `unproven`
         self._snapshots: OrderedDict[uuid.UUID, obs.Snapshot] = OrderedDict()
+        self._sealing: SealBinding | None = None  # активный прогон ждёт печати (§28.7.14)
 
     # --- операции ------------------------------------------------------------------------------
 
@@ -202,6 +232,8 @@ class WebEngine:
             return self.ping()
         if isinstance(request, Quiesced):
             return self.quiesced()
+        if isinstance(request, SealPending):
+            return self.seal_pending()
         if isinstance(request, Admit):
             return self.admit(request)
         if isinstance(request, ObservationsPage):  # ред. 4 §4: без `instance` в запросе
@@ -237,6 +269,11 @@ class WebEngine:
         with self._lock:
             quiet = self._active is None and not self._held and self._config.quiesced()
             return {"quiesced": quiet}
+
+    def seal_pending(self) -> dict[str, Any]:
+        """T-028 §28.7.14: привязка печати, которой ждёт активный прогон, иначе null. Для хоста."""
+        with self._lock:
+            return {"pending": self._sealing.to_json() if self._sealing is not None else None}
 
     def admit(self, request: Admit) -> dict[str, Any]:
         with self._lock:
@@ -443,13 +480,45 @@ class WebEngine:
                 self._hold(record)
             log.error("job %s: network shutdown not proven, job stays STOPPING", job.audit_id)
             return
+        outcome = self._sealed(job, ticket, record, outcome, stop)
         with self._lock:
+            self._sealing = None
             snapshot = self._finalize(job, record, outcome, stop.is_set())
             if snapshot is not None:
                 self._keep(job.audit_id, snapshot)
             if self._active == job.audit_id:
                 self._active = None
         log.info("job %s finished: %s", job.audit_id, record.state.value)
+
+    def _sealed(
+        self, job: Job, ticket: Ticket, record: Record, report: RunReport, stop: threading.Event
+    ) -> RunReport:
+        """§28.7.14: допустимый предварительный `COMPLETED` остаётся собой только с печатью.
+        Прекращение сети уже доказано Runner, поэтому отсутствие печати — не О6 и не `Unproven`."""
+        if (
+            not isinstance(report, RunReport)
+            or report.state is not State.COMPLETED
+            or not _valid_report(report, record.steps_total, stop.is_set())
+            or not self._bound(job, report.snapshot)
+        ):
+            return report
+
+        def announce(binding: SealBinding) -> None:
+            with self._lock:
+                self._sealing = binding
+
+        try:
+            sealed = self._config.seal(job, ticket, report, stop, announce) is True
+        except Exception as exc:
+            log.error("job %s: seal check error %s", job.audit_id, type(exc).__name__)
+            sealed = False
+        if sealed:
+            return report
+        total, done = report.steps_total, report.steps_done
+        if stop.is_set():
+            return RunReport(State.STOPPED, None, total, done)
+        log.warning("job %s: area seal not confirmed", job.audit_id)
+        return RunReport(State.FAILED, ResultError.AREA_CHANGED, total, done)
 
     def _hold(self, record: Record) -> None:
         """Q16 (под `_lock`): запись не конечная, слот (`_active`) не освобождается; `stop`

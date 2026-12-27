@@ -17,7 +17,7 @@ from nulltrace_webcore.ticket import build_ticket_v2, file_digest
 from nulltrace_webexec import gate as g
 from nulltrace_webexec.engine import EngineConfig, Ticket, WebEngine
 from nulltrace_webexec.stand import VerifiedPlan
-from tests.test_engine import FakeRunner, finish, make_job, op, submit
+from tests.test_engine import FakeRunner, finish, make_job, op, sealed, submit
 
 NOW = 1_800_000_000.0
 MANIFEST = "sha256:" + "1" * 64
@@ -351,7 +351,7 @@ class FakeStand:
 def area_engine(area: Area) -> tuple[WebEngine, FakeRunner]:
     runner = FakeRunner()
     gate = g.AreaGate(area.verifier(), FakeStand())
-    cfg = EngineConfig("catalog", ("web-policy/1",), "web-executor-0.2.0", 10)
+    cfg = EngineConfig("catalog", ("web-policy/1",), "web-executor-0.2.0", 10, seal=sealed)
     return WebEngine(cfg, gate, runner, instance=area.instance), runner
 
 
@@ -389,7 +389,7 @@ def test_admit_ticket(area: Area) -> None:
 def test_stand_refusal_comes_first_and_consumes_no_ticket(area: Area) -> None:
     """Сверка по манифесту — до билета (§4 пп. 5–6): отказ не расходует билет."""
     stand = FakeStand(p.ErrorCode.PLAN_MISMATCH)
-    cfg = EngineConfig("catalog", ("web-policy/1",), "web-executor-0.2.0", 10)
+    cfg = EngineConfig("catalog", ("web-policy/1",), "web-executor-0.2.0", 10, seal=sealed)
     runner = FakeRunner()
     engine = WebEngine(cfg, g.AreaGate(area.verifier(), stand), runner, instance=area.instance)
     job = make_job()
@@ -577,7 +577,7 @@ def test_route_ids_refusal_codes_end_to_end(area: Area, route_ids: Any, code: st
     from tests.test_stand import CATALOG, MANIFEST_DIGEST, POLICIES, expected_plan
 
     gate = g.AreaGate(area.verifier(), TrustedStand.load(CATALOG, POLICIES))
-    cfg = EngineConfig("catalog", POLICIES, "web-executor-0.2.0", 10)
+    cfg = EngineConfig("catalog", POLICIES, "web-executor-0.2.0", 10, seal=sealed)
     engine = WebEngine(cfg, gate, FakeRunner(), instance=area.instance)
     job = {
         "audit_id": str(uuid.uuid4()),

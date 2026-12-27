@@ -4,7 +4,7 @@
 (`nulltrace_webexec.egress`, `nulltrace_webexec.zap`). Вывод — строка JSON (без секретов и тел).
 
     state                                   # /v1/state: boot, режим прокси, quiesced, прогон
-    begin RUN TARGET BOOT [OP]              # run/begin, expected_boot = BOOT (повтор OP — тот же)
+    begin RUN TARGET BOOT MAC [OP]          # run/begin: expected_boot, stand_mac (повтор OP)
     upstream ZAP_IP GATE_IP                  # upstream web-zap = gate:3128 (как init §4.1 п. 6)
     noupstream ZAP_IP                        # upstream-прокси web-zap выключен
     fetch RUN STEP ZAP_IP HOST PORT PATH MODE  # запрос через web-zap; MODE: token | notoken | twice
@@ -12,7 +12,7 @@
     end RUN BOOT                             # run/end и подтверждение quiesced (≤ 8 с)
     ledger RUN BOOT                          # учёт: критерии 1–9 и счётчики допусков
     permit RUN STEP METHOD PATH              # разрешение без запроса (истечение, квоты)
-    cycle N PREFIX TARGET BOOT               # до N пар run/begin + run/end — до первого отказа
+    cycle N PREFIX TARGET BOOT MAC           # до N пар run/begin + run/end — до первого отказа
                                             # (заполнение квоты прогонов gate)
     raw RUN STEP GATE_IP HOST PORT PATH KIND  # напрямую в gate:3128 (кадрирование): ok | te | cl
                                             # | clte | cldup | badhost
@@ -104,12 +104,13 @@ def main(argv: list[str]) -> int:
     try:
         if cmd == "state" and not args:
             return _out(_client().state())
-        if cmd == "begin" and len(args) in (3, 4):
+        if cmd == "begin" and len(args) in (4, 5):
             body = {
-                "op_id": args[3] if len(args) == 4 else _op("begin", args[0]),
+                "op_id": args[4] if len(args) == 5 else _op("begin", args[0]),
                 "run_id": args[0],
                 "target": args[1],
                 "expected_boot": args[2],  # GATE-I04: сверка загрузки на стороне gate
+                "stand_mac": args[3],  # GATE-I02: MAC стенда из билета
             }
             return _out(_client().call("POST", "/v1/run/begin", body))
         if cmd == "upstream" and len(args) == 2:
@@ -184,13 +185,14 @@ def main(argv: list[str]) -> int:
             revoke = {"op_id": _op("revoke", run, step), "run_id": run, "permit_id": permit_id}
             state = client.call("POST", "/v1/revoke", revoke).get("state")
             return _out({"codes": [code], "permit_id": permit_id, "permit_state": state})
-        if cmd == "cycle" and len(args) == 4:
+        if cmd == "cycle" and len(args) == 5:
             client, done, err = _client(), 0, None
             for i in range(int(args[0])):
                 run = f"{args[1]}-{i}"
                 body = {"op_id": _op("cycle", run), "run_id": run, "target": args[2]}
                 try:
-                    client.call("POST", "/v1/run/begin", body | {"expected_boot": args[3]})
+                    extra = {"expected_boot": args[3], "stand_mac": args[4]}
+                    client.call("POST", "/v1/run/begin", body | extra)
                     client.call(
                         "POST", "/v1/run/end", {"op_id": _op("cycle-end", run), "run_id": run}
                     )
@@ -200,12 +202,12 @@ def main(argv: list[str]) -> int:
                 done += 1
             return _out({"cycles": done, "refused": err})
         if cmd == "end" and len(args) == 2:
-            gr = egress.GateRun(_client(), boot=args[1], target="-", run_id=args[0])
+            gr = egress.GateRun(_client(), boot=args[1], target="-", stand_mac="-", run_id=args[0])
             t0 = time.monotonic()
             ok = gr.end()
             return _out({"quiesced": ok, "seconds": round(time.monotonic() - t0, 2)})
         if cmd == "ledger" and len(args) == 2:
-            gr = egress.GateRun(_client(), boot=args[1], target="-", run_id=args[0])
+            gr = egress.GateRun(_client(), boot=args[1], target="-", stand_mac="-", run_id=args[0])
             read, problems = gr.ledger()
             ev = read.events
             kinds = [e.get("ev") for e in ev]
@@ -226,6 +228,10 @@ def main(argv: list[str]) -> int:
                         {str(e.get("peer_mac")) for e in ev if e.get("ev") == "upstream-connect"}
                     ),
                     "statuses": [e.get("status") for e in ev if e.get("ev") == "upstream-response"],
+                    "upstream_closed": [
+                        e.get("why") for e in ev if e.get("ev") == "upstream-closed"
+                    ],
+                    "upstream_sent": kinds.count("upstream-request-sent"),
                 }
             )
     except egress.GateRefusedError as exc:

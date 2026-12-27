@@ -255,6 +255,7 @@ jobs:
           python3 scripts/v02dev/test_compose_guard.py
           python3 web/probe/test_probe.py
           python3 web/scripts/test_area_inspect.py
+          python3 web/scripts/test_area_seal.py
           python3 web/stands/negative/test_app.py
           python3 docs/research/evidence/T-028-zexp/test_gatecore.py
           python3 docs/research/evidence/T-028-zexp/test_gate.py
@@ -285,6 +286,35 @@ jobs:
       # исполнение по билетам, V2-07 в Docker, негативный стенд и неоднозначный DNS, переключение режима §8.
       - name: Web mode — real transport v2, admission/execution, V2-07, negative stand, mode switch (web-mode-check)
         run: bash web/scripts/web-mode-check.sh
+      # T-027 (review #15, V2-13): переключение lab/web — fail-closed при ошибках чтения Docker и журналов backend.
+      # Секреты лаборатории v02dev — синтетические, создаются и удаляются в задании.
+      - name: Executor mode switch — fail-closed on Docker read errors, none state, normal switching (V2-13)
+        run: |
+          set -euo pipefail
+          LAB_SECRETS_DIR=lab/.secrets-v02dev bash lab/scripts/generate-lab-secrets.sh
+          V02DEV_LAB=1 bash scripts/v02dev/dc.sh build
+          bash scripts/v02dev/test-switch-executor.sh
+          LAB_SECRETS_DIR=lab/.secrets-v02dev bash lab/scripts/generate-lab-secrets.sh --remove
+      - name: v0.1.0 finding — expected observations asserted (synthetic canary)
+        run: bash web/scripts/finding-host-access.sh --assert
+      - if: always()
+        run: |
+          bash web/scripts/area-check.sh cleanup || true
+          bash scripts/v02dev/dc.sh down --volumes --remove-orphans || true
+          bash web/scripts/generate-stand-secrets.sh --remove
+
+  # T-028: проверки gate и печати области — отдельным заданием (своя машина): вместе с assessment-areas они не
+  # укладываются в срок задания.
+  assessment-areas-gate:
+    name: assessment-areas-gate (gate integration, e2e, area seal — T-028)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: docker build --quiet -t nulltrace-zap:v02dev lab/zap
+      - run: bash web/scripts/area-check.sh build
       # T-028 §28.7.12: интеграция gate — повтор после RST, неверные запросы и кадрирование, run/begin, run/end при
       # ACTIVE и DRAINING, потеря ctl-net, замена стенда с тем же IP, SIGKILL gate; независимый счёт по журналу стенда.
       - name: Gate integration — one permit one stand access, refusals, DRAINING, ctl-net loss, stand replace, SIGKILL
@@ -300,17 +330,10 @@ jobs:
           rc=0; sudo -E env "PATH=${PATH}" bash web/scripts/gate-e2e-check.sh || rc=$?
           sudo chown -R "$(id -u):$(id -g)" .
           exit "${rc}"
-      # T-027 (review #15, V2-13): переключение lab/web — fail-closed при ошибках чтения Docker и журналов backend.
-      # Секреты лаборатории v02dev — синтетические, создаются и удаляются в задании.
-      - name: Executor mode switch — fail-closed on Docker read errors, none state, normal switching (V2-13)
-        run: |
-          set -euo pipefail
-          LAB_SECRETS_DIR=lab/.secrets-v02dev bash lab/scripts/generate-lab-secrets.sh
-          V02DEV_LAB=1 bash scripts/v02dev/dc.sh build
-          bash scripts/v02dev/test-switch-executor.sh
-          LAB_SECRETS_DIR=lab/.secrets-v02dev bash lab/scripts/generate-lab-secrets.sh --remove
-      - name: v0.1.0 finding — expected observations asserted (synthetic canary)
-        run: bash web/scripts/finding-host-access.sh --assert
+      # T-028 §28.7.14 (GATE-I02): COMPLETED — только с печатью area-seal/1; отсутствие, истечение, чужая печать,
+      # изменение с возвратом, потеря наблюдения, отмена и перезапуски во время ожидания — без COMPLETED.
+      - name: Area seal — no COMPLETED without a valid host seal (area-seal-check)
+        run: bash web/scripts/area-seal-check.sh
       - if: always()
         run: |
           bash web/scripts/area-check.sh cleanup || true

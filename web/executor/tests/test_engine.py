@@ -104,6 +104,11 @@ class FakeGate:
         return self.reason, None if self.reason else "f" * 32
 
 
+def sealed(*_: Any) -> bool:
+    """Печать области подтверждена сразу (само ожидание — test_seal.py)."""
+    return True
+
+
 class LeanGate:
     """Шлюз без учёта билетов: замер памяти относится только к таблице заданий."""
 
@@ -153,6 +158,7 @@ def engine_with(
     gate: Gate | None = None, runner: FakeRunner | None = None, **config: Any
 ) -> tuple[WebEngine, FakeRunner]:
     run = runner or FakeRunner()
+    config.setdefault("seal", sealed)
     cfg = EngineConfig("catalog", ("web-policy/1",), ENGINE, 10, **config)
     return WebEngine(cfg, gate or FakeGate(), run), run
 
@@ -523,7 +529,7 @@ def test_shutdown_with_unproven_job_keeps_lock(tmp_path: Path) -> None:
     """Q16 п. 11: завершение работы при удержанном слоте — без бесконечного ожидания и без
     ложного подтверждения остановки: блокировка экземпляра не снимается."""
     events: list[str] = []
-    cfg = EngineConfig("catalog", ("web-policy/1",), "web-executor-0.2.0", 10)
+    cfg = EngineConfig("catalog", ("web-policy/1",), "web-executor-0.2.0", 10, seal=sealed)
     engine = WebEngine(cfg, FakeGate(), Unprovable(events))
     job = make_job()
     submit(engine, job)
@@ -756,7 +762,7 @@ class SteppingRunner:
 def test_stop_after_some_routes_reports_actual_counters() -> None:
     """Review #5: штатная досрочная остановка — STOPPED с фактическими счётчиками."""
     runner = SteppingRunner(stop_after=2)
-    cfg = EngineConfig("catalog", ("web-policy/1",), "web-executor-0.2.0", 10)
+    cfg = EngineConfig("catalog", ("web-policy/1",), "web-executor-0.2.0", 10, seal=sealed)
     engine = WebEngine(cfg, FakeGate(), runner)
     job = make_job(route_ids=("a", "b", "c", "d"))
     submit(engine, job)
@@ -778,7 +784,7 @@ def test_stop_after_some_routes_reports_actual_counters() -> None:
 
 def test_failure_during_stop_is_not_hidden() -> None:
     runner = SteppingRunner(stop_after=1, report_state=p.State.FAILED)
-    cfg = EngineConfig("catalog", ("web-policy/1",), "web-executor-0.2.0", 10)
+    cfg = EngineConfig("catalog", ("web-policy/1",), "web-executor-0.2.0", 10, seal=sealed)
     engine = WebEngine(cfg, FakeGate(), runner)
     job = make_job(route_ids=("a", "b"))
     submit(engine, job)

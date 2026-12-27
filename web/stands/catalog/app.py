@@ -50,7 +50,9 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         if self.command != "HEAD":
             self.wfile.write(body[:MAX_BODY])
-        print(f"request {self.command} {template} {status}", file=sys.stderr, flush=True)
+        # Источник — для точного исключения штатного healthcheck из независимого счёта (GATE-I02).
+        src = self.client_address[0]
+        print(f"request {self.command} {template} {status} src={src}", file=sys.stderr, flush=True)
 
     def _route(self) -> None:
         path = self.path.split("?", 1)[0].split("#", 1)[0]

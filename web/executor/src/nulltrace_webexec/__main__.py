@@ -43,6 +43,7 @@ from nulltrace_webexec.gate import AreaGate, TicketVerifier, netns_isolated, own
 from nulltrace_webexec.instance_lock import InstanceLock, InstanceLockError
 from nulltrace_webexec.lifecycle import finish_shutdown
 from nulltrace_webexec.runner import HttpRunner, resolve_a
+from nulltrace_webexec.seal import AreaSeal
 from nulltrace_webexec.server import WebSocketServer
 from nulltrace_webexec.stand import TrustedStand
 from nulltrace_webexec.zapstate import ZapClearance
@@ -124,6 +125,13 @@ def main() -> int:
         available=clearance.available,
         quiesced=clearance.quiesced,  # ZAP-09
         retire=clearance.retire,  # Q16
+        seal=AreaSeal(  # T-028 §28.7.14: COMPLETED — только с печатью хоста
+            attest_dir,
+            area=area,
+            stand_id=stand_id,
+            instance=instance,
+            engine_version=ENGINE_VERSION,
+        ),
     )
     verifier = TicketVerifier(
         attest_dir,

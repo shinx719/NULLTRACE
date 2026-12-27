@@ -34,7 +34,7 @@ from nulltrace_webcore.files import FileReadError, read_regular
 from nulltrace_webcore.protocol import Admit, ErrorCode, Job, loads_strict
 from nulltrace_webcore.ticket import GatedTicket, TicketError, file_digest, parse_ticket_v2
 
-from nulltrace_webexec.engine import GateBinding, Ticket
+from nulltrace_webexec.engine import AreaBinding, GateBinding, Ticket
 
 if TYPE_CHECKING:
     from nulltrace_webexec.stand import VerifiedPlan
@@ -118,6 +118,12 @@ class TicketVerifier:
                 boot=ticket.gate_boot,
                 stand_port=ticket.stand_port,
                 stand_mac=ticket.stand_mac,
+            ),
+            area=AreaBinding(
+                ticket_digest=snapshot.split("|")[0],
+                attestation_digest=ticket.attestation_digest,
+                identity_digest=ticket.fingerprint_digest,
+                issued_at=ticket.issued_at,
             ),
         )
 

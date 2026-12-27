@@ -646,3 +646,18 @@ def test_input_values_not_logged_or_echoed(
         assert r.status_code == 422
         assert marker not in r.text
     assert marker not in caplog.text
+
+
+def test_seal_budget_extends_web_audit_timeout(
+    db_url: str, manifests: Path, web: FakeWebExecutor
+) -> None:
+    """T-028 §28.7.14: срок аудита web = срок прогона + S_seal (120 с из `area-seal/1`)."""
+    client = client_for(db_url, manifests, web)
+    runner = service_of(client.app)._runner  # type: ignore[arg-type]
+    assert (runner._timeout_s, runner._web_seal_s) == (30.0, 120.0)
+    runner._timeout_s, runner._web_seal_s = 0.05, 1.0
+    target, _ = approved_target(client)
+    audit = create_audit(client, target["id"]).json()
+    assert client.post(f"/v1/audits/{audit['id']}/start").status_code == 202
+    assert not web.stop_seen.wait(0.5)  # срок прогона истёк, бюджет печати — нет
+    assert web.stop_seen.wait(5)

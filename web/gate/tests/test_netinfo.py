@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from nulltrace_gate.netinfo import downstream_sockets, listening, upstream_sockets
+from nulltrace_gate.netinfo import downstream_sockets, listening, peer_mac, upstream_sockets
 
 HEAD = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout"
 LISTEN = "   0: 0428E70A:0C38 00000000:0000 0A 00000000:00000000 00:00000000 00000000 1 0 1 1"
@@ -48,3 +48,46 @@ def test_unavailable_or_malformed_is_fail_closed(tmp_path: Path, text: str | Non
     assert listening(PROXY, p) == -1
     assert downstream_sockets(PROXY, p) == -1
     assert upstream_sockets(STAND, p) == {"upstream_sockets": -1, "time_wait": -1}
+
+
+ARP_HEAD = "IP address       HW type     Flags       HW address            Mask     Device"
+IP = "10.231.40.18"
+
+
+def arp(tmp_path: Path, *rows: str, head: str = ARP_HEAD) -> Path:
+    p = tmp_path / "arp"
+    p.write_text("\n".join([head, *rows]) + "\n")
+    return p
+
+
+def test_peer_mac_single_complete_entry(tmp_path: Path) -> None:
+    p = arp(tmp_path, f"{IP}     0x1         0x2         6A:10:3D:88:A8:F9     *        eth1")
+    assert peer_mac(IP, p) == "6a:10:3d:88:a8:f9"
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [
+        (),  # записи нет
+        (f"{IP}     0x1         0x0         00:00:00:00:00:00     *        eth1",),  # не разрешена
+        (f"{IP}     0x1         0x0         6a:10:3d:88:a8:f9     *        eth1",),  # без ATF_COM
+        (f"{IP}     0x1         0x2         00:00:00:00:00:00     *        eth1",),  # нулевой MAC
+        (f"{IP}     0x1         0x2         6a:10:3d:88:a8        *        eth1",),  # искажён MAC
+        (
+            f"{IP}     0x1         zz          6a:10:3d:88:a8:f9     *        eth1",
+        ),  # искажены флаги
+        (f"{IP}     0x1         0x2",),  # короткая строка
+        (  # неоднозначно: две записи для адреса
+            f"{IP}     0x1         0x2         6a:10:3d:88:a8:f9     *        eth1",
+            f"{IP}     0x1         0x2         ee:06:4b:2b:26:1b     *        eth2",
+        ),
+    ],
+)
+def test_peer_mac_untrusted_is_none(tmp_path: Path, rows: tuple[str, ...]) -> None:
+    assert peer_mac(IP, arp(tmp_path, *rows)) is None
+
+
+def test_peer_mac_missing_or_bad_header_is_none(tmp_path: Path) -> None:
+    assert peer_mac(IP, tmp_path / "none") is None
+    row = f"{IP}     0x1         0x2         6a:10:3d:88:a8:f9     *        eth1"
+    assert peer_mac(IP, arp(tmp_path, row, head="garbage")) is None

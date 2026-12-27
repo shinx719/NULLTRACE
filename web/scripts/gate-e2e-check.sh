@@ -10,7 +10,7 @@
 #
 # Каждое задание запускается через API backend (билет arm execute). Для каждого сценария — строка EVIDENCE:
 # итог аудита (backend), итог исполнителя (журнал backend), независимый счёт стенда (журнал стенда: request-begin и
-# request, кроме /healthz; /products — по request-begin), учёт gate (критерии 1–9, допуски, peer_mac) либо причина его
+# request, кроме штатного healthcheck; /products — по request-begin), учёт gate (критерии 1–9, допуски, peer_mac) либо причина его
 # отсутствия, доказательство очистки (verify области: слушатели, TCP-соединения и состояние gate — GATE-I03).
 # gate_probe.py используется только для чтения учёта/состояния и подготовки (заполнение квоты), не вместо задания.
 #
@@ -69,9 +69,11 @@ area_up() {  # NEG_PRODUCTS [NEG_MARKER]
 }
 area_check() { AREA_OVERRIDES="${NEG}" "${AC[@]}" check catalog >/dev/null 2>&1; }
 area_verify() { AREA_OVERRIDES="${NEG}" "${AC[@]}" verify catalog 2>&1 | grep -E '^(VALID|INVALID)' | head -n 1; }
-# Физические обращения к стенду по его журналу (вкл. начатые и оборванные): request-begin и request, кроме /healthz;
+# Физические обращения к стенду по его журналу (вкл. начатые и оборванные): request-begin и request, кроме штатного
+# healthcheck (STAND_HC, web-mode-lib.sh);
 # у /products (медленный ответ) обращение учтено строкой request-begin.
-shits() { docker logs "$(role stand)" 2>&1 | grep -E '^(request-begin |request )' | grep -vcE '^request [A-Z]+ /(healthz|products) ' || true; }
+shits() { docker logs "$(role stand)" 2>&1 | grep -E '^(request-begin |request )' | grep -vE '^request [A-Z]+ /products ' \
+  | grep -vcxF "${STAND_HC}" || true; }
 available() {
   docker exec "${BE}" python -c 'from pathlib import Path; from nulltrace.web.socket_executor import SocketWebExecutor as E
 print(E(socket_path=Path("/run/nulltrace-web/executor.sock")).available())' 2>/dev/null || echo error
@@ -161,6 +163,9 @@ code="$(call POST "/v1/audits/${A}/start")"; echo "     start: ${code} $(cat "${
 wait_done "${A}" >/dev/null; rid="$(gate_run_id)"
 WAIT_S=1 evidence E2 "${A}" "${h0}" "${rid}" "${BOOT}"
 checkp "${RES}" "FAILED/ANALYSIS_FAILED " "E2 исполнитель: нарушение целостности (peer_mac ≠ stand_mac билета), результат не публикуется"
+# GATE-I02: gate сверил соседа соединения с MAC билета до отправки — подменённый стенд HTTP-запроса не получил.
+check "${DELTA}" 0 "E2 стенд: ни одного HTTP-обращения к подменённому стенду"
+[[ "${EXLOG}" == *"INTEGRITY (peer-mac)"* ]] && ok "E2 исполнитель: INTEGRITY (peer-mac)" || fail "E2 журнал исполнителя: ${EXLOG}"
 [[ "${LED}" == *"${ST_MAC}"* ]] && [[ "${LED}" != *"${OLD_MAC}"* ]] && ok "E2 учёт: peer_mac — новый контейнер" || fail "E2 учёт: ${LED}"
 check "${VER%%:*}" INVALID "E2 verify после замены стенда — отказ"
 area_check && ok "E2 новая проверка области" || fail "E2 новая проверка области"; load
@@ -183,7 +188,7 @@ area_check && ok "E3 после освобождения адреса — check"
 
 echo "## E4. Исчерпание квоты прогонов gate (runs-limit)"
 A="$(start_audit home)" || fail "arm (E4)"; h0="$(shits)"
-fill="$(gp cycle 200 "${TAG}-q" "${ST_IP}:8080" "${BOOT}")"
+fill="$(gp cycle 200 "${TAG}-q" "${ST_IP}:8080" "${BOOT}" "${ST_MAC}")"
 check "$(field_of 'd["refused"]' <<<"${fill}")" "409 runs-limit" "E4 квота прогонов заполнена ($(field_of 'd["cycles"]' <<<"${fill}") циклов)"
 rid0="$(gate_run_id)"
 call POST "/v1/audits/${A}/start" >/dev/null

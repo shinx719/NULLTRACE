@@ -16,6 +16,7 @@
 | `result` | новое обязательное поле `observations` (§3); новые `error_code`: `ANALYSIS_FAILED`, `LIMIT_EXCEEDED` |
 | `observations` | реализуется (§4); в редакции 3 — `BAD_REQUEST` |
 | `quiesced` | новая, только хост (§9, T-028 ZAP-09; к checkpoint review #6) |
+| `seal_pending` | новая, только хост (§10, T-028 GATE-I02) |
 
 `error_code` результата (только при `outcome` = `FAILED`): `AREA_CHANGED`, `STEP_FAILED`, `TIMEOUT`, `INTERNAL`,
 `ANALYSIS_FAILED`, `LIMIT_EXCEEDED`.
@@ -219,3 +220,10 @@ T-028 §19.3).
 §6, §8.1, §8.2, §8.4–§8.6 реализованы в `nulltrace.web.socket_executor.SocketWebExecutor` (загрузка и проверка
 снимка, коды §8.6) и `nulltrace_webcore.protocol.FrameError` (неполный кадр — сбой обмена, повтор). Подробности,
 тесты и вопрос Q20 — `docs/architecture/T-028-web-zap.md` §27.
+
+## 10. Операция `seal_pending` (T-028 GATE-I02)
+
+- Запрос: `{"v": 2, "op": "seal_pending"}` — ровно эти поля. Использует только хост (`area-check.sh seal`); backend её
+  не вызывает и видит `RUNNING`.
+- Ответ `ok: true`: `pending` — null или привязка ожидаемой печати `area-seal/1` (десять строковых полей,
+  `SEAL_BINDING`). Только чтение. Семантика — `T-028-web-zap.md` §28.7.14 п. 2.

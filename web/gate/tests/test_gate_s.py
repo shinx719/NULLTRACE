@@ -26,7 +26,7 @@ from nulltrace_webcore.gateledger import (
 )
 
 from nulltrace_gate.proxy import Limits
-from tests.harness import Gate, Stand, op
+from tests.harness import STAND_MAC, Gate, Stand, op
 from tests.test_service import Base
 
 # GATE-S01: (путь, метод, ожидаемый why, framing события upstream-response)
@@ -418,7 +418,13 @@ class DrainingTest(unittest.TestCase):
             code, obj = g.call(
                 "POST",
                 "/v1/run/begin",
-                {"op_id": op(), "run_id": "r2", "target": g.target, "expected_boot": g.core.boot},
+                {
+                    "op_id": op(),
+                    "run_id": "r2",
+                    "target": g.target,
+                    "expected_boot": g.core.boot,
+                    "stand_mac": STAND_MAC,
+                },
             )
             self.assertEqual((code, obj["error"]), (503, "proxy-unavailable"))
             st = g.state()
@@ -439,7 +445,7 @@ class DrainingTest(unittest.TestCase):
         g2 = Gate(self.stand.addr)
         try:
             before = g2.state()
-            begin = {"op_id": op(), "run_id": "r9", "target": g2.target}
+            begin = {"op_id": op(), "run_id": "r9", "target": g2.target, "stand_mac": STAND_MAC}
             for stale in ("0" * 8 + "-0000-4000-8000-" + "0" * 12, self.gate.core.boot):
                 code, obj = g2.call("POST", "/v1/run/begin", begin | {"expected_boot": stale})
                 self.assertEqual(
@@ -552,6 +558,7 @@ class ProcessStopTest(unittest.TestCase):
             os.environ
             | {
                 "GATE_TEST": "1",
+                "GATE_TEST_PEER_MAC": STAND_MAC,
                 "GATE_TARGET": self.stand.addr,
                 "GATE_PROXY_LISTEN": f"127.0.0.1:{ports[0]}",
                 "GATE_CTL_LISTEN": f"127.0.0.1:{ports[1]}",
@@ -572,6 +579,7 @@ class ProcessStopTest(unittest.TestCase):
         client.proxy_port, client.ctl_port = ports
         client.run_id, client.step = None, 0
         client.boot = str(ready["boot"])
+        client.stand_mac = STAND_MAC
         return client, client.boot
 
     def run_case(self, path: str, wait_stand: bool, **env: str) -> None:

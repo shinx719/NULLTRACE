@@ -27,6 +27,7 @@ from contextlib import asynccontextmanager
 from typing import Literal
 
 from fastapi import FastAPI
+from nulltrace_webcore.seal import TTL_S as SEAL_TTL_S
 from pydantic import BaseModel
 
 from nulltrace import __version__
@@ -90,7 +91,13 @@ def create_app(
         executor or _default_executor(settings),
         web_executor or _default_web_executor(settings),
     )
-    runner = AuditRunner(router.lab, factory, settings.audit_timeout_s, web_executor=router.web)
+    runner = AuditRunner(
+        router.lab,
+        factory,
+        settings.audit_timeout_s,
+        web_executor=router.web,
+        web_seal_s=float(SEAL_TTL_S),
+    )
     # Манифесты стендов загружаются при старте (всё-или-ничего): ошибка — отказ запуска.
     manifests = (
         ManifestRegistry.from_directory(settings.web_manifests_dir)

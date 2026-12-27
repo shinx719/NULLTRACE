@@ -83,7 +83,12 @@ class Handler(BaseHTTPRequestHandler):
         # (проверка 4a, CI 48570080365).
         if self.command != "HEAD" and body:
             self.wfile.write(body)
-        log(f"request {self.command} {template} {status}")
+        self._done(template, status)
+
+    def _done(self, template: str, status: int) -> None:
+        """Событие `request` с источником — для точного исключения штатного healthcheck из
+        независимого счёта (GATE-I02)."""
+        log(f"request {self.command} {template} {status} src={self.client_address[0]}")
 
     def _slow(self) -> None:
         """Ответ после `SLOW_S`; закрытие соединения клиентом — журнал `closed-by-client`."""
@@ -160,7 +165,7 @@ class Handler(BaseHTTPRequestHandler):
         except OSError:
             log("aborted GET /products")
             return
-        log("request GET /products 200")
+        self._done("/products", 200)
 
     def _hang(self, seconds: float) -> None:
         """Ответа нет; закрытие клиентом (web-zap по T_z) — `closed-by-client`."""
@@ -191,7 +196,7 @@ class Handler(BaseHTTPRequestHandler):
         except OSError:
             log("aborted GET /products")
             return
-        log("request GET /products 200")
+        self._done("/products", 200)
 
     def _route(self) -> None:
         path = self.path.split("?", 1)[0].split("#", 1)[0]

@@ -316,7 +316,19 @@ class Proxy:
                 done = True
                 self._deny(c, 502, "upstream-connect-failed")
                 return
-            self.core.connected(pid, conn=conn, peer_mac=self.mac_of(self.ip))
+            mac = self._peer_mac(u)
+            self.core.connected(pid, conn=conn, peer_mac=mac)
+            want = self.core.expected_mac(pid)
+            if want is None or mac != want:
+                # GATE-I02: сосед этого соединения не стенд билета (иной, нет или недостоверен) —
+                # стенду не уходит ни одного байта HTTP; сброс соединения, ZAP — 502.
+                rst(u)
+                u = None
+                self.core.closed(pid, "peer-mac", complete=False, synthetic=502)
+                done = True
+                c.setblocking(True)
+                self._deny(c, 502, "peer-mac")
+                return
             why = self._send_request(u, req, pid, t0)
             fr = Framing(req.method, self.limits.b_gate)
             if why is None:
@@ -339,6 +351,17 @@ class Proxy:
                 rst(u)
             if not done:
                 self.core.finish(pid, "upstream-error", bytes_up=x.up, bytes_down=x.down)
+
+    def _peer_mac(self, u: socket.socket) -> str | None:
+        """MAC соседа **этого** соединения: удалённый адрес сокета — адрес стенда билета, затем
+        однозначная разрешённая запись ARP для него. Иной адрес или ошибка — None (fail-closed)."""
+        try:
+            peer = u.getpeername()
+        except OSError:
+            return None
+        if peer[0] != self.ip or peer[1] != self.port:
+            return None
+        return self.mac_of(self.ip)
 
     def _send_request(self, u: socket.socket, req: Request, pid: str, t0: float) -> str | None:
         data = self._upstream_request(req)

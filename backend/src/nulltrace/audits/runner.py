@@ -157,6 +157,7 @@ class AuditRunner:
         finalize_attempts: int = 3,
         retry_delay_s: float = 0.2,
         web_executor: WebAuditExecutor | None = None,
+        web_seal_s: float = 0.0,
     ) -> None:
         self.executor = executor
         # Веб-исполнитель (T-026: только контракт и тестовый исполнитель; реальный — T-027).
@@ -164,6 +165,8 @@ class AuditRunner:
         self.web_executor: WebAuditExecutor = web_executor or UnavailableWebExecutor()
         self._factory = factory
         self._timeout_s = timeout_s
+        # S_seal (T-028 §28.7.14): ожидание печати области исполнителем — отдельно от срока прогона.
+        self._web_seal_s = web_seal_s
         self._clock = clock
         self._finalize_attempts = finalize_attempts
         self._retry_delay_s = retry_delay_s
@@ -376,7 +379,8 @@ class AuditRunner:
             self._complete(job.audit_id, fin, None)
             return
 
-        worker.join(self._timeout_s)
+        web = isinstance(job, WebExecutionJob)
+        worker.join(self._timeout_s + (self._web_seal_s if web else 0.0))
         with self._lock:
             if not run.done and run.reason is None:
                 run.reason = StopReason.TIMEOUT

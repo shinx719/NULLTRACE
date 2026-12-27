@@ -314,6 +314,7 @@ class HttpRunner:
             self._gate_client(binding.ctl_address),
             boot=binding.boot,
             target=f"{address}:{plan.port}",
+            stand_mac=binding.stand_mac,
             end_wait_s=self._limits.gate_end_s,
             ledger_wait_s=self._limits.gate_ledger_s,
             clock=self._clock,
@@ -365,7 +366,7 @@ class HttpRunner:
         snapshot = run.snapshot if state is State.COMPLETED else None
         if state is State.COMPLETED and snapshot is None:  # недостижимо: COMPLETED — после снимка
             return RunReport(State.FAILED, ResultError.INTERNAL, total, run.done)
-        return RunReport(state, error, total, run.done, snapshot)
+        return RunReport(state, error, total, run.done, snapshot, run.gate.run_id)
 
     # --- стадии -----------------------------------------------------------------------------------
 

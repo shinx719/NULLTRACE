@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import re
 import socket
 import struct
 from pathlib import Path
@@ -40,17 +41,36 @@ def _tcp_rows(tcp: Path) -> list[list[str]] | None:
     return rows
 
 
+MAC_RX = re.compile(r"[0-9a-f]{2}(?::[0-9a-f]{2}){5}")
+ATF_COM = 0x2  # запись ARP разрешена (сосед ответил)
+
+
 def peer_mac(ip: str, arp: Path = ARP) -> str | None:
-    """MAC соседа по `/proc/net/arp` (после соединения запись есть, если сосед ответил на ARP)."""
+    """MAC соседа `ip` по `/proc/net/arp`, только если он однозначен: ровно одна разрешённая запись
+    (флаг ATF_COM) с ненулевым MAC. Нет файла, искажённая строка, неразрешённая или неоднозначная
+    запись — None (недостоверно, fail-closed). Не криптографическое доказательство (GATE-I02)."""
     try:
-        lines = arp.read_text().splitlines()[1:]
+        lines = arp.read_text().splitlines()
     except OSError:
         return None
-    for ln in lines:
+    if not lines or lines[0].split()[:2] != ["IP", "address"]:
+        return None
+    found: list[str] = []
+    for ln in lines[1:]:
         x = ln.split()
-        if len(x) >= 4 and x[0] == ip and x[3] != "00:00:00:00:00:00":
-            return x[3].lower()
-    return None
+        if not x or x[0] != ip:
+            continue
+        if len(x) < 6:
+            return None
+        try:
+            flags = int(x[2], 16)
+        except ValueError:
+            return None
+        mac = x[3].lower()
+        if not flags & ATF_COM or not MAC_RX.fullmatch(mac) or mac == "00:00:00:00:00:00":
+            return None
+        found.append(mac)
+    return found[0] if len(found) == 1 else None
 
 
 def upstream_sockets(target: str, tcp: Path = TCP) -> dict[str, int]:

@@ -6,7 +6,7 @@
 #
 # Управление gate — web/scripts/gate_probe.py внутри исполнителя (ключи gate_key и zap_api_key контейнер не покидают).
 # Независимый счёт обращений к стенду — журнал стенда (docker logs): строки `request-begin` и `request` (кроме
-# /healthz и /products — для /products обращение уже учтено строкой request-begin). Учёт gate — /v1/ledger.
+# штатного healthcheck и /products — для /products обращение уже учтено строкой request-begin). Учёт gate — /v1/ledger.
 # Покрытие:
 #   N1 одно разрешение — не более одного обращения при обрыве стендом до ответа (RST): прежде ZAP повторял запрос
 #      (Q21, 4 обращения); повтор тем же токеном gate отклонил бы — счёт стенда и учёт: ровно одно;
@@ -19,7 +19,8 @@
 #      разрешений и соединений нет, 3128 закрыт (DRAINING);
 #   N5 потеря ctl-net исполнителем: run/end не подтверждён (нет ложного CLOSED/COMPLETED); после восстановления —
 #      тот же op_id закрывает прогон;
-#   N6 замена контейнера стенда с сохранением IP: verify отказывает, peer_mac учёта ≠ MAC прежнего стенда (билет);
+#   N6 замена контейнера стенда с сохранением IP: gate отклоняет соединение до отправки (peer-mac, GATE-I02), стенд
+#      запроса не получает; verify отказывает;
 #   N7 SIGKILL gate: новый boot, прежний прогон не доказан (UNPROVEN), verify отказывает.
 # Сквозные проверки через backend и настоящий исполнитель (квота, /proc, занятый слушатель, поздний ответ,
 # перезапуск gate до run/begin, ctl-net, SIGKILL, замена стенда) — web/scripts/gate-e2e-check.sh; классификация
@@ -53,8 +54,10 @@ print(p["executor"]["name"], p["zap"]["name"], p["gate"]["name"], p["stand"]["na
   BOOT="$(gp state | python3 -c 'import json,sys; print(json.load(sys.stdin).get("boot", "-"))' 2>/dev/null || echo -)"
 }
 gp() { docker exec -i -e "GATE_CTL=${GW_CTL}" "${EX}" python3 - "$@" <web/scripts/gate_probe.py 2>/dev/null || true; }
+STAND_HC='request GET /healthz 200 src=127.0.0.1'  # штатный healthcheck стенда — единственное исключение
 hits() {  # физические обращения к стенду по его журналу
-  docker logs "${SD}" 2>&1 | grep -E '^(request-begin |request )' | grep -vcE '^request [A-Z]+ /(healthz|products) ' || true
+  docker logs "${SD}" 2>&1 | grep -E '^(request-begin |request )' | grep -vE '^request [A-Z]+ /products ' \
+    | grep -vcxF "${STAND_HC}" || true
 }
 listeners() {  # DRAINING|OPEN
   docker exec "${GW}" python3 -c 'for f in ("net/tcp", "net/tcp6"):
@@ -73,7 +76,7 @@ gp upstream "${ZAP_IP}" "${GW_ZAP}" >/dev/null
 
 echo "## N1. Повтор ZAP после RST стенда: одно разрешение — одно обращение"
 R="${TAG}-n1"; h0="$(hits)"
-check "$(gp begin "${R}" "${ST_IP}:8080" "${BOOT}")" '"rseq_begin": 1' "run/begin"
+check "$(gp begin "${R}" "${ST_IP}:8080" "${BOOT}" "${ST_MAC}")" '"rseq_begin": 1' "run/begin"
 out="$(gp fetch "${R}" 1 "${ZAP_IP}" "${ST_IP}" 8080 /products token)"
 echo "     ответ web-zap: $(field 'd["codes"]' <<<"${out}")"
 check "$(gp end "${R}" "${BOOT}")" '"quiesced": true' "run/end, quiesced"
@@ -88,10 +91,10 @@ load
 
 echo "## N2. run/begin: идемпотентность и отказы"
 R="${TAG}-n2"; OP="$(python3 -c 'import uuid; print(uuid.uuid4())')"
-b1="$(gp begin "${R}" "${ST_IP}:8080" "${BOOT}" "${OP}")"; b2="$(gp begin "${R}" "${ST_IP}:8080" "${BOOT}" "${OP}")"
+b1="$(gp begin "${R}" "${ST_IP}:8080" "${BOOT}" "${ST_MAC}" "${OP}")"; b2="$(gp begin "${R}" "${ST_IP}:8080" "${BOOT}" "${ST_MAC}" "${OP}")"
 check "${b2}" "${b1}" "повтор тем же op_id для OPEN — тот же ответ (${b1})"
-check "$(gp begin "${R}" "${ST_IP}:8080" "${BOOT}" "$(python3 -c 'import uuid; print(uuid.uuid4())')")" '"status": 409' "тот же прогон, другой op_id — 409"
-check "$(gp begin "${TAG}-other" "${ST_IP}:8080" "${BOOT}")" '"status": 409' "другой прогон при OPEN — 409"
+check "$(gp begin "${R}" "${ST_IP}:8080" "${BOOT}" "${ST_MAC}" "$(python3 -c 'import uuid; print(uuid.uuid4())')")" '"status": 409' "тот же прогон, другой op_id — 409"
+check "$(gp begin "${TAG}-other" "${ST_IP}:8080" "${BOOT}" "${ST_MAC}")" '"status": 409' "другой прогон при OPEN — 409"
 check "$(listeners OPEN)" LISTENERS_OK "OPEN: слушают ctl:3129 и zap-net:3128"
 
 echo "## N3. Неверные запросы и кадрирование — без обращений к стенду"
@@ -127,7 +130,7 @@ rm -f "${bg}"
 led="$(gp ledger "${R}" "${BOOT}")"
 check "${led}" '"problems": []' "учёт полон"
 check "$(gp permit "${R}" 99 GET /)" '"status": 409' "разрешение после CLOSED — отказ"
-b3="$(gp begin "${R}" "${ST_IP}:8080" "${BOOT}" "${OP}")"
+b3="$(gp begin "${R}" "${ST_IP}:8080" "${BOOT}" "${ST_MAC}" "${OP}")"
 check "$(field '"%s %s %s" % (d["boot"], d["rseq_begin"], d["run_state"])' <<<"${b3}")" "${BOOT} 1 CLOSED" \
   "повтор run/begin тем же op_id после CLOSED — тот же rseq_begin, прогон не открыт заново"
 check "$(listeners DRAINING)" LISTENERS_OK "DRAINING: 3128 закрыт, слушает только ctl:3129"
@@ -138,7 +141,7 @@ check "$(( $(hits) - h0 ))" 1 "стенд: одно обращение за N4 (
 
 echo "## N5. Потеря ctl-net исполнителем"
 R="${TAG}-n5"
-check "$(gp begin "${R}" "${ST_IP}:8080" "${BOOT}")" '"rseq_begin": 1' "run/begin"
+check "$(gp begin "${R}" "${ST_IP}:8080" "${BOOT}" "${ST_MAC}")" '"rseq_begin": 1' "run/begin"
 docker network disconnect "${PROJECT}_ctl-net" "${EX}"
 check "$(gp end "${R}" "${BOOT}")" '"quiesced": false' "run/end без ctl-net — не подтверждён (нет ложного CLOSED)"
 docker network connect --ip "${EX_CTL}" "${PROJECT}_ctl-net" "${EX}"
@@ -151,20 +154,24 @@ load
 check "${ST_IP}" 10.231.40.18 "адрес стенда сохранён"
 [ "${ST_MAC}" != "${OLD_MAC}" ] && ok "MAC стенда изменился (${OLD_MAC} → ${ST_MAC})" || fail "MAC стенда не изменился"
 R="${TAG}-n6"
-gp begin "${R}" "${ST_IP}:8080" "${BOOT}" >/dev/null
-gp fetch "${R}" 1 "${ZAP_IP}" "${ST_IP}" 8080 / token >/dev/null
+# GATE-I02: прогон открыт с MAC стенда из билета (прежний контейнер) — gate сверяет соседа соединения до отправки.
+h0="$(hits)"
+gp begin "${R}" "${ST_IP}:8080" "${BOOT}" "${OLD_MAC}" >/dev/null
+check "$(gp fetch "${R}" 1 "${ZAP_IP}" "${ST_IP}" 8080 / token)" '"codes": [502]' "запрос к подменённому стенду — 502 gate (peer-mac)"
 gp end "${R}" "${BOOT}" >/dev/null
 led="$(gp ledger "${R}" "${BOOT}")"
 check "$(field 'd["peer_macs"]' <<<"${led}")" "${ST_MAC}" "учёт: peer_mac — MAC нового контейнера"
-[[ "${led}" != *"${OLD_MAC}"* ]] && ok "peer_mac ≠ stand_mac билета (${OLD_MAC}) → исполнитель: ANALYSIS_FAILED (test_egress)" \
-  || fail "peer_mac совпал с прежним MAC"
+check "$(field 'd["problems"]' <<<"${led}")" "[]" "учёт полон (критерии 1–9)"
+check "$(field '"%s sent=%s" % (d["upstream_closed"], d["upstream_sent"])' <<<"${led}")" "['peer-mac'] sent=0" \
+  "учёт: соединение закрыто gate по peer-mac, запрос стенду не отправлялся"
+sleep 0.5; check "$(( $(hits) - h0 ))" 0 "независимый счёт стенда: ни одного HTTP-обращения"
 check "$("${AC[@]}" verify catalog 2>&1; echo "rc=$?")" "rc=1" "verify после замены стенда — отказ (подтверждение аннулировано)"
 
 echo "## N7. SIGKILL gate: новый boot, прежний прогон не доказан"
 area_up slow "replaced-${TAG}"; "${AC[@]}" check catalog >/dev/null 2>&1 && ok "новая проверка" || fail "новая проверка"
 load
 R="${TAG}-n7"; OLD_BOOT="${BOOT}"
-gp begin "${R}" "${ST_IP}:8080" "${BOOT}" >/dev/null
+gp begin "${R}" "${ST_IP}:8080" "${BOOT}" "${ST_MAC}" >/dev/null
 check "$(gp permit "${R}" 1 GET /)" '"state": "ISSUED"' "разрешение выдано"
 docker kill -s KILL "${GW}" >/dev/null && docker start "${GW}" >/dev/null
 sleep 1

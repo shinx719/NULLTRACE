@@ -279,8 +279,12 @@ class GateCore:
         return {"boot": self.boot, "run_state": run["state"], "active": run["inflight"]}
 
     # --- управление (исполнитель) ---
-    def run_begin(self, op_id: str, run_id: str, target: str) -> dict[str, Any]:
-        body = {"run_id": run_id, "target": target}
+    def run_begin(
+        self, op_id: str, run_id: str, target: str, stand_mac: str | None = None
+    ) -> dict[str, Any]:
+        """`stand_mac` — ожидаемый MAC стенда из билета (GATE-I02): прокси сверяет с ним соседа
+        каждого соединения до отправки байтов; None — ожидания нет, любой обмен отклоняется."""
+        body = {"run_id": run_id, "target": target, "stand_mac": stand_mac}
         with self.lock:
             self._gc()
             if run_id in self.runs:
@@ -302,6 +306,7 @@ class GateCore:
             run: dict[str, Any] = {
                 "run_id": run_id,
                 "state": "OPEN",
+                "stand_mac": stand_mac,
                 "inflight": 0,
                 "ops": {},
                 "steps": {},
@@ -555,6 +560,13 @@ class GateCore:
         if phase == "closed":
             run["inflight"] -= 1
             self._maybe_closed(run)
+
+    def expected_mac(self, pid: str) -> str | None:
+        """Ожидаемый MAC стенда прогона, к которому относится разрешение (GATE-I02)."""
+        with self.lock:
+            run = self.runs.get(self.permits[pid]["run_id"])
+            mac = run.get("stand_mac") if run is not None else None
+            return mac if isinstance(mac, str) else None
 
     def connected(self, pid: str, *, conn: int = 0, peer_mac: str | None = None) -> None:
         with self.lock:

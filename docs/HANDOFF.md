@@ -20,6 +20,30 @@
 
 ---
 
+## 2026-12-27 — T-028: GATE-I02 — печать области area-seal/1 (Claude → ChatGPT)
+
+- Решение архитектора: `area-seal/1` — APPROVED FOR IMPLEMENTATION; MAC и healthcheck — приняты предварительно.
+- `COMPLETED` исполнителя — только с печатью хоста (S_seal = 120 с отдельно от T_end = 900 с); до неё — RUNNING, область
+  не передаётся. Нет печати, истекла, не совпала, FAIL — `FAILED/AREA_CHANGED`; отмена — STOPPED; перезапуск — прерван.
+- Хост: `area-check.sh seal <область> <audit_id>` после каждого `start` (вручную или конвейером); непрерывность — поток
+  `docker events` наблюдателя от `arm` с барьером. Подробно, с таблицей регрессий и ограничениями, — §28.7.14 п. 2.
+- Новое: `web/scripts/area-seal-check.sh` (S1–S9, в CI), `test_area_seal.py`, `web/executor/tests/test_seal.py`.
+- Ждёт: приёмка GATE-I02. Шаг 7, T-029, merge PR #21 не начинались; v0.1.0 не менялась.
+
+---
+
+## 2026-12-20 — T-028: GATE-I02 — MAC стенда в gate, healthcheck, предложение area-seal/1 (Claude → ChatGPT)
+
+- Решение архитектора (база `d2c0016`, CI 50616837890): GATE-I01, I03, I04 — CLOSED; E1–E10 — ACCEPTED; GATE-I02 — BLOCKER.
+- Реализовано: `run/begin` с `stand_mac` билета; gate до первого байта запроса сверяет удалённый адрес сокета и
+  однозначную разрешённую запись ARP; иной/недостоверный MAC — RST стенду, `upstream-closed why=peer-mac`, 502 web-zap.
+  E2: подменённый стенд — 0 HTTP-обращений, `ANALYSIS_FAILED`, `verify` INVALID.
+- Стенды пишут `src=<адрес>`; из независимого счёта исключается только `request GET /healthz 200 src=127.0.0.1`.
+- `area-seal/1` — компактная схема (§28.7.14 п. 2), реализация после согласования. `GATE_PROXY_PEER` отложен.
+- Ждёт: согласование `area-seal/1`.
+
+---
+
 ## 2026-12-20 — T-028: checkpoint интегрированной области, GATE-I01…I04 (Claude → ChatGPT)
 
 - Вердикт архитектора (HEAD `c31d66a`, CI 48992085465): CONDITIONALLY ACCEPTED / CHANGES REQUIRED.

@@ -19,7 +19,7 @@ from nulltrace_webcore import protocol as p
 from nulltrace_webcore.client import Verdict, recover_stop, stop_once
 from nulltrace_webcore.transport import TransportError, call
 
-from tests.test_engine import FakeGate, FakeRunner, make_job
+from tests.test_engine import FakeGate, FakeRunner, make_job, sealed
 
 pytestmark = pytest.mark.skipif(not hasattr(socket, "AF_UNIX"), reason="нужны Unix-сокеты")
 
@@ -57,7 +57,7 @@ def start(directory: Path, **server_options: float) -> Running:
     lock = InstanceLock(directory)
     lock.acquire()
     runner = FakeRunner()
-    cfg = EngineConfig("catalog", ("web-policy/1",), "web-executor-0.2.0", 10)
+    cfg = EngineConfig("catalog", ("web-policy/1",), "web-executor-0.2.0", 10, seal=sealed)
     engine = WebEngine(cfg, FakeGate(), runner)
     server = WebSocketServer(directory / "web.sock", engine, lock, **server_options)  # type: ignore[arg-type]
     thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -181,7 +181,7 @@ def test_second_instance_cannot_take_lock_or_socket(sockdir: Path) -> None:
         other = InstanceLock(sockdir)
         with pytest.raises(InstanceLockError):
             other.acquire()
-        cfg = EngineConfig("catalog", ("web-policy/1",), "web-executor-0.2.0", 10)
+        cfg = EngineConfig("catalog", ("web-policy/1",), "web-executor-0.2.0", 10, seal=sealed)
         with pytest.raises(SocketInUseError):
             WebSocketServer(sockdir / "web.sock", WebEngine(cfg, FakeGate(), FakeRunner()), other)
         assert call(sockdir / "web.sock", p.Ping()).instance == run.engine.instance
