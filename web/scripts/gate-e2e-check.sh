@@ -138,6 +138,7 @@ echo "     gate ${GW_ZAP}:3128 / ${GW_CTL}:3129, стенд ${ST_IP} (${ST_MAC})
 echo "## E1. Нормальный успешный прогон"
 A="$(start_audit home)" || fail "arm (E1)"; h0="$(shits)"
 call POST "/v1/audits/${A}/start" >/dev/null
+sealed_ok "${A}"
 FIN="$(wait_done "${A}")"; rid="$(gate_run_id)"
 WAIT_S=1 evidence E1 "${A}" "${h0}" "${rid}" "${BOOT}"
 check "${RES}" "COMPLETED/None 1/1" "E1 исполнитель: COMPLETED"

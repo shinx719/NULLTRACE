@@ -28,6 +28,8 @@
 - Хост: `area-check.sh seal <область> <audit_id>` после каждого `start` (вручную или конвейером); непрерывность — поток
   `docker events` наблюдателя от `arm` с барьером. Подробно, с таблицей регрессий и ограничениями, — §28.7.14 п. 2.
 - Новое: `web/scripts/area-seal-check.sh` (S1–S9, в CI), `test_area_seal.py`, `web/executor/tests/test_seal.py`.
+- Проверки: уровни FAST/SMOKE/REGRESSION/FULL (`web/scripts/check.sh`, `docs/QA.md`); CI областей разделён на независимые
+  задания без изменения состава проверок. `web-zap-negative-check` в CI не входит (финальные испытания, шаг 7).
 - Ждёт: приёмка GATE-I02. Шаг 7, T-029, merge PR #21 не начинались; v0.1.0 не менялась.
 
 ---

@@ -270,22 +270,9 @@ jobs:
       - run: bash web/scripts/area-check.sh build
       - name: Assessment areas — boundaries, weakenings, attestation lifecycle, refusals (selftest)
         run: bash web/scripts/area-check.sh selftest
-      - name: Assessment areas — selftest interrupted by INT/TERM leaves no resources
-        run: bash web/scripts/area-check.sh selftest-interrupt
-      # L4a (T-027): прерывание в момент незавершённой операции Docker (клиент убит между create и start;
-      # демон завершает создание позже) — детерминированно, через подмену CLI docker.
-      - name: Assessment areas — interrupt during unfinished Docker operation leaves no resources (L4a regression)
-        run: bash web/scripts/test-area-check-interrupt.sh
       # T-028 ZAP-09: трафик check через web-zap — только после quiesced = true исполнителя (не по available=false).
       - name: Assessment areas — check sends web-zap traffic only after executor quiesced (ZAP-09 regression)
         run: bash web/scripts/test-zap-quiesce.sh
-      # T-027/T-028: билет области area-ticket/2 — выпуск (arm), приём исполнителем, отказы.
-      - name: Assessment areas — area ticket issue, executor acceptance and refusals (selftest-arm)
-        run: bash web/scripts/area-check.sh selftest-arm
-      # T-027 (review #13/#14): режим web — backend ↔ web-executor через UDS области (без Docker socket), допуск и
-      # исполнение по билетам, V2-07 в Docker, негативный стенд и неоднозначный DNS, переключение режима §8.
-      - name: Web mode — real transport v2, admission/execution, V2-07, negative stand, mode switch (web-mode-check)
-        run: bash web/scripts/web-mode-check.sh
       # T-027 (review #15, V2-13): переключение lab/web — fail-closed при ошибках чтения Docker и журналов backend.
       # Секреты лаборатории v02dev — синтетические, создаются и удаляются в задании.
       - name: Executor mode switch — fail-closed on Docker read errors, none state, normal switching (V2-13)
@@ -303,37 +290,47 @@ jobs:
           bash scripts/v02dev/dc.sh down --volumes --remove-orphans || true
           bash web/scripts/generate-stand-secrets.sh --remove
 
-  # T-028: проверки gate и печати области — отдельным заданием (своя машина): вместе с assessment-areas они не
-  # укладываются в срок задания.
-  assessment-areas-gate:
-    name: assessment-areas-gate (gate integration, e2e, area seal — T-028)
+  # Остальные проверки областей (T-027, T-028) — независимые группы, каждая на своей машине: внутри группы они
+  # последовательны (общие сети и блокировка области). Состав и длительности — web/scripts/check.sh (docs/QA.md).
+  assessment-areas-docker:
+    name: assessment-areas-docker (${{ matrix.group }})
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Прерывание INT/TERM; прерывание в момент незавершённой операции Docker (L4a, подмена CLI docker).
+          - group: interrupt
+            checks: selftest-interrupt interrupt
+          # Билет area-ticket/2 (выпуск, приём, отказы); режим web через UDS, V2-07, негативный стенд, посторонний
+          # участник stand-net.
+          - group: arm-web
+            checks: selftest-arm web-mode
+          # §28.7.12, §28.7.13: интеграция gate и распространение отказов через backend и настоящий исполнитель.
+          # Отказы внедряются в пространства имён контейнеров (nsenter, tc netem) — нужен root.
+          - group: gate
+            checks: gate-integration gate-e2e
+            root: true
+          # §28.7.14 (GATE-I02): COMPLETED — только с печатью area-seal/1.
+          - group: seal
+            checks: seal
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - run: docker build --quiet -t nulltrace-zap:v02dev lab/zap
       - run: bash web/scripts/area-check.sh build
-      # T-028 §28.7.12: интеграция gate — повтор после RST, неверные запросы и кадрирование, run/begin, run/end при
-      # ACTIVE и DRAINING, потеря ctl-net, замена стенда с тем же IP, SIGKILL gate; независимый счёт по журналу стенда.
-      - name: Gate integration — one permit one stand access, refusals, DRAINING, ctl-net loss, stand replace, SIGKILL
-        run: bash web/scripts/gate-integration-check.sh
-      # T-028 §28.7.13 (checkpoint интегрированной области): распространение критических отказов через backend и
-      # настоящий исполнитель (нормальный прогон, замена стенда, занятый слушатель, квота, поздний ответ, перезапуск
-      # gate до run/begin, соединение при verify, /proc, ctl-net, SIGKILL). Отказы внедряются в пространства имён
-      # контейнеров области (nsenter, tc netem) — нужен root; владелец файлов рабочего дерева восстанавливается.
-      - name: Gate end-to-end — failure propagation through backend and the real executor (gate-e2e-check)
+      - if: ${{ !matrix.root }}
+        run: bash web/scripts/check.sh run ${{ matrix.checks }}
+      # Владелец файлов рабочего дерева восстанавливается.
+      - if: ${{ matrix.root }}
         run: |
           set -uo pipefail
           sudo modprobe sch_netem || true
-          rc=0; sudo -E env "PATH=${PATH}" bash web/scripts/gate-e2e-check.sh || rc=$?
+          rc=0; sudo -E env "PATH=${PATH}" bash web/scripts/check.sh run ${{ matrix.checks }} || rc=$?
           sudo chown -R "$(id -u):$(id -g)" .
           exit "${rc}"
-      # T-028 §28.7.14 (GATE-I02): COMPLETED — только с печатью area-seal/1; отсутствие, истечение, чужая печать,
-      # изменение с возвратом, потеря наблюдения, отмена и перезапуски во время ожидания — без COMPLETED.
-      - name: Area seal — no COMPLETED without a valid host seal (area-seal-check)
-        run: bash web/scripts/area-seal-check.sh
       - if: always()
         run: |
           bash web/scripts/area-check.sh cleanup || true
