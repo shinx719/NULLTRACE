@@ -166,6 +166,29 @@ def host_config_of(c: dict[str, Any]) -> dict[str, Any]:
     return item
 
 
+# REQ-116 (архитектура §6.6): (NanoCpus, Memory, PidsLimit) участников — как в web/areas/*.yaml.
+MIB = 1024 * 1024
+_SMALL = (500_000_000, 128 * MIB, 64)
+ROLE_LIMITS = {
+    "stand": _SMALL,
+    "executor": _SMALL,
+    "zap": (2_000_000_000, 2048 * MIB, 256),
+    "gate": _SMALL,
+}
+
+
+def limit_problems(role: str, hc: dict[str, Any]) -> list[str]:
+    """REQ-116: фактические лимиты контейнера и предел размера каждого tmpfs."""
+    out: list[str] = []
+    actual = (hc.get("NanoCpus"), hc.get("Memory"), hc.get("PidsLimit"))
+    if actual != ROLE_LIMITS[role]:
+        out.append(f"участник {role}: лимиты CPU/памяти/PID {actual} вместо {ROLE_LIMITS[role]}")
+    for path, opts in (hc.get("Tmpfs") or {}).items():
+        if not re.search(r"(^|,)size=[1-9]", opts or ""):
+            out.append(f"участник {role}: tmpfs {path} без предела размера")
+    return out
+
+
 def started_ns(value: Any) -> int | None:
     """`State.StartedAt` (RFC 3339 UTC, дробная часть до 9 цифр без хвостовых нулей) → нс эпохи.
 
@@ -460,6 +483,7 @@ def inspect(project: str, area: str, manifest_digest: str) -> dict[str, Any]:
                 problems.append(f"участник {role}: нет no-new-privileges")
             if any("docker.sock" in (m.get("Source") or "") for m in c.get("Mounts") or []):
                 problems.append(f"участник {role}: смонтирован Docker socket")
+            problems.extend(limit_problems(role, hc))
             item = {
                 name_of[n]: (ep or {}).get("IPAddress") or ""
                 for n, ep in (ns.get("Networks") or {}).items()

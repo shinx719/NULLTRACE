@@ -88,8 +88,8 @@ fast_pytest() {  # длинные наборы — тремя независим
   case "$1" in backend|web/executor) parts=3 ;; esac
   mapfile -t files < <(ls tests/test_*.py)
   if [ "$1" = web/gate ] && [ "$(uname -s)" != Linux ]; then
-    echo "ПРОПУЩЕНО: tests/test_service.py, tests/test_gate_s.py — только Linux (/proc); выполняет CI"
-    mapfile -t files < <(printf '%s\n' "${files[@]}" | grep -vE '/test_(service|gate_s)\.py$')
+    echo "ПРОПУЩЕНО: tests/test_service.py, test_gate_s.py, test_auth.py — только Linux (/proc, MSG_DONTWAIT); выполняет CI"
+    mapfile -t files < <(printf '%s\n' "${files[@]}" | grep -vE '/test_(service|gate_s|auth)\.py$')
   fi
   for ((i = 0; i < parts; i++)); do
     # shellcheck disable=SC2046 # имена файлов тестов без пробелов

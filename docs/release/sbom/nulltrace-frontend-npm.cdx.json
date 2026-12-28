@@ -2,10 +2,10 @@
   "$schema": "http://cyclonedx.org/schema/bom-1.5.schema.json",
   "bomFormat": "CycloneDX",
   "specVersion": "1.5",
-  "serialNumber": "urn:uuid:8e731e5a-cf96-4530-b314-b53f0b5eb4a3",
+  "serialNumber": "urn:uuid:c395597b-279a-40c4-9d1a-91f0309d2bd9",
   "version": 1,
   "metadata": {
-    "timestamp": "2026-12-03T18:13:58.451Z",
+    "timestamp": "2026-12-28T02:47:34.410Z",
     "lifecycles": [
       {
         "phase": "build"
@@ -19,12 +19,12 @@
       }
     ],
     "component": {
-      "bom-ref": "nulltrace-frontend@0.1.0",
-      "type": "application",
+      "bom-ref": "nulltrace-frontend@0.2.0",
+      "type": "library",
       "name": "frontend",
-      "version": "0.1.0",
+      "version": "0.2.0",
       "scope": "required",
-      "purl": "pkg:npm/nulltrace-frontend@0.1.0",
+      "purl": "pkg:npm/nulltrace-frontend@0.2.0",
       "properties": [
         {
           "name": "cdx:npm:package:private",
@@ -175,7 +175,7 @@
   ],
   "dependencies": [
     {
-      "ref": "nulltrace-frontend@0.1.0",
+      "ref": "nulltrace-frontend@0.2.0",
       "dependsOn": [
         "lucide-react@1.87.0",
         "react-router@8.5.3"

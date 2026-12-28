@@ -1,0 +1,35 @@
+## 1. v0.1.0 с копией данных
+OK:   копия данных восстановлена средствами v0.1.0
+OK:   ревизия схемы v0.1.0 (0003)
+      BLACK_BOX: COMPLETED
+      GRAY_BOX: COMPLETED
+      сравнение: nulltrace-diff/1
+OK:   аудиты и сравнение созданы v0.1.0
+      targets=2 audits=3 comparisons=1 docs=22
+## 2. Резервная копия средствами v0.1.0
+OK:   копия создана, integrity_check ok, внешние ключи целы, ревизия схемы 0003
+## 3. Обновление до v0.2.0
+OK:   стек v0.2.0 запущен на данных v0.1.0
+OK:   ревизия схемы после миграций (0006)
+      targets=2 audits=3 comparisons=1 docs=22
+OK:   аудиты norm/1, сравнения diff/1 и отчёты report/1: совпадает | добавлены: notices, scope_revoked, service_endpoints, service_findings, session_state, stand_id, target_type
+OK:   форматы исторических отчётов (audits nulltrace-report/1 nulltrace-norm/1; comparisons nulltrace-report/1 nulltrace-norm/1 nulltrace-diff/1)
+## 4. Образ v0.1.0 на обновлённой схеме
+OK:   v0.1.0 на схеме 0006 не запускается
+      Can't locate revision identified by '0006'
+## 5. Откат: копия v0.1.0 в новый volume (том v0.2.0 сохраняется отдельно)
+OK:   данные v0.2.0 отложены
+OK:   отложенный том цел
+OK:   копия восстановлена, v0.1.0 работает
+OK:   ревизия схемы после отката (0003)
+OK:   после отката: совпадает | добавлены: нет
+OK:   резервная копия не изменилась (4bba6642d7a4a2ad714d377c605e13f8db70f7389f2ebf4fbc18c9b309071987)
+## 6. Понижение схемы при данных v0.2.0
+      0005: отказ — понижение 0006 невозможно: есть итоги аудитов GRAY_BOX
+      0004: отказ — понижение 0006 невозможно: есть итоги аудитов GRAY_BOX
+      0003: отказ — понижение 0006 невозможно: есть итоги аудитов GRAY_BOX
+      web_session_outcome: 19 снимков: 19 ревизия 0006
+OK:   понижение отклонено, данные целы
+OK:   входные файлы не изменены (88e1b5bb7a01b278093d2df9f0366340b77c382f0bdb81d78e968dfcb3271f01  /root/t032/nulltrace_data.db
+3f2816b29735ad1efdf01659fdc868b43ca33da258658c2b7b9ae0b8851912c5  /root/t032/nulltrace-v02dev_data.db)
+UPGRADE-CHECK: ПРОЙДЕН

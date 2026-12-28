@@ -2,10 +2,10 @@
   "$schema": "http://cyclonedx.org/schema/bom-1.6.schema.json",
   "bomFormat": "CycloneDX",
   "specVersion": "1.6",
-  "serialNumber": "urn:uuid:8fbdce61-0b5d-48dd-a74b-49de388075c5",
+  "serialNumber": "urn:uuid:c91eb7fe-da01-4865-9370-5cf23b637f86",
   "version": 1,
   "metadata": {
-    "timestamp": "2026-12-04T00:55:48+00:00",
+    "timestamp": "2026-12-28T02:42:18+00:00",
     "tools": {
       "components": [
         {
@@ -20,33 +20,21 @@
       ]
     },
     "component": {
-      "bom-ref": "307b1681-2284-4e5e-8b59-b7e0fef92398",
+      "bom-ref": "1413eb58-0385-4ab1-b719-7de31bca3b8e",
       "type": "container",
-      "name": "/img/frontend.tar",
+      "name": "nulltrace-frontend:0.2.0",
       "properties": [
         {
           "name": "aquasecurity:trivy:DiffID",
-          "value": "sha256:08c939f272fbd2d7e4687922ec3a9347cbffb332a947da38445967dfa937f4f3"
+          "value": "sha256:0adef21feb58d084d08edc797e7cebdb9f88b17657086e500035c25035241db4"
         },
         {
           "name": "aquasecurity:trivy:DiffID",
-          "value": "sha256:0d40345c4b1e3277bfb4908f74f4864b2813754c1141cabfe149c556dab0b9e9"
+          "value": "sha256:182e0545671103b1b3f6655386efb7a83414b78a2c381b049590e703fcece80e"
         },
         {
           "name": "aquasecurity:trivy:DiffID",
-          "value": "sha256:562c1cc79a923b9d53d35592d8a0aaa2ab6930035a8bda6d6942146c46b89c68"
-        },
-        {
-          "name": "aquasecurity:trivy:DiffID",
-          "value": "sha256:5f3b0e49d0a8429e28e44cbf614ef7935b46f3ec5b1d5ad7b5a23aeb52cd6c70"
-        },
-        {
-          "name": "aquasecurity:trivy:DiffID",
-          "value": "sha256:603d88934bcc536ed40b64703e2d34c9fc345fa4839db937c4d4cc67511a31b1"
-        },
-        {
-          "name": "aquasecurity:trivy:DiffID",
-          "value": "sha256:67dea1e05904d555221a9be26324c2fb5a832130001ab9857c083ee943e60692"
+          "value": "sha256:71d94771f3a2f7a64843fb249c00ba90133109867e48c8ef899fd675d65383f8"
         },
         {
           "name": "aquasecurity:trivy:DiffID",
@@ -54,39 +42,39 @@
         },
         {
           "name": "aquasecurity:trivy:DiffID",
-          "value": "sha256:8b6f07d5da71364206b710022d1fef7478d5bed1e3eff09922f99a589db8c3d2"
+          "value": "sha256:7afe5194397259cd3aa9936415667f54c125e28a64fd17dd59d1ea4663fa5d97"
         },
         {
           "name": "aquasecurity:trivy:DiffID",
-          "value": "sha256:b55993ff897088db99a2796cebde01a2e0932052f627b8ea2a7b60bac05a5c0a"
+          "value": "sha256:82a51000e0b5902d61a50df1da9f0d2c42fb6bfbdd566a6151fbbd2cd81ad7a2"
         },
         {
           "name": "aquasecurity:trivy:DiffID",
-          "value": "sha256:c0a6fb086296983fa8be2c8f1299104ba1041adf504bc33712cef0f53d42e626"
+          "value": "sha256:bcfe261e650069238801c934dc59e223ecd2dc4b00da6fdaeef10f53508dee3d"
         },
         {
           "name": "aquasecurity:trivy:DiffID",
-          "value": "sha256:d27d55f248a4dbb44687f8017d3128d7e45971047539eeee7cd9698f1131a450"
+          "value": "sha256:d5286cc41dae7a3c2f30fb37b3140ed276487605873c6a94b30352622579151d"
         },
         {
           "name": "aquasecurity:trivy:DiffID",
-          "value": "sha256:e5dea09ea79292394a7c8d965222c6f595a666ad062441d1f47d5bc314a3c87c"
+          "value": "sha256:e5f074e6c5f71d390809b84370187f0ecccd557344e4b92769f1f2b9a7cf80a3"
+        },
+        {
+          "name": "aquasecurity:trivy:DiffID",
+          "value": "sha256:e9e58b736279395d00047bd82467e0323edc99e5e7bea9be8f1aa65172d07b2b"
+        },
+        {
+          "name": "aquasecurity:trivy:DiffID",
+          "value": "sha256:f935031e0cf127166c045639f5c426a235118d1c909db94bdf8513fb4ff2e8b2"
+        },
+        {
+          "name": "aquasecurity:trivy:DiffID",
+          "value": "sha256:fb4eeab0813d51496dc1bcfaf898de32864527993a44e2f1fba9b23d5a6cb00b"
         },
         {
           "name": "aquasecurity:trivy:ImageID",
-          "value": "sha256:a54efa52f1df66418e961eaf07c24cc9574802f3b9ea04e1394e2015d68b9e3d"
-        },
-        {
-          "name": "aquasecurity:trivy:Labels:com.docker.compose.project",
-          "value": "nulltrace-test-20261204065033-6221-20383"
-        },
-        {
-          "name": "aquasecurity:trivy:Labels:com.docker.compose.service",
-          "value": "frontend"
-        },
-        {
-          "name": "aquasecurity:trivy:Labels:com.docker.compose.version",
-          "value": "5.8.1"
+          "value": "sha256:f7224b4e13217f9e077588cf15043e9cb4805693504fbfc0fb8927b5d5f09181"
         },
         {
           "name": "aquasecurity:trivy:Labels:maintainer",
@@ -94,11 +82,11 @@
         },
         {
           "name": "aquasecurity:trivy:Reference",
-          "value": "nulltrace-frontend:dev"
+          "value": "t032-frontend:0.2.0"
         },
         {
           "name": "aquasecurity:trivy:RepoTag",
-          "value": "nulltrace-frontend:dev"
+          "value": "t032-frontend:0.2.0"
         },
         {
           "name": "aquasecurity:trivy:SchemaVersion",
@@ -106,14 +94,14 @@
         },
         {
           "name": "aquasecurity:trivy:Size",
-          "value": "79905280"
+          "value": "71749632"
         }
       ]
     }
   },
   "components": [
     {
-      "bom-ref": "45f54469-d79c-4635-ae04-696ebead7230",
+      "bom-ref": "9c391f22-bd2c-4ebe-bc3e-5c928f23031f",
       "type": "operating-system",
       "name": "alpine",
       "version": "3.24.4",
@@ -354,11 +342,11 @@
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:e5dea09ea79292394a7c8d965222c6f595a666ad062441d1f47d5bc314a3c87c"
+          "value": "sha256:f935031e0cf127166c045639f5c426a235118d1c909db94bdf8513fb4ff2e8b2"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:b127155b7468a9639b8a508e849bf4a8cdd9cbe6c960ddb62381cc03fe7c6752"
+          "value": "sha256:39a3c6f8fe828c83a4334c379a0a3b35bd383c7692332ec191df78e10b405f8b"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
@@ -379,17 +367,17 @@
       ]
     },
     {
-      "bom-ref": "pkg:apk/alpine/apk-tools@3.0.11-r0?arch=x86_64&distro=3.24.4",
+      "bom-ref": "pkg:apk/alpine/apk-tools@3.0.15-r0?arch=x86_64&distro=3.24.4",
       "type": "library",
       "supplier": {
         "name": "Natanael Copa <ncopa@alpinelinux.org>"
       },
       "name": "apk-tools",
-      "version": "3.0.11-r0",
+      "version": "3.0.15-r0",
       "hashes": [
         {
           "alg": "SHA-1",
-          "content": "2d6f2c4643be202e52cc411704314967c86d54a3"
+          "content": "01d675b5dacf57ae8e89f52017984577faeed896"
         }
       ],
       "licenses": [
@@ -399,19 +387,19 @@
           }
         }
       ],
-      "purl": "pkg:apk/alpine/apk-tools@3.0.11-r0?arch=x86_64&distro=3.24.4",
+      "purl": "pkg:apk/alpine/apk-tools@3.0.15-r0?arch=x86_64&distro=3.24.4",
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:c0a6fb086296983fa8be2c8f1299104ba1041adf504bc33712cef0f53d42e626"
+          "value": "sha256:bcfe261e650069238801c934dc59e223ecd2dc4b00da6fdaeef10f53508dee3d"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:127c013948356f71c1e221bcc7f8df4c745b681f974c26f874703293054ddc86"
+          "value": "sha256:52763f039e1d87529934e07cf8b2d9b02eea918f6e24900e1120e39a8595dd4a"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
-          "value": "apk-tools@3.0.11-r0"
+          "value": "apk-tools@3.0.15-r0"
         },
         {
           "name": "aquasecurity:trivy:PkgType",
@@ -423,7 +411,7 @@
         },
         {
           "name": "aquasecurity:trivy:SrcVersion",
-          "value": "3.0.11-r0"
+          "value": "3.0.15-r0"
         }
       ]
     },
@@ -452,11 +440,11 @@
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:e5dea09ea79292394a7c8d965222c6f595a666ad062441d1f47d5bc314a3c87c"
+          "value": "sha256:f935031e0cf127166c045639f5c426a235118d1c909db94bdf8513fb4ff2e8b2"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:b127155b7468a9639b8a508e849bf4a8cdd9cbe6c960ddb62381cc03fe7c6752"
+          "value": "sha256:39a3c6f8fe828c83a4334c379a0a3b35bd383c7692332ec191df78e10b405f8b"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
@@ -477,17 +465,17 @@
       ]
     },
     {
-      "bom-ref": "pkg:apk/alpine/busybox-binsh@1.37.0-r32?arch=x86_64&distro=3.24.4",
+      "bom-ref": "pkg:apk/alpine/busybox-binsh@1.37.0-r35?arch=x86_64&distro=3.24.4",
       "type": "library",
       "supplier": {
         "name": "Sören Tempel <soeren+alpine@soeren-tempel.net>"
       },
       "name": "busybox-binsh",
-      "version": "1.37.0-r32",
+      "version": "1.37.0-r35",
       "hashes": [
         {
           "alg": "SHA-1",
-          "content": "be22c7f7f0a57cede8119c81136fb00a11ed17a3"
+          "content": "598deadd29be55b0c61d88b0640daac2263a1759"
         }
       ],
       "licenses": [
@@ -497,19 +485,19 @@
           }
         }
       ],
-      "purl": "pkg:apk/alpine/busybox-binsh@1.37.0-r32?arch=x86_64&distro=3.24.4",
+      "purl": "pkg:apk/alpine/busybox-binsh@1.37.0-r35?arch=x86_64&distro=3.24.4",
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:c0a6fb086296983fa8be2c8f1299104ba1041adf504bc33712cef0f53d42e626"
+          "value": "sha256:bcfe261e650069238801c934dc59e223ecd2dc4b00da6fdaeef10f53508dee3d"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:127c013948356f71c1e221bcc7f8df4c745b681f974c26f874703293054ddc86"
+          "value": "sha256:52763f039e1d87529934e07cf8b2d9b02eea918f6e24900e1120e39a8595dd4a"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
-          "value": "busybox-binsh@1.37.0-r32"
+          "value": "busybox-binsh@1.37.0-r35"
         },
         {
           "name": "aquasecurity:trivy:PkgType",
@@ -521,22 +509,22 @@
         },
         {
           "name": "aquasecurity:trivy:SrcVersion",
-          "value": "1.37.0-r32"
+          "value": "1.37.0-r35"
         }
       ]
     },
     {
-      "bom-ref": "pkg:apk/alpine/busybox@1.37.0-r32?arch=x86_64&distro=3.24.4",
+      "bom-ref": "pkg:apk/alpine/busybox@1.37.0-r35?arch=x86_64&distro=3.24.4",
       "type": "library",
       "supplier": {
         "name": "Sören Tempel <soeren+alpine@soeren-tempel.net>"
       },
       "name": "busybox",
-      "version": "1.37.0-r32",
+      "version": "1.37.0-r35",
       "hashes": [
         {
           "alg": "SHA-1",
-          "content": "29af674e98e874364db70732c766e279cc2aecbc"
+          "content": "2a76ff5ecbac8122cad2cc6ddc36ed72610aee6b"
         }
       ],
       "licenses": [
@@ -546,19 +534,19 @@
           }
         }
       ],
-      "purl": "pkg:apk/alpine/busybox@1.37.0-r32?arch=x86_64&distro=3.24.4",
+      "purl": "pkg:apk/alpine/busybox@1.37.0-r35?arch=x86_64&distro=3.24.4",
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:c0a6fb086296983fa8be2c8f1299104ba1041adf504bc33712cef0f53d42e626"
+          "value": "sha256:bcfe261e650069238801c934dc59e223ecd2dc4b00da6fdaeef10f53508dee3d"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:127c013948356f71c1e221bcc7f8df4c745b681f974c26f874703293054ddc86"
+          "value": "sha256:52763f039e1d87529934e07cf8b2d9b02eea918f6e24900e1120e39a8595dd4a"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
-          "value": "busybox@1.37.0-r32"
+          "value": "busybox@1.37.0-r35"
         },
         {
           "name": "aquasecurity:trivy:PkgType",
@@ -570,7 +558,7 @@
         },
         {
           "name": "aquasecurity:trivy:SrcVersion",
-          "value": "1.37.0-r32"
+          "value": "1.37.0-r35"
         }
       ]
     },
@@ -599,11 +587,11 @@
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:e5dea09ea79292394a7c8d965222c6f595a666ad062441d1f47d5bc314a3c87c"
+          "value": "sha256:f935031e0cf127166c045639f5c426a235118d1c909db94bdf8513fb4ff2e8b2"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:b127155b7468a9639b8a508e849bf4a8cdd9cbe6c960ddb62381cc03fe7c6752"
+          "value": "sha256:39a3c6f8fe828c83a4334c379a0a3b35bd383c7692332ec191df78e10b405f8b"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
@@ -707,11 +695,11 @@
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:e5dea09ea79292394a7c8d965222c6f595a666ad062441d1f47d5bc314a3c87c"
+          "value": "sha256:f935031e0cf127166c045639f5c426a235118d1c909db94bdf8513fb4ff2e8b2"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:b127155b7468a9639b8a508e849bf4a8cdd9cbe6c960ddb62381cc03fe7c6752"
+          "value": "sha256:39a3c6f8fe828c83a4334c379a0a3b35bd383c7692332ec191df78e10b405f8b"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
@@ -756,11 +744,11 @@
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:e5dea09ea79292394a7c8d965222c6f595a666ad062441d1f47d5bc314a3c87c"
+          "value": "sha256:f935031e0cf127166c045639f5c426a235118d1c909db94bdf8513fb4ff2e8b2"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:b127155b7468a9639b8a508e849bf4a8cdd9cbe6c960ddb62381cc03fe7c6752"
+          "value": "sha256:39a3c6f8fe828c83a4334c379a0a3b35bd383c7692332ec191df78e10b405f8b"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
@@ -805,11 +793,11 @@
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:e5dea09ea79292394a7c8d965222c6f595a666ad062441d1f47d5bc314a3c87c"
+          "value": "sha256:f935031e0cf127166c045639f5c426a235118d1c909db94bdf8513fb4ff2e8b2"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:b127155b7468a9639b8a508e849bf4a8cdd9cbe6c960ddb62381cc03fe7c6752"
+          "value": "sha256:39a3c6f8fe828c83a4334c379a0a3b35bd383c7692332ec191df78e10b405f8b"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
@@ -859,11 +847,11 @@
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:e5dea09ea79292394a7c8d965222c6f595a666ad062441d1f47d5bc314a3c87c"
+          "value": "sha256:f935031e0cf127166c045639f5c426a235118d1c909db94bdf8513fb4ff2e8b2"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:b127155b7468a9639b8a508e849bf4a8cdd9cbe6c960ddb62381cc03fe7c6752"
+          "value": "sha256:39a3c6f8fe828c83a4334c379a0a3b35bd383c7692332ec191df78e10b405f8b"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
@@ -908,11 +896,11 @@
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:e5dea09ea79292394a7c8d965222c6f595a666ad062441d1f47d5bc314a3c87c"
+          "value": "sha256:f935031e0cf127166c045639f5c426a235118d1c909db94bdf8513fb4ff2e8b2"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:b127155b7468a9639b8a508e849bf4a8cdd9cbe6c960ddb62381cc03fe7c6752"
+          "value": "sha256:39a3c6f8fe828c83a4334c379a0a3b35bd383c7692332ec191df78e10b405f8b"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
@@ -967,11 +955,11 @@
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:08c939f272fbd2d7e4687922ec3a9347cbffb332a947da38445967dfa937f4f3"
+          "value": "sha256:7afe5194397259cd3aa9936415667f54c125e28a64fd17dd59d1ea4663fa5d97"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:6b9af336fec6bf10b7acd9efa877628437ecfe6ab03068369362469177b29542"
+          "value": "sha256:4f92eff53a2dc28791a4fc31aeab84821eedd9d62c681b6ba58e404b5b8f6df0"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
@@ -992,17 +980,17 @@
       ]
     },
     {
-      "bom-ref": "pkg:apk/alpine/libapk@3.0.11-r0?arch=x86_64&distro=3.24.4",
+      "bom-ref": "pkg:apk/alpine/libapk@3.0.15-r0?arch=x86_64&distro=3.24.4",
       "type": "library",
       "supplier": {
         "name": "Natanael Copa <ncopa@alpinelinux.org>"
       },
       "name": "libapk",
-      "version": "3.0.11-r0",
+      "version": "3.0.15-r0",
       "hashes": [
         {
           "alg": "SHA-1",
-          "content": "5a4fb1d072a9299cdc5be4de40a9b7bfd57002d8"
+          "content": "1eeb18c633c6dc872c8750a0ffd644d3a821f88c"
         }
       ],
       "licenses": [
@@ -1012,19 +1000,19 @@
           }
         }
       ],
-      "purl": "pkg:apk/alpine/libapk@3.0.11-r0?arch=x86_64&distro=3.24.4",
+      "purl": "pkg:apk/alpine/libapk@3.0.15-r0?arch=x86_64&distro=3.24.4",
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:c0a6fb086296983fa8be2c8f1299104ba1041adf504bc33712cef0f53d42e626"
+          "value": "sha256:bcfe261e650069238801c934dc59e223ecd2dc4b00da6fdaeef10f53508dee3d"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:127c013948356f71c1e221bcc7f8df4c745b681f974c26f874703293054ddc86"
+          "value": "sha256:52763f039e1d87529934e07cf8b2d9b02eea918f6e24900e1120e39a8595dd4a"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
-          "value": "libapk@3.0.11-r0"
+          "value": "libapk@3.0.15-r0"
         },
         {
           "name": "aquasecurity:trivy:PkgType",
@@ -1036,7 +1024,7 @@
         },
         {
           "name": "aquasecurity:trivy:SrcVersion",
-          "value": "3.0.11-r0"
+          "value": "3.0.15-r0"
         }
       ]
     },
@@ -1065,11 +1053,11 @@
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:e5dea09ea79292394a7c8d965222c6f595a666ad062441d1f47d5bc314a3c87c"
+          "value": "sha256:f935031e0cf127166c045639f5c426a235118d1c909db94bdf8513fb4ff2e8b2"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:b127155b7468a9639b8a508e849bf4a8cdd9cbe6c960ddb62381cc03fe7c6752"
+          "value": "sha256:39a3c6f8fe828c83a4334c379a0a3b35bd383c7692332ec191df78e10b405f8b"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
@@ -1114,11 +1102,11 @@
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:e5dea09ea79292394a7c8d965222c6f595a666ad062441d1f47d5bc314a3c87c"
+          "value": "sha256:f935031e0cf127166c045639f5c426a235118d1c909db94bdf8513fb4ff2e8b2"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:b127155b7468a9639b8a508e849bf4a8cdd9cbe6c960ddb62381cc03fe7c6752"
+          "value": "sha256:39a3c6f8fe828c83a4334c379a0a3b35bd383c7692332ec191df78e10b405f8b"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
@@ -1163,11 +1151,11 @@
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:e5dea09ea79292394a7c8d965222c6f595a666ad062441d1f47d5bc314a3c87c"
+          "value": "sha256:f935031e0cf127166c045639f5c426a235118d1c909db94bdf8513fb4ff2e8b2"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:b127155b7468a9639b8a508e849bf4a8cdd9cbe6c960ddb62381cc03fe7c6752"
+          "value": "sha256:39a3c6f8fe828c83a4334c379a0a3b35bd383c7692332ec191df78e10b405f8b"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
@@ -1212,11 +1200,11 @@
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:c0a6fb086296983fa8be2c8f1299104ba1041adf504bc33712cef0f53d42e626"
+          "value": "sha256:7afe5194397259cd3aa9936415667f54c125e28a64fd17dd59d1ea4663fa5d97"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:127c013948356f71c1e221bcc7f8df4c745b681f974c26f874703293054ddc86"
+          "value": "sha256:4f92eff53a2dc28791a4fc31aeab84821eedd9d62c681b6ba58e404b5b8f6df0"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
@@ -1261,11 +1249,11 @@
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:e5dea09ea79292394a7c8d965222c6f595a666ad062441d1f47d5bc314a3c87c"
+          "value": "sha256:f935031e0cf127166c045639f5c426a235118d1c909db94bdf8513fb4ff2e8b2"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:b127155b7468a9639b8a508e849bf4a8cdd9cbe6c960ddb62381cc03fe7c6752"
+          "value": "sha256:39a3c6f8fe828c83a4334c379a0a3b35bd383c7692332ec191df78e10b405f8b"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
@@ -1310,11 +1298,11 @@
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:e5dea09ea79292394a7c8d965222c6f595a666ad062441d1f47d5bc314a3c87c"
+          "value": "sha256:f935031e0cf127166c045639f5c426a235118d1c909db94bdf8513fb4ff2e8b2"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:b127155b7468a9639b8a508e849bf4a8cdd9cbe6c960ddb62381cc03fe7c6752"
+          "value": "sha256:39a3c6f8fe828c83a4334c379a0a3b35bd383c7692332ec191df78e10b405f8b"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
@@ -1359,11 +1347,11 @@
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:e5dea09ea79292394a7c8d965222c6f595a666ad062441d1f47d5bc314a3c87c"
+          "value": "sha256:f935031e0cf127166c045639f5c426a235118d1c909db94bdf8513fb4ff2e8b2"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:b127155b7468a9639b8a508e849bf4a8cdd9cbe6c960ddb62381cc03fe7c6752"
+          "value": "sha256:39a3c6f8fe828c83a4334c379a0a3b35bd383c7692332ec191df78e10b405f8b"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
@@ -1408,11 +1396,11 @@
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:c0a6fb086296983fa8be2c8f1299104ba1041adf504bc33712cef0f53d42e626"
+          "value": "sha256:f935031e0cf127166c045639f5c426a235118d1c909db94bdf8513fb4ff2e8b2"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:127c013948356f71c1e221bcc7f8df4c745b681f974c26f874703293054ddc86"
+          "value": "sha256:39a3c6f8fe828c83a4334c379a0a3b35bd383c7692332ec191df78e10b405f8b"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
@@ -1462,11 +1450,11 @@
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:e5dea09ea79292394a7c8d965222c6f595a666ad062441d1f47d5bc314a3c87c"
+          "value": "sha256:f935031e0cf127166c045639f5c426a235118d1c909db94bdf8513fb4ff2e8b2"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:b127155b7468a9639b8a508e849bf4a8cdd9cbe6c960ddb62381cc03fe7c6752"
+          "value": "sha256:39a3c6f8fe828c83a4334c379a0a3b35bd383c7692332ec191df78e10b405f8b"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
@@ -1511,11 +1499,11 @@
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:e5dea09ea79292394a7c8d965222c6f595a666ad062441d1f47d5bc314a3c87c"
+          "value": "sha256:f935031e0cf127166c045639f5c426a235118d1c909db94bdf8513fb4ff2e8b2"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:b127155b7468a9639b8a508e849bf4a8cdd9cbe6c960ddb62381cc03fe7c6752"
+          "value": "sha256:39a3c6f8fe828c83a4334c379a0a3b35bd383c7692332ec191df78e10b405f8b"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
@@ -1560,11 +1548,11 @@
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:e5dea09ea79292394a7c8d965222c6f595a666ad062441d1f47d5bc314a3c87c"
+          "value": "sha256:f935031e0cf127166c045639f5c426a235118d1c909db94bdf8513fb4ff2e8b2"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:b127155b7468a9639b8a508e849bf4a8cdd9cbe6c960ddb62381cc03fe7c6752"
+          "value": "sha256:39a3c6f8fe828c83a4334c379a0a3b35bd383c7692332ec191df78e10b405f8b"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
@@ -1614,11 +1602,11 @@
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:e5dea09ea79292394a7c8d965222c6f595a666ad062441d1f47d5bc314a3c87c"
+          "value": "sha256:f935031e0cf127166c045639f5c426a235118d1c909db94bdf8513fb4ff2e8b2"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:b127155b7468a9639b8a508e849bf4a8cdd9cbe6c960ddb62381cc03fe7c6752"
+          "value": "sha256:39a3c6f8fe828c83a4334c379a0a3b35bd383c7692332ec191df78e10b405f8b"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
@@ -1663,11 +1651,11 @@
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:08c939f272fbd2d7e4687922ec3a9347cbffb332a947da38445967dfa937f4f3"
+          "value": "sha256:7afe5194397259cd3aa9936415667f54c125e28a64fd17dd59d1ea4663fa5d97"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:6b9af336fec6bf10b7acd9efa877628437ecfe6ab03068369362469177b29542"
+          "value": "sha256:4f92eff53a2dc28791a4fc31aeab84821eedd9d62c681b6ba58e404b5b8f6df0"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
@@ -1722,11 +1710,11 @@
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:e5dea09ea79292394a7c8d965222c6f595a666ad062441d1f47d5bc314a3c87c"
+          "value": "sha256:f935031e0cf127166c045639f5c426a235118d1c909db94bdf8513fb4ff2e8b2"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:b127155b7468a9639b8a508e849bf4a8cdd9cbe6c960ddb62381cc03fe7c6752"
+          "value": "sha256:39a3c6f8fe828c83a4334c379a0a3b35bd383c7692332ec191df78e10b405f8b"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
@@ -1796,11 +1784,11 @@
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:e5dea09ea79292394a7c8d965222c6f595a666ad062441d1f47d5bc314a3c87c"
+          "value": "sha256:f935031e0cf127166c045639f5c426a235118d1c909db94bdf8513fb4ff2e8b2"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:b127155b7468a9639b8a508e849bf4a8cdd9cbe6c960ddb62381cc03fe7c6752"
+          "value": "sha256:39a3c6f8fe828c83a4334c379a0a3b35bd383c7692332ec191df78e10b405f8b"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
@@ -1845,11 +1833,11 @@
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:e5dea09ea79292394a7c8d965222c6f595a666ad062441d1f47d5bc314a3c87c"
+          "value": "sha256:f935031e0cf127166c045639f5c426a235118d1c909db94bdf8513fb4ff2e8b2"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:b127155b7468a9639b8a508e849bf4a8cdd9cbe6c960ddb62381cc03fe7c6752"
+          "value": "sha256:39a3c6f8fe828c83a4334c379a0a3b35bd383c7692332ec191df78e10b405f8b"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
@@ -1894,11 +1882,11 @@
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:e5dea09ea79292394a7c8d965222c6f595a666ad062441d1f47d5bc314a3c87c"
+          "value": "sha256:f935031e0cf127166c045639f5c426a235118d1c909db94bdf8513fb4ff2e8b2"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:b127155b7468a9639b8a508e849bf4a8cdd9cbe6c960ddb62381cc03fe7c6752"
+          "value": "sha256:39a3c6f8fe828c83a4334c379a0a3b35bd383c7692332ec191df78e10b405f8b"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
@@ -1943,11 +1931,11 @@
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:e5dea09ea79292394a7c8d965222c6f595a666ad062441d1f47d5bc314a3c87c"
+          "value": "sha256:f935031e0cf127166c045639f5c426a235118d1c909db94bdf8513fb4ff2e8b2"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:b127155b7468a9639b8a508e849bf4a8cdd9cbe6c960ddb62381cc03fe7c6752"
+          "value": "sha256:39a3c6f8fe828c83a4334c379a0a3b35bd383c7692332ec191df78e10b405f8b"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
@@ -1992,11 +1980,11 @@
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:e5dea09ea79292394a7c8d965222c6f595a666ad062441d1f47d5bc314a3c87c"
+          "value": "sha256:f935031e0cf127166c045639f5c426a235118d1c909db94bdf8513fb4ff2e8b2"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:b127155b7468a9639b8a508e849bf4a8cdd9cbe6c960ddb62381cc03fe7c6752"
+          "value": "sha256:39a3c6f8fe828c83a4334c379a0a3b35bd383c7692332ec191df78e10b405f8b"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
@@ -2041,11 +2029,11 @@
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:e5dea09ea79292394a7c8d965222c6f595a666ad062441d1f47d5bc314a3c87c"
+          "value": "sha256:f935031e0cf127166c045639f5c426a235118d1c909db94bdf8513fb4ff2e8b2"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:b127155b7468a9639b8a508e849bf4a8cdd9cbe6c960ddb62381cc03fe7c6752"
+          "value": "sha256:39a3c6f8fe828c83a4334c379a0a3b35bd383c7692332ec191df78e10b405f8b"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
@@ -2090,11 +2078,11 @@
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:c0a6fb086296983fa8be2c8f1299104ba1041adf504bc33712cef0f53d42e626"
+          "value": "sha256:7afe5194397259cd3aa9936415667f54c125e28a64fd17dd59d1ea4663fa5d97"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:127c013948356f71c1e221bcc7f8df4c745b681f974c26f874703293054ddc86"
+          "value": "sha256:4f92eff53a2dc28791a4fc31aeab84821eedd9d62c681b6ba58e404b5b8f6df0"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
@@ -2144,11 +2132,11 @@
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:e5dea09ea79292394a7c8d965222c6f595a666ad062441d1f47d5bc314a3c87c"
+          "value": "sha256:f935031e0cf127166c045639f5c426a235118d1c909db94bdf8513fb4ff2e8b2"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:b127155b7468a9639b8a508e849bf4a8cdd9cbe6c960ddb62381cc03fe7c6752"
+          "value": "sha256:39a3c6f8fe828c83a4334c379a0a3b35bd383c7692332ec191df78e10b405f8b"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
@@ -2198,11 +2186,11 @@
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:e5dea09ea79292394a7c8d965222c6f595a666ad062441d1f47d5bc314a3c87c"
+          "value": "sha256:f935031e0cf127166c045639f5c426a235118d1c909db94bdf8513fb4ff2e8b2"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:b127155b7468a9639b8a508e849bf4a8cdd9cbe6c960ddb62381cc03fe7c6752"
+          "value": "sha256:39a3c6f8fe828c83a4334c379a0a3b35bd383c7692332ec191df78e10b405f8b"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
@@ -2247,11 +2235,11 @@
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:e5dea09ea79292394a7c8d965222c6f595a666ad062441d1f47d5bc314a3c87c"
+          "value": "sha256:f935031e0cf127166c045639f5c426a235118d1c909db94bdf8513fb4ff2e8b2"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:b127155b7468a9639b8a508e849bf4a8cdd9cbe6c960ddb62381cc03fe7c6752"
+          "value": "sha256:39a3c6f8fe828c83a4334c379a0a3b35bd383c7692332ec191df78e10b405f8b"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
@@ -2296,11 +2284,11 @@
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:e5dea09ea79292394a7c8d965222c6f595a666ad062441d1f47d5bc314a3c87c"
+          "value": "sha256:f935031e0cf127166c045639f5c426a235118d1c909db94bdf8513fb4ff2e8b2"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:b127155b7468a9639b8a508e849bf4a8cdd9cbe6c960ddb62381cc03fe7c6752"
+          "value": "sha256:39a3c6f8fe828c83a4334c379a0a3b35bd383c7692332ec191df78e10b405f8b"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
@@ -2345,11 +2333,11 @@
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:e5dea09ea79292394a7c8d965222c6f595a666ad062441d1f47d5bc314a3c87c"
+          "value": "sha256:f935031e0cf127166c045639f5c426a235118d1c909db94bdf8513fb4ff2e8b2"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:b127155b7468a9639b8a508e849bf4a8cdd9cbe6c960ddb62381cc03fe7c6752"
+          "value": "sha256:39a3c6f8fe828c83a4334c379a0a3b35bd383c7692332ec191df78e10b405f8b"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
@@ -2394,11 +2382,11 @@
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:e5dea09ea79292394a7c8d965222c6f595a666ad062441d1f47d5bc314a3c87c"
+          "value": "sha256:f935031e0cf127166c045639f5c426a235118d1c909db94bdf8513fb4ff2e8b2"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:b127155b7468a9639b8a508e849bf4a8cdd9cbe6c960ddb62381cc03fe7c6752"
+          "value": "sha256:39a3c6f8fe828c83a4334c379a0a3b35bd383c7692332ec191df78e10b405f8b"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
@@ -2443,11 +2431,11 @@
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:e5dea09ea79292394a7c8d965222c6f595a666ad062441d1f47d5bc314a3c87c"
+          "value": "sha256:f935031e0cf127166c045639f5c426a235118d1c909db94bdf8513fb4ff2e8b2"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:b127155b7468a9639b8a508e849bf4a8cdd9cbe6c960ddb62381cc03fe7c6752"
+          "value": "sha256:39a3c6f8fe828c83a4334c379a0a3b35bd383c7692332ec191df78e10b405f8b"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
@@ -2492,11 +2480,11 @@
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:e5dea09ea79292394a7c8d965222c6f595a666ad062441d1f47d5bc314a3c87c"
+          "value": "sha256:f935031e0cf127166c045639f5c426a235118d1c909db94bdf8513fb4ff2e8b2"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:b127155b7468a9639b8a508e849bf4a8cdd9cbe6c960ddb62381cc03fe7c6752"
+          "value": "sha256:39a3c6f8fe828c83a4334c379a0a3b35bd383c7692332ec191df78e10b405f8b"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
@@ -2541,11 +2529,11 @@
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:e5dea09ea79292394a7c8d965222c6f595a666ad062441d1f47d5bc314a3c87c"
+          "value": "sha256:f935031e0cf127166c045639f5c426a235118d1c909db94bdf8513fb4ff2e8b2"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:b127155b7468a9639b8a508e849bf4a8cdd9cbe6c960ddb62381cc03fe7c6752"
+          "value": "sha256:39a3c6f8fe828c83a4334c379a0a3b35bd383c7692332ec191df78e10b405f8b"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
@@ -2590,11 +2578,11 @@
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:c0a6fb086296983fa8be2c8f1299104ba1041adf504bc33712cef0f53d42e626"
+          "value": "sha256:f935031e0cf127166c045639f5c426a235118d1c909db94bdf8513fb4ff2e8b2"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:127c013948356f71c1e221bcc7f8df4c745b681f974c26f874703293054ddc86"
+          "value": "sha256:39a3c6f8fe828c83a4334c379a0a3b35bd383c7692332ec191df78e10b405f8b"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
@@ -2639,11 +2627,11 @@
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:e5dea09ea79292394a7c8d965222c6f595a666ad062441d1f47d5bc314a3c87c"
+          "value": "sha256:f935031e0cf127166c045639f5c426a235118d1c909db94bdf8513fb4ff2e8b2"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:b127155b7468a9639b8a508e849bf4a8cdd9cbe6c960ddb62381cc03fe7c6752"
+          "value": "sha256:39a3c6f8fe828c83a4334c379a0a3b35bd383c7692332ec191df78e10b405f8b"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
@@ -2688,11 +2676,11 @@
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:e5dea09ea79292394a7c8d965222c6f595a666ad062441d1f47d5bc314a3c87c"
+          "value": "sha256:f935031e0cf127166c045639f5c426a235118d1c909db94bdf8513fb4ff2e8b2"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:b127155b7468a9639b8a508e849bf4a8cdd9cbe6c960ddb62381cc03fe7c6752"
+          "value": "sha256:39a3c6f8fe828c83a4334c379a0a3b35bd383c7692332ec191df78e10b405f8b"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
@@ -2737,11 +2725,11 @@
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:e5dea09ea79292394a7c8d965222c6f595a666ad062441d1f47d5bc314a3c87c"
+          "value": "sha256:f935031e0cf127166c045639f5c426a235118d1c909db94bdf8513fb4ff2e8b2"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:b127155b7468a9639b8a508e849bf4a8cdd9cbe6c960ddb62381cc03fe7c6752"
+          "value": "sha256:39a3c6f8fe828c83a4334c379a0a3b35bd383c7692332ec191df78e10b405f8b"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
@@ -2786,11 +2774,11 @@
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:e5dea09ea79292394a7c8d965222c6f595a666ad062441d1f47d5bc314a3c87c"
+          "value": "sha256:f935031e0cf127166c045639f5c426a235118d1c909db94bdf8513fb4ff2e8b2"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:b127155b7468a9639b8a508e849bf4a8cdd9cbe6c960ddb62381cc03fe7c6752"
+          "value": "sha256:39a3c6f8fe828c83a4334c379a0a3b35bd383c7692332ec191df78e10b405f8b"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
@@ -2943,11 +2931,11 @@
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:e5dea09ea79292394a7c8d965222c6f595a666ad062441d1f47d5bc314a3c87c"
+          "value": "sha256:f935031e0cf127166c045639f5c426a235118d1c909db94bdf8513fb4ff2e8b2"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:b127155b7468a9639b8a508e849bf4a8cdd9cbe6c960ddb62381cc03fe7c6752"
+          "value": "sha256:39a3c6f8fe828c83a4334c379a0a3b35bd383c7692332ec191df78e10b405f8b"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
@@ -2992,11 +2980,11 @@
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:e5dea09ea79292394a7c8d965222c6f595a666ad062441d1f47d5bc314a3c87c"
+          "value": "sha256:f935031e0cf127166c045639f5c426a235118d1c909db94bdf8513fb4ff2e8b2"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:b127155b7468a9639b8a508e849bf4a8cdd9cbe6c960ddb62381cc03fe7c6752"
+          "value": "sha256:39a3c6f8fe828c83a4334c379a0a3b35bd383c7692332ec191df78e10b405f8b"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
@@ -3017,17 +3005,17 @@
       ]
     },
     {
-      "bom-ref": "pkg:apk/alpine/nginx-module-acme@1.30.8.0.4.2-r1?arch=x86_64&distro=3.24.4",
+      "bom-ref": "pkg:apk/alpine/nginx-module-acme@1.30.9.0.4.2-r1?arch=x86_64&distro=3.24.4",
       "type": "library",
       "supplier": {
         "name": "NGINX Packaging <nginx-packaging@f5.com>"
       },
       "name": "nginx-module-acme",
-      "version": "1.30.8.0.4.2-r1",
+      "version": "1.30.9.0.4.2-r1",
       "hashes": [
         {
           "alg": "SHA-1",
-          "content": "6244e7370129f6dd1923933f06299938fc0c2437"
+          "content": "bb120a74cab191833f35aa5b51d5892123d1ea89"
         }
       ],
       "licenses": [
@@ -3047,19 +3035,19 @@
           }
         }
       ],
-      "purl": "pkg:apk/alpine/nginx-module-acme@1.30.8.0.4.2-r1?arch=x86_64&distro=3.24.4",
+      "purl": "pkg:apk/alpine/nginx-module-acme@1.30.9.0.4.2-r1?arch=x86_64&distro=3.24.4",
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:e5dea09ea79292394a7c8d965222c6f595a666ad062441d1f47d5bc314a3c87c"
+          "value": "sha256:f935031e0cf127166c045639f5c426a235118d1c909db94bdf8513fb4ff2e8b2"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:b127155b7468a9639b8a508e849bf4a8cdd9cbe6c960ddb62381cc03fe7c6752"
+          "value": "sha256:39a3c6f8fe828c83a4334c379a0a3b35bd383c7692332ec191df78e10b405f8b"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
-          "value": "nginx-module-acme@1.30.8.0.4.2-r1"
+          "value": "nginx-module-acme@1.30.9.0.4.2-r1"
         },
         {
           "name": "aquasecurity:trivy:PkgType",
@@ -3071,22 +3059,22 @@
         },
         {
           "name": "aquasecurity:trivy:SrcVersion",
-          "value": "1.30.8.0.4.2-r1"
+          "value": "1.30.9.0.4.2-r1"
         }
       ]
     },
     {
-      "bom-ref": "pkg:apk/alpine/nginx-module-geoip@1.30.8-r1?arch=x86_64&distro=3.24.4",
+      "bom-ref": "pkg:apk/alpine/nginx-module-geoip@1.30.9-r1?arch=x86_64&distro=3.24.4",
       "type": "library",
       "supplier": {
         "name": "NGINX Packaging <nginx-packaging@f5.com>"
       },
       "name": "nginx-module-geoip",
-      "version": "1.30.8-r1",
+      "version": "1.30.9-r1",
       "hashes": [
         {
           "alg": "SHA-1",
-          "content": "6d9040923e05cda5ca882109eba5b25e962131de"
+          "content": "8e01e613e599541361f3ac4185cb27dc22df9fe9"
         }
       ],
       "licenses": [
@@ -3106,19 +3094,19 @@
           }
         }
       ],
-      "purl": "pkg:apk/alpine/nginx-module-geoip@1.30.8-r1?arch=x86_64&distro=3.24.4",
+      "purl": "pkg:apk/alpine/nginx-module-geoip@1.30.9-r1?arch=x86_64&distro=3.24.4",
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:e5dea09ea79292394a7c8d965222c6f595a666ad062441d1f47d5bc314a3c87c"
+          "value": "sha256:f935031e0cf127166c045639f5c426a235118d1c909db94bdf8513fb4ff2e8b2"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:b127155b7468a9639b8a508e849bf4a8cdd9cbe6c960ddb62381cc03fe7c6752"
+          "value": "sha256:39a3c6f8fe828c83a4334c379a0a3b35bd383c7692332ec191df78e10b405f8b"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
-          "value": "nginx-module-geoip@1.30.8-r1"
+          "value": "nginx-module-geoip@1.30.9-r1"
         },
         {
           "name": "aquasecurity:trivy:PkgType",
@@ -3130,22 +3118,22 @@
         },
         {
           "name": "aquasecurity:trivy:SrcVersion",
-          "value": "1.30.8-r1"
+          "value": "1.30.9-r1"
         }
       ]
     },
     {
-      "bom-ref": "pkg:apk/alpine/nginx-module-image-filter@1.30.8-r1?arch=x86_64&distro=3.24.4",
+      "bom-ref": "pkg:apk/alpine/nginx-module-image-filter@1.30.9-r1?arch=x86_64&distro=3.24.4",
       "type": "library",
       "supplier": {
         "name": "NGINX Packaging <nginx-packaging@f5.com>"
       },
       "name": "nginx-module-image-filter",
-      "version": "1.30.8-r1",
+      "version": "1.30.9-r1",
       "hashes": [
         {
           "alg": "SHA-1",
-          "content": "6e0d6925685682d50b28c3c397d66fe78ae5c002"
+          "content": "bdc5836f4a99f8778e54591df3024bc1dd530eff"
         }
       ],
       "licenses": [
@@ -3165,19 +3153,19 @@
           }
         }
       ],
-      "purl": "pkg:apk/alpine/nginx-module-image-filter@1.30.8-r1?arch=x86_64&distro=3.24.4",
+      "purl": "pkg:apk/alpine/nginx-module-image-filter@1.30.9-r1?arch=x86_64&distro=3.24.4",
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:e5dea09ea79292394a7c8d965222c6f595a666ad062441d1f47d5bc314a3c87c"
+          "value": "sha256:f935031e0cf127166c045639f5c426a235118d1c909db94bdf8513fb4ff2e8b2"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:b127155b7468a9639b8a508e849bf4a8cdd9cbe6c960ddb62381cc03fe7c6752"
+          "value": "sha256:39a3c6f8fe828c83a4334c379a0a3b35bd383c7692332ec191df78e10b405f8b"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
-          "value": "nginx-module-image-filter@1.30.8-r1"
+          "value": "nginx-module-image-filter@1.30.9-r1"
         },
         {
           "name": "aquasecurity:trivy:PkgType",
@@ -3189,22 +3177,22 @@
         },
         {
           "name": "aquasecurity:trivy:SrcVersion",
-          "value": "1.30.8-r1"
+          "value": "1.30.9-r1"
         }
       ]
     },
     {
-      "bom-ref": "pkg:apk/alpine/nginx-module-njs@1.30.8.1.0.2-r1?arch=x86_64&distro=3.24.4",
+      "bom-ref": "pkg:apk/alpine/nginx-module-njs@1.30.9.1.0.2-r1?arch=x86_64&distro=3.24.4",
       "type": "library",
       "supplier": {
         "name": "NGINX Packaging <nginx-packaging@f5.com>"
       },
       "name": "nginx-module-njs",
-      "version": "1.30.8.1.0.2-r1",
+      "version": "1.30.9.1.0.2-r1",
       "hashes": [
         {
           "alg": "SHA-1",
-          "content": "a0a80b977e77614ae10023846129aec733590284"
+          "content": "e3b9bb27ee1b87af85b2c685dd0ddabec7a6e065"
         }
       ],
       "licenses": [
@@ -3224,19 +3212,19 @@
           }
         }
       ],
-      "purl": "pkg:apk/alpine/nginx-module-njs@1.30.8.1.0.2-r1?arch=x86_64&distro=3.24.4",
+      "purl": "pkg:apk/alpine/nginx-module-njs@1.30.9.1.0.2-r1?arch=x86_64&distro=3.24.4",
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:e5dea09ea79292394a7c8d965222c6f595a666ad062441d1f47d5bc314a3c87c"
+          "value": "sha256:f935031e0cf127166c045639f5c426a235118d1c909db94bdf8513fb4ff2e8b2"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:b127155b7468a9639b8a508e849bf4a8cdd9cbe6c960ddb62381cc03fe7c6752"
+          "value": "sha256:39a3c6f8fe828c83a4334c379a0a3b35bd383c7692332ec191df78e10b405f8b"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
-          "value": "nginx-module-njs@1.30.8.1.0.2-r1"
+          "value": "nginx-module-njs@1.30.9.1.0.2-r1"
         },
         {
           "name": "aquasecurity:trivy:PkgType",
@@ -3248,22 +3236,22 @@
         },
         {
           "name": "aquasecurity:trivy:SrcVersion",
-          "value": "1.30.8.1.0.2-r1"
+          "value": "1.30.9.1.0.2-r1"
         }
       ]
     },
     {
-      "bom-ref": "pkg:apk/alpine/nginx-module-xslt@1.30.8-r1?arch=x86_64&distro=3.24.4",
+      "bom-ref": "pkg:apk/alpine/nginx-module-xslt@1.30.9-r1?arch=x86_64&distro=3.24.4",
       "type": "library",
       "supplier": {
         "name": "NGINX Packaging <nginx-packaging@f5.com>"
       },
       "name": "nginx-module-xslt",
-      "version": "1.30.8-r1",
+      "version": "1.30.9-r1",
       "hashes": [
         {
           "alg": "SHA-1",
-          "content": "2e901caaaa973aee2d585ebc8ef119806af6540a"
+          "content": "fe2fa8b08771ca463d92adfd673ce5a93588fd05"
         }
       ],
       "licenses": [
@@ -3283,19 +3271,19 @@
           }
         }
       ],
-      "purl": "pkg:apk/alpine/nginx-module-xslt@1.30.8-r1?arch=x86_64&distro=3.24.4",
+      "purl": "pkg:apk/alpine/nginx-module-xslt@1.30.9-r1?arch=x86_64&distro=3.24.4",
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:e5dea09ea79292394a7c8d965222c6f595a666ad062441d1f47d5bc314a3c87c"
+          "value": "sha256:f935031e0cf127166c045639f5c426a235118d1c909db94bdf8513fb4ff2e8b2"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:b127155b7468a9639b8a508e849bf4a8cdd9cbe6c960ddb62381cc03fe7c6752"
+          "value": "sha256:39a3c6f8fe828c83a4334c379a0a3b35bd383c7692332ec191df78e10b405f8b"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
-          "value": "nginx-module-xslt@1.30.8-r1"
+          "value": "nginx-module-xslt@1.30.9-r1"
         },
         {
           "name": "aquasecurity:trivy:PkgType",
@@ -3307,22 +3295,22 @@
         },
         {
           "name": "aquasecurity:trivy:SrcVersion",
-          "value": "1.30.8-r1"
+          "value": "1.30.9-r1"
         }
       ]
     },
     {
-      "bom-ref": "pkg:apk/alpine/nginx@1.30.8-r1?arch=x86_64&distro=3.24.4",
+      "bom-ref": "pkg:apk/alpine/nginx@1.30.9-r1?arch=x86_64&distro=3.24.4",
       "type": "library",
       "supplier": {
         "name": "NGINX Packaging <nginx-packaging@f5.com>"
       },
       "name": "nginx",
-      "version": "1.30.8-r1",
+      "version": "1.30.9-r1",
       "hashes": [
         {
           "alg": "SHA-1",
-          "content": "9b8a12642e13ed9552b43903bfb5c5c6ba37b04f"
+          "content": "c4fd54794db1b21d2fb6998ad6342894e5125c98"
         }
       ],
       "licenses": [
@@ -3342,19 +3330,19 @@
           }
         }
       ],
-      "purl": "pkg:apk/alpine/nginx@1.30.8-r1?arch=x86_64&distro=3.24.4",
+      "purl": "pkg:apk/alpine/nginx@1.30.9-r1?arch=x86_64&distro=3.24.4",
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:08c939f272fbd2d7e4687922ec3a9347cbffb332a947da38445967dfa937f4f3"
+          "value": "sha256:7afe5194397259cd3aa9936415667f54c125e28a64fd17dd59d1ea4663fa5d97"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:6b9af336fec6bf10b7acd9efa877628437ecfe6ab03068369362469177b29542"
+          "value": "sha256:4f92eff53a2dc28791a4fc31aeab84821eedd9d62c681b6ba58e404b5b8f6df0"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
-          "value": "nginx@1.30.8-r1"
+          "value": "nginx@1.30.9-r1"
         },
         {
           "name": "aquasecurity:trivy:PkgType",
@@ -3366,7 +3354,7 @@
         },
         {
           "name": "aquasecurity:trivy:SrcVersion",
-          "value": "1.30.8-r1"
+          "value": "1.30.9-r1"
         }
       ]
     },
@@ -3395,11 +3383,11 @@
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:08c939f272fbd2d7e4687922ec3a9347cbffb332a947da38445967dfa937f4f3"
+          "value": "sha256:7afe5194397259cd3aa9936415667f54c125e28a64fd17dd59d1ea4663fa5d97"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:6b9af336fec6bf10b7acd9efa877628437ecfe6ab03068369362469177b29542"
+          "value": "sha256:4f92eff53a2dc28791a4fc31aeab84821eedd9d62c681b6ba58e404b5b8f6df0"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
@@ -3469,17 +3457,17 @@
       ]
     },
     {
-      "bom-ref": "pkg:apk/alpine/ssl_client@1.37.0-r32?arch=x86_64&distro=3.24.4",
+      "bom-ref": "pkg:apk/alpine/ssl_client@1.37.0-r35?arch=x86_64&distro=3.24.4",
       "type": "library",
       "supplier": {
         "name": "Sören Tempel <soeren+alpine@soeren-tempel.net>"
       },
       "name": "ssl_client",
-      "version": "1.37.0-r32",
+      "version": "1.37.0-r35",
       "hashes": [
         {
           "alg": "SHA-1",
-          "content": "16e763e3dbf295a5a7046c1e1610f4657744b016"
+          "content": "0435c81a0c356c5e2b074f4959aec0013cd824cc"
         }
       ],
       "licenses": [
@@ -3489,19 +3477,19 @@
           }
         }
       ],
-      "purl": "pkg:apk/alpine/ssl_client@1.37.0-r32?arch=x86_64&distro=3.24.4",
+      "purl": "pkg:apk/alpine/ssl_client@1.37.0-r35?arch=x86_64&distro=3.24.4",
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:c0a6fb086296983fa8be2c8f1299104ba1041adf504bc33712cef0f53d42e626"
+          "value": "sha256:bcfe261e650069238801c934dc59e223ecd2dc4b00da6fdaeef10f53508dee3d"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:127c013948356f71c1e221bcc7f8df4c745b681f974c26f874703293054ddc86"
+          "value": "sha256:52763f039e1d87529934e07cf8b2d9b02eea918f6e24900e1120e39a8595dd4a"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
-          "value": "ssl_client@1.37.0-r32"
+          "value": "ssl_client@1.37.0-r35"
         },
         {
           "name": "aquasecurity:trivy:PkgType",
@@ -3513,7 +3501,7 @@
         },
         {
           "name": "aquasecurity:trivy:SrcVersion",
-          "value": "1.37.0-r32"
+          "value": "1.37.0-r35"
         }
       ]
     },
@@ -3542,11 +3530,11 @@
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:e5dea09ea79292394a7c8d965222c6f595a666ad062441d1f47d5bc314a3c87c"
+          "value": "sha256:f935031e0cf127166c045639f5c426a235118d1c909db94bdf8513fb4ff2e8b2"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:b127155b7468a9639b8a508e849bf4a8cdd9cbe6c960ddb62381cc03fe7c6752"
+          "value": "sha256:39a3c6f8fe828c83a4334c379a0a3b35bd383c7692332ec191df78e10b405f8b"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
@@ -3591,11 +3579,11 @@
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:08c939f272fbd2d7e4687922ec3a9347cbffb332a947da38445967dfa937f4f3"
+          "value": "sha256:7afe5194397259cd3aa9936415667f54c125e28a64fd17dd59d1ea4663fa5d97"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:6b9af336fec6bf10b7acd9efa877628437ecfe6ab03068369362469177b29542"
+          "value": "sha256:4f92eff53a2dc28791a4fc31aeab84821eedd9d62c681b6ba58e404b5b8f6df0"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
@@ -3616,17 +3604,17 @@
       ]
     },
     {
-      "bom-ref": "pkg:apk/alpine/xz-libs@5.8.4-r0?arch=x86_64&distro=3.24.4",
+      "bom-ref": "pkg:apk/alpine/xz-libs@5.8.5-r0?arch=x86_64&distro=3.24.4",
       "type": "library",
       "supplier": {
         "name": "Natanael Copa <ncopa@alpinelinux.org>"
       },
       "name": "xz-libs",
-      "version": "5.8.4-r0",
+      "version": "5.8.5-r0",
       "hashes": [
         {
           "alg": "SHA-1",
-          "content": "8501065b1862821630174c663b45974462c296e1"
+          "content": "6ed2d7756078e89c67006a596e56fcc1d0a7c0e8"
         }
       ],
       "licenses": [
@@ -3651,19 +3639,19 @@
           }
         }
       ],
-      "purl": "pkg:apk/alpine/xz-libs@5.8.4-r0?arch=x86_64&distro=3.24.4",
+      "purl": "pkg:apk/alpine/xz-libs@5.8.5-r0?arch=x86_64&distro=3.24.4",
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:e5dea09ea79292394a7c8d965222c6f595a666ad062441d1f47d5bc314a3c87c"
+          "value": "sha256:f935031e0cf127166c045639f5c426a235118d1c909db94bdf8513fb4ff2e8b2"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:b127155b7468a9639b8a508e849bf4a8cdd9cbe6c960ddb62381cc03fe7c6752"
+          "value": "sha256:39a3c6f8fe828c83a4334c379a0a3b35bd383c7692332ec191df78e10b405f8b"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
-          "value": "xz-libs@5.8.4-r0"
+          "value": "xz-libs@5.8.5-r0"
         },
         {
           "name": "aquasecurity:trivy:PkgType",
@@ -3675,7 +3663,7 @@
         },
         {
           "name": "aquasecurity:trivy:SrcVersion",
-          "value": "5.8.4-r0"
+          "value": "5.8.5-r0"
         }
       ]
     },
@@ -3704,11 +3692,11 @@
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:c0a6fb086296983fa8be2c8f1299104ba1041adf504bc33712cef0f53d42e626"
+          "value": "sha256:bcfe261e650069238801c934dc59e223ecd2dc4b00da6fdaeef10f53508dee3d"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:127c013948356f71c1e221bcc7f8df4c745b681f974c26f874703293054ddc86"
+          "value": "sha256:52763f039e1d87529934e07cf8b2d9b02eea918f6e24900e1120e39a8595dd4a"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
@@ -3758,11 +3746,11 @@
       "properties": [
         {
           "name": "aquasecurity:trivy:LayerDiffID",
-          "value": "sha256:c0a6fb086296983fa8be2c8f1299104ba1041adf504bc33712cef0f53d42e626"
+          "value": "sha256:f935031e0cf127166c045639f5c426a235118d1c909db94bdf8513fb4ff2e8b2"
         },
         {
           "name": "aquasecurity:trivy:LayerDigest",
-          "value": "sha256:127c013948356f71c1e221bcc7f8df4c745b681f974c26f874703293054ddc86"
+          "value": "sha256:39a3c6f8fe828c83a4334c379a0a3b35bd383c7692332ec191df78e10b405f8b"
         },
         {
           "name": "aquasecurity:trivy:PkgID",
@@ -3785,27 +3773,27 @@
   ],
   "dependencies": [
     {
-      "ref": "307b1681-2284-4e5e-8b59-b7e0fef92398",
+      "ref": "1413eb58-0385-4ab1-b719-7de31bca3b8e",
       "dependsOn": [
-        "45f54469-d79c-4635-ae04-696ebead7230"
+        "9c391f22-bd2c-4ebe-bc3e-5c928f23031f"
       ]
     },
     {
-      "ref": "45f54469-d79c-4635-ae04-696ebead7230",
+      "ref": "9c391f22-bd2c-4ebe-bc3e-5c928f23031f",
       "dependsOn": [
         "pkg:apk/alpine/alpine-baselayout@3.7.2-r1?arch=x86_64&distro=3.24.4",
         "pkg:apk/alpine/alpine-release@3.24.4-r0?arch=x86_64&distro=3.24.4",
-        "pkg:apk/alpine/apk-tools@3.0.11-r0?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/apk-tools@3.0.15-r0?arch=x86_64&distro=3.24.4",
         "pkg:apk/alpine/ca-certificates@20261020-r0?arch=x86_64&distro=3.24.4",
         "pkg:apk/alpine/curl@8.23.0-r0?arch=x86_64&distro=3.24.4",
         "pkg:apk/alpine/gettext-envsubst@1.0-r0?arch=x86_64&distro=3.24.4",
         "pkg:apk/alpine/musl-utils@1.2.6-r3?arch=x86_64&distro=3.24.4",
-        "pkg:apk/alpine/nginx-module-acme@1.30.8.0.4.2-r1?arch=x86_64&distro=3.24.4",
-        "pkg:apk/alpine/nginx-module-geoip@1.30.8-r1?arch=x86_64&distro=3.24.4",
-        "pkg:apk/alpine/nginx-module-image-filter@1.30.8-r1?arch=x86_64&distro=3.24.4",
-        "pkg:apk/alpine/nginx-module-njs@1.30.8.1.0.2-r1?arch=x86_64&distro=3.24.4",
-        "pkg:apk/alpine/nginx-module-xslt@1.30.8-r1?arch=x86_64&distro=3.24.4",
-        "pkg:apk/alpine/ssl_client@1.37.0-r32?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/nginx-module-acme@1.30.9.0.4.2-r1?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/nginx-module-geoip@1.30.9-r1?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/nginx-module-image-filter@1.30.9-r1?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/nginx-module-njs@1.30.9.1.0.2-r1?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/nginx-module-xslt@1.30.9-r1?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/ssl_client@1.37.0-r35?arch=x86_64&distro=3.24.4",
         "pkg:apk/alpine/tzdata@2026f-r0?arch=x86_64&distro=3.24.4"
       ]
     },
@@ -3817,7 +3805,7 @@
       "ref": "pkg:apk/alpine/alpine-baselayout@3.7.2-r1?arch=x86_64&distro=3.24.4",
       "dependsOn": [
         "pkg:apk/alpine/alpine-baselayout-data@3.7.2-r1?arch=x86_64&distro=3.24.4",
-        "pkg:apk/alpine/busybox-binsh@1.37.0-r32?arch=x86_64&distro=3.24.4"
+        "pkg:apk/alpine/busybox-binsh@1.37.0-r35?arch=x86_64&distro=3.24.4"
       ]
     },
     {
@@ -3837,10 +3825,10 @@
       ]
     },
     {
-      "ref": "pkg:apk/alpine/apk-tools@3.0.11-r0?arch=x86_64&distro=3.24.4",
+      "ref": "pkg:apk/alpine/apk-tools@3.0.15-r0?arch=x86_64&distro=3.24.4",
       "dependsOn": [
         "pkg:apk/alpine/ca-certificates-bundle@20261020-r0?arch=x86_64&distro=3.24.4",
-        "pkg:apk/alpine/libapk@3.0.11-r0?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/libapk@3.0.15-r0?arch=x86_64&distro=3.24.4",
         "pkg:apk/alpine/libcrypto3@3.5.10-r0?arch=x86_64&distro=3.24.4",
         "pkg:apk/alpine/musl@1.2.6-r3?arch=x86_64&distro=3.24.4",
         "pkg:apk/alpine/zlib@1.4-r0?arch=x86_64&distro=3.24.4"
@@ -3853,13 +3841,13 @@
       ]
     },
     {
-      "ref": "pkg:apk/alpine/busybox-binsh@1.37.0-r32?arch=x86_64&distro=3.24.4",
+      "ref": "pkg:apk/alpine/busybox-binsh@1.37.0-r35?arch=x86_64&distro=3.24.4",
       "dependsOn": [
-        "pkg:apk/alpine/busybox@1.37.0-r32?arch=x86_64&distro=3.24.4"
+        "pkg:apk/alpine/busybox@1.37.0-r35?arch=x86_64&distro=3.24.4"
       ]
     },
     {
-      "ref": "pkg:apk/alpine/busybox@1.37.0-r32?arch=x86_64&distro=3.24.4",
+      "ref": "pkg:apk/alpine/busybox@1.37.0-r35?arch=x86_64&distro=3.24.4",
       "dependsOn": [
         "pkg:apk/alpine/musl@1.2.6-r3?arch=x86_64&distro=3.24.4"
       ]
@@ -3877,7 +3865,7 @@
     {
       "ref": "pkg:apk/alpine/ca-certificates@20261020-r0?arch=x86_64&distro=3.24.4",
       "dependsOn": [
-        "pkg:apk/alpine/busybox-binsh@1.37.0-r32?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/busybox-binsh@1.37.0-r35?arch=x86_64&distro=3.24.4",
         "pkg:apk/alpine/libcrypto3@3.5.10-r0?arch=x86_64&distro=3.24.4",
         "pkg:apk/alpine/musl@1.2.6-r3?arch=x86_64&distro=3.24.4"
       ]
@@ -3893,7 +3881,7 @@
     {
       "ref": "pkg:apk/alpine/fontconfig@2.17.1-r1?arch=x86_64&distro=3.24.4",
       "dependsOn": [
-        "pkg:apk/alpine/busybox-binsh@1.37.0-r32?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/busybox-binsh@1.37.0-r35?arch=x86_64&distro=3.24.4",
         "pkg:apk/alpine/freetype@2.14.3-r0?arch=x86_64&distro=3.24.4",
         "pkg:apk/alpine/libexpat@2.11.0-r0?arch=x86_64&distro=3.24.4",
         "pkg:apk/alpine/musl@1.2.6-r3?arch=x86_64&distro=3.24.4"
@@ -3923,7 +3911,7 @@
       ]
     },
     {
-      "ref": "pkg:apk/alpine/libapk@3.0.11-r0?arch=x86_64&distro=3.24.4",
+      "ref": "pkg:apk/alpine/libapk@3.0.15-r0?arch=x86_64&distro=3.24.4",
       "dependsOn": [
         "pkg:apk/alpine/libcrypto3@3.5.10-r0?arch=x86_64&distro=3.24.4",
         "pkg:apk/alpine/libssl3@3.5.10-r0?arch=x86_64&distro=3.24.4",
@@ -4154,7 +4142,7 @@
       "ref": "pkg:apk/alpine/libxml2@2.13.9-r5?arch=x86_64&distro=3.24.4",
       "dependsOn": [
         "pkg:apk/alpine/musl@1.2.6-r3?arch=x86_64&distro=3.24.4",
-        "pkg:apk/alpine/xz-libs@5.8.4-r0?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/xz-libs@5.8.5-r0?arch=x86_64&distro=3.24.4",
         "pkg:apk/alpine/zlib@1.4-r0?arch=x86_64&distro=3.24.4"
       ]
     },
@@ -4214,59 +4202,59 @@
       ]
     },
     {
-      "ref": "pkg:apk/alpine/nginx-module-acme@1.30.8.0.4.2-r1?arch=x86_64&distro=3.24.4",
+      "ref": "pkg:apk/alpine/nginx-module-acme@1.30.9.0.4.2-r1?arch=x86_64&distro=3.24.4",
       "dependsOn": [
-        "pkg:apk/alpine/busybox-binsh@1.37.0-r32?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/busybox-binsh@1.37.0-r35?arch=x86_64&distro=3.24.4",
         "pkg:apk/alpine/libgcc@15.2.0-r5?arch=x86_64&distro=3.24.4",
         "pkg:apk/alpine/musl@1.2.6-r3?arch=x86_64&distro=3.24.4",
-        "pkg:apk/alpine/nginx@1.30.8-r1?arch=x86_64&distro=3.24.4"
+        "pkg:apk/alpine/nginx@1.30.9-r1?arch=x86_64&distro=3.24.4"
       ]
     },
     {
-      "ref": "pkg:apk/alpine/nginx-module-geoip@1.30.8-r1?arch=x86_64&distro=3.24.4",
+      "ref": "pkg:apk/alpine/nginx-module-geoip@1.30.9-r1?arch=x86_64&distro=3.24.4",
       "dependsOn": [
-        "pkg:apk/alpine/busybox-binsh@1.37.0-r32?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/busybox-binsh@1.37.0-r35?arch=x86_64&distro=3.24.4",
         "pkg:apk/alpine/geoip@1.6.12-r6?arch=x86_64&distro=3.24.4",
         "pkg:apk/alpine/musl@1.2.6-r3?arch=x86_64&distro=3.24.4",
-        "pkg:apk/alpine/nginx@1.30.8-r1?arch=x86_64&distro=3.24.4"
+        "pkg:apk/alpine/nginx@1.30.9-r1?arch=x86_64&distro=3.24.4"
       ]
     },
     {
-      "ref": "pkg:apk/alpine/nginx-module-image-filter@1.30.8-r1?arch=x86_64&distro=3.24.4",
+      "ref": "pkg:apk/alpine/nginx-module-image-filter@1.30.9-r1?arch=x86_64&distro=3.24.4",
       "dependsOn": [
-        "pkg:apk/alpine/busybox-binsh@1.37.0-r32?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/busybox-binsh@1.37.0-r35?arch=x86_64&distro=3.24.4",
         "pkg:apk/alpine/libgd@2.3.3-r10?arch=x86_64&distro=3.24.4",
         "pkg:apk/alpine/musl@1.2.6-r3?arch=x86_64&distro=3.24.4",
-        "pkg:apk/alpine/nginx@1.30.8-r1?arch=x86_64&distro=3.24.4"
+        "pkg:apk/alpine/nginx@1.30.9-r1?arch=x86_64&distro=3.24.4"
       ]
     },
     {
-      "ref": "pkg:apk/alpine/nginx-module-njs@1.30.8.1.0.2-r1?arch=x86_64&distro=3.24.4",
+      "ref": "pkg:apk/alpine/nginx-module-njs@1.30.9.1.0.2-r1?arch=x86_64&distro=3.24.4",
       "dependsOn": [
-        "pkg:apk/alpine/busybox-binsh@1.37.0-r32?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/busybox-binsh@1.37.0-r35?arch=x86_64&distro=3.24.4",
         "pkg:apk/alpine/libcrypto3@3.5.10-r0?arch=x86_64&distro=3.24.4",
         "pkg:apk/alpine/libedit@20260508.3.1-r1?arch=x86_64&distro=3.24.4",
         "pkg:apk/alpine/libxml2@2.13.9-r5?arch=x86_64&distro=3.24.4",
         "pkg:apk/alpine/musl@1.2.6-r3?arch=x86_64&distro=3.24.4",
-        "pkg:apk/alpine/nginx@1.30.8-r1?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/nginx@1.30.9-r1?arch=x86_64&distro=3.24.4",
         "pkg:apk/alpine/pcre2@10.49-r0?arch=x86_64&distro=3.24.4",
         "pkg:apk/alpine/zlib@1.4-r0?arch=x86_64&distro=3.24.4"
       ]
     },
     {
-      "ref": "pkg:apk/alpine/nginx-module-xslt@1.30.8-r1?arch=x86_64&distro=3.24.4",
+      "ref": "pkg:apk/alpine/nginx-module-xslt@1.30.9-r1?arch=x86_64&distro=3.24.4",
       "dependsOn": [
-        "pkg:apk/alpine/busybox-binsh@1.37.0-r32?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/busybox-binsh@1.37.0-r35?arch=x86_64&distro=3.24.4",
         "pkg:apk/alpine/libxml2@2.13.9-r5?arch=x86_64&distro=3.24.4",
         "pkg:apk/alpine/libxslt@1.1.43-r4?arch=x86_64&distro=3.24.4",
         "pkg:apk/alpine/musl@1.2.6-r3?arch=x86_64&distro=3.24.4",
-        "pkg:apk/alpine/nginx@1.30.8-r1?arch=x86_64&distro=3.24.4"
+        "pkg:apk/alpine/nginx@1.30.9-r1?arch=x86_64&distro=3.24.4"
       ]
     },
     {
-      "ref": "pkg:apk/alpine/nginx@1.30.8-r1?arch=x86_64&distro=3.24.4",
+      "ref": "pkg:apk/alpine/nginx@1.30.9-r1?arch=x86_64&distro=3.24.4",
       "dependsOn": [
-        "pkg:apk/alpine/busybox-binsh@1.37.0-r32?arch=x86_64&distro=3.24.4",
+        "pkg:apk/alpine/busybox-binsh@1.37.0-r35?arch=x86_64&distro=3.24.4",
         "pkg:apk/alpine/libcrypto3@3.5.10-r0?arch=x86_64&distro=3.24.4",
         "pkg:apk/alpine/libssl3@3.5.10-r0?arch=x86_64&distro=3.24.4",
         "pkg:apk/alpine/musl@1.2.6-r3?arch=x86_64&distro=3.24.4",
@@ -4287,7 +4275,7 @@
       ]
     },
     {
-      "ref": "pkg:apk/alpine/ssl_client@1.37.0-r32?arch=x86_64&distro=3.24.4",
+      "ref": "pkg:apk/alpine/ssl_client@1.37.0-r35?arch=x86_64&distro=3.24.4",
       "dependsOn": [
         "pkg:apk/alpine/libcrypto3@3.5.10-r0?arch=x86_64&distro=3.24.4",
         "pkg:apk/alpine/libssl3@3.5.10-r0?arch=x86_64&distro=3.24.4",
@@ -4309,7 +4297,7 @@
       "dependsOn": []
     },
     {
-      "ref": "pkg:apk/alpine/xz-libs@5.8.4-r0?arch=x86_64&distro=3.24.4",
+      "ref": "pkg:apk/alpine/xz-libs@5.8.5-r0?arch=x86_64&distro=3.24.4",
       "dependsOn": [
         "pkg:apk/alpine/musl@1.2.6-r3?arch=x86_64&distro=3.24.4"
       ]

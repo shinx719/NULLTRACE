@@ -13,12 +13,14 @@ from typing import Any, ClassVar
 from area_inspect import (
     GATE_IMAGE,
     NETWORKS,
+    ROLE_LIMITS,
     ROLE_NETWORKS,
     ZAP_IMAGE,
     boot_from_log,
     config_problems,
     gate_problems,
     idle_state_problems,
+    limit_problems,
     listener_problems,
     manifest_auth_actions,
     started_ns,
@@ -269,6 +271,31 @@ def dump(*rows: str, tcp6: tuple[str, ...] = ()) -> str:
 CTL = row("2320E70A:0C39")  # 10.231.32.35:3129
 PROXY = row("0428E70A:0C38")  # 10.231.40.4:3128
 DNS = row("0B00007F:A1B2")  # 127.0.0.11:41394
+
+
+class LimitProblemsTest(unittest.TestCase):
+    """REQ-116: лимиты ресурсов участника по docker inspect."""
+
+    @staticmethod
+    def host(role: str) -> dict[str, Any]:
+        cpus, memory, pids = ROLE_LIMITS[role]
+        tmpfs = {"/tmp": "size=8m,mode=1777"}  # noqa: S108 — путь tmpfs контейнера
+        return {"NanoCpus": cpus, "Memory": memory, "PidsLimit": pids, "Tmpfs": tmpfs}
+
+    def test_valid(self) -> None:
+        for role in ROLE_LIMITS:
+            self.assertEqual(limit_problems(role, self.host(role)), [])
+
+    def test_missing_or_other_limit_refused(self) -> None:
+        for role in ROLE_LIMITS:
+            bad = (("NanoCpus", 0), ("Memory", 0), ("PidsLimit", None), ("PidsLimit", -1))
+            for key, value in bad:
+                self.assertEqual(len(limit_problems(role, self.host(role) | {key: value})), 1)
+
+    def test_unlimited_tmpfs_refused(self) -> None:
+        for opts in ("", "mode=1777", "size=0,mode=1777", None):
+            hc = self.host("zap") | {"Tmpfs": {"/home/zap": opts}}
+            self.assertEqual(len(limit_problems("zap", hc)), 1)
 
 
 class ListenerProblemsTest(unittest.TestCase):

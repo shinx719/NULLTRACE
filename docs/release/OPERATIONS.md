@@ -1,4 +1,4 @@
-# NULLTRACE v0.1.0 — эксплуатация: запуск, остановка, офлайн, резервное копирование, неполадки
+# NULLTRACE v0.2.0 — эксплуатация: запуск, остановка, офлайн, резервное копирование, неполадки
 
 Все команды выполняются из корня репозитория в Linux-окружении с Docker (проверено: WSL2 Ubuntu 24.04,
 Docker Engine 29.10.1, Compose 5.8.1, amd64). NULLTRACE — локальное однопользовательское приложение: порты
@@ -144,14 +144,55 @@ bash scripts/db-restore.sh backups/nulltrace-<время>.db backups/     # во
   запускается, копия для отката выгружена и в volume, возврат по инструкции); модульные тесты —
   `backend/tests/test_t020_restore.py`.
 
-## 6. Обновление
+## 6. Обновление v0.1.0 → v0.2.0 и откат
+
+Обновляется обычный стек (`compose.yaml`, при необходимости `compose.lab.yaml`): миграции 0004–0006, прежние аудиты,
+сравнения и отчёты не меняются. Аудита в состоянии RUNNING быть не должно. Процедура проверена на отдельной копии данных
+(`.github/scripts/upgrade-rollback-check.sh`, `ACCEPTANCE_v0.2.0.md` §3).
 
 ```bash
+# 1. Копия средствами работающей v0.1.0 (из её каталога); сохраните файл и вне этой машины
 bash scripts/db-backup.sh backups/
-git pull && docker compose -f compose.yaml -f compose.lab.yaml up --build --detach --wait
+
+# 2. Сохранить образы v0.1.0: сборка v0.2.0 займёт теги :dev
+for i in backend frontend lab-runner training-app zap; do docker tag nulltrace-$i:dev nulltrace-$i:v0.1.0; done
+
+# 3. Перейти на код v0.2.0 и запустить (миграции применит сервис migrate до старта backend)
+docker compose -f compose.yaml -f compose.lab.yaml up --build --detach --wait --wait-timeout 300
+docker compose logs migrate
 ```
 
-Миграции применяются автоматически сервисом `migrate` до запуска backend (`docker compose logs migrate`).
+**Откат** — только восстановлением копии; понижение схемы (`alembic downgrade`) не процедура отката и при наличии
+итогов веб-аудитов отказывает. Данные, созданные в v0.2.0, в v0.1.0 не переносятся — сначала сохраните их копию.
+
+```bash
+bash scripts/db-backup.sh backups/                                         # 1. копия данных v0.2.0 (из каталога v0.2.0)
+docker compose -f compose.yaml -f compose.lab.yaml down                    # 2. остановить; volume пока цел
+docker volume rm nulltrace_data                                            # 3. УДАЛЯЕТ БД v0.2.0: только при проверенной копии п. 1
+for i in backend frontend lab-runner training-app zap; do docker tag nulltrace-$i:v0.1.0 nulltrace-$i:dev; done   # 4.
+# 5. перейти на код v0.1.0, затем из его каталога:
+docker compose -f compose.yaml -f compose.lab.yaml up --detach --wait --no-build --pull never
+bash scripts/db-restore.sh backups/nulltrace-<время копии v0.1.0>.db backups/
+```
+
+Почему п. 3: v0.1.0 не знает ревизию 0006 и с такой БД не запускается.
+
+## 6a. Режим веб-аудита
+
+Веб-аудит работает в **отдельном** стеке `nulltrace-v02dev` (порты 127.0.0.1:28000 и 28080, образы `:v02dev`, свой volume
+`nulltrace-v02dev_data`). Данные обычного стека в нём не видны, и наоборот. Запуск, билеты и печать —
+[`OPERATOR_GUIDE.md`](OPERATOR_GUIDE.md); показ — [`DEMO_v0.2.0.md`](DEMO_v0.2.0.md).
+
+Дополнительные ресурсы: область — до 3,5 CPU и ≈ 2,4 ГиБ по лимитам; порты 28000 и 28080; Docker Engine 28+ (режим шлюза
+`isolated`). Учебная лаборатория и веб-режим в одном стеке одновременно не работают.
+
+Копия и восстановление данных этого стека (каталог — только `backups-v02dev/`; аудита RUNNING быть не должно):
+
+```bash
+bash scripts/v02dev/db-backup.sh
+bash scripts/v02dev/db-restore.sh backups-v02dev/nulltrace-<время>.db backups-v02dev
+V02DEV_WEB=AREA bash scripts/v02dev/dc.sh up --detach --wait   # скрипты запускают стек без режима web — вернуть его
+```
 
 ## 7. Неполадки
 
