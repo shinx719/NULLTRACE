@@ -171,7 +171,7 @@ proxy, stream, HTTP/2, HTTP/3/QUIC, TLS (`listen ... ssl`), `resolver`, SSI, sli
 | Набор | Результат |
 |---|---|
 | pip-audit: web-core, web-executor, web-gate, lab-runner — по 13, training-app — 30 | 0 |
-| pip-audit: backend — 38 | 1: pillow 13.0.0, CVE-2026-137940 (GHSA-rr9w-vmjp-9cg9), исправленной версии нет |
+| pip-audit: backend — 38 | 1: pillow 13.0.0, CVE-2026-137940 (GHSA-rr9w-vmjp-9cg9), исправленной версии нет; 13.1.0 ожидается 2027-01-02 |
 | npm audit: 286 | 0 |
 | Trivy: frontend (nginx 1.30.9), ZAP | 0 |
 | Trivy: backend, lab-runner, training-app, web-executor, gate, stand-catalog, stand-helpdesk | по 16 CVE HIGH в пакетах Debian, исправлений нет |
@@ -188,7 +188,7 @@ proxy, stream, HTTP/2, HTTP/3/QUIC, TLS (`listen ... ssl`), `resolver`, SSI, sli
 | CVE-2026-141138 | `ngx_http_mp4_module` | не используется |
 
 **Debian 13.** CVE-2026-107494 и CVE-2026-124709 (OpenSSL) закрыты обновлением 3.5.10. Остальные 11 записей §4 остаются с прежней
-оценкой. Новые пять (статус «исправления нет» — по Trivy; Debian Security Tracker отдельно не сверялся):
+оценкой. Новые пять (статус «исправления нет» — по Trivy; независимо подтверждён архитектором в ревью T-032):
 
 | CVE | Пакет | Условие | Почему неприменимо | Риск |
 |---|---|---|---|---|

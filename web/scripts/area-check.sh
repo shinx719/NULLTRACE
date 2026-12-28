@@ -1596,6 +1596,13 @@ print(max(0, math.ceil((e - datetime.datetime.now(datetime.UTC)).total_seconds()
     AREA_OVERRIDES="web/areas/weak/${w}.yaml" cmd_up catalog >/dev/null
     expect 1 "ослабление ${w}" cmd_check catalog
   done
+  local -A limits=([tmpfs-missing]="участник gate: нет обязательного tmpfs /tmp"
+    [tmpfs-size]="участник zap: размер tmpfs /home/zap" [zap-heap]="участник zap: ZAP_HEAP не равен")
+  for w in "${!limits[@]}"; do  # REQ-116: отказ — именно по лимиту
+    cmd_down catalog
+    AREA_OVERRIDES="web/areas/weak/${w}.yaml" cmd_up catalog >/dev/null
+    expect_why 1 "ослабление ${w}" "${limits[${w}]}" cmd_check catalog
+  done
   cmd_down catalog
 
   echo "## 4. Восстановление штатных областей"

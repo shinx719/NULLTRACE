@@ -1,0 +1,38 @@
+# REQ-116 (T-032): HostConfig.Tmpfs, фактические монтирования (/proc/mounts), -Xmx процесса web-zap; затем ослабления
+catalog up 0
+/nulltrace-v02dev-area-catalog-zap-proxy-1 map[/home/zap:size=256m,uid=1000,gid=1000,mode=0700 /tmp:size=64m,mode=1777]
+tmpfs /tmp tmpfs rw,nosuid,nodev,noexec,relatime,size=65536k 0 0
+tmpfs /home/zap tmpfs rw,nosuid,nodev,noexec,relatime,size=262144k,mode=700,uid=1000,gid=1000 0 0
+/nulltrace-v02dev-area-catalog-gate-1 map[/tmp:size=8m,mode=1777]
+tmpfs /tmp tmpfs rw,nosuid,nodev,noexec,relatime,size=8192k 0 0
+/nulltrace-v02dev-area-catalog-executor-1 map[/tmp:size=8m,mode=1777]
+tmpfs /tmp tmpfs rw,nosuid,nodev,noexec,relatime,size=8192k 0 0
+/nulltrace-v02dev-area-catalog-stand-1 map[/tmp:size=8m,mode=1777]
+tmpfs /tmp tmpfs rw,nosuid,nodev,noexec,relatime,size=8192k 0 0
+      1 -Xmx1024m
+catalog check 0
+OK:   границы области catalog подтверждены; area_attestation sha256:7dcf6274ff188f3726ebe83ed1
+OK:   web-zap доказан чистым: исполнитель 726ea2f6-2cd7-4f5e-a030-d533f7c59e29 принял area
+helpdesk up 0
+/nulltrace-v02dev-area-helpdesk-zap-proxy-1 map[/home/zap:size=256m,uid=1000,gid=1000,mode=0700 /tmp:size=64m,mode=1777]
+tmpfs /tmp tmpfs rw,nosuid,nodev,noexec,relatime,size=65536k 0 0
+tmpfs /home/zap tmpfs rw,nosuid,nodev,noexec,relatime,size=262144k,mode=700,uid=1000,gid=1000 0 0
+/nulltrace-v02dev-area-helpdesk-gate-1 map[/tmp:size=8m,mode=1777]
+tmpfs /tmp tmpfs rw,nosuid,nodev,noexec,relatime,size=8192k 0 0
+/nulltrace-v02dev-area-helpdesk-stand-1 map[/tmp:size=8m,mode=1777]
+tmpfs /tmp tmpfs rw,nosuid,nodev,noexec,relatime,size=8192k 0 0
+/nulltrace-v02dev-area-helpdesk-executor-1 map[/tmp:size=8m,mode=1777]
+tmpfs /tmp tmpfs rw,nosuid,nodev,noexec,relatime,size=8192k 0 0
+      1 -Xmx1024m
+helpdesk check 0
+OK:   границы области helpdesk подтверждены; area_attestation sha256:8ae4ac18e31f802404728627d
+OK:   web-zap доказан чистым: исполнитель d8f7787a-d4a1-45d7-850a-5b3e926876ff принял area
+tmpfs-missing up 0
+FAIL: участник gate: нет обязательного tmpfs /tmp
+check 1
+tmpfs-size up 0
+FAIL: участник zap: размер tmpfs /home/zap 536870912 вместо 268435456
+check 1
+zap-heap up 0
+FAIL: участник zap: ZAP_HEAP не равен 1024m
+check 1

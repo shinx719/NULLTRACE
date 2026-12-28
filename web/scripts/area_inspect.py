@@ -176,16 +176,51 @@ ROLE_LIMITS = {
     "gate": _SMALL,
 }
 
+# Обязательные tmpfs и их размер (байты): состав точный, лишний или отсутствующий — нарушение.
+_TMP = {"/tmp": 8 * MIB}  # noqa: S108 — путь tmpfs контейнера
+ROLE_TMPFS = {
+    "stand": _TMP,
+    "executor": _TMP,
+    "zap": {"/home/zap": 256 * MIB, "/tmp": 64 * MIB},  # noqa: S108
+    "gate": _TMP,
+}
+ZAP_HEAP = "1024m"  # -Xmx web-zap (lab/zap/start-zap.sh)
+SIZE_RE = re.compile(r"([1-9][0-9]*)([kmg]?)", re.IGNORECASE)
+
+
+def tmpfs_size(opts: Any) -> int | None:
+    """`size=` параметров tmpfs в байтах; нет, задан не один раз или иной формат — None."""
+    values = [o[5:] for o in str(opts or "").split(",") if o.startswith("size=")]
+    m = SIZE_RE.fullmatch(values[0]) if len(values) == 1 else None
+    return int(m[1]) * 1024 ** " kmg".index(m[2].lower() or " ") if m else None
+
 
 def limit_problems(role: str, hc: dict[str, Any]) -> list[str]:
-    """REQ-116: фактические лимиты контейнера и предел размера каждого tmpfs."""
+    """REQ-116: фактические лимиты контейнера, состав и размер tmpfs."""
     out: list[str] = []
     actual = (hc.get("NanoCpus"), hc.get("Memory"), hc.get("PidsLimit"))
     if actual != ROLE_LIMITS[role]:
         out.append(f"участник {role}: лимиты CPU/памяти/PID {actual} вместо {ROLE_LIMITS[role]}")
-    for path, opts in (hc.get("Tmpfs") or {}).items():
-        if not re.search(r"(^|,)size=[1-9]", opts or ""):
-            out.append(f"участник {role}: tmpfs {path} без предела размера")
+    tmpfs, want = hc.get("Tmpfs") or {}, ROLE_TMPFS[role]
+    for path in sorted(want.keys() - tmpfs.keys()):
+        out.append(f"участник {role}: нет обязательного tmpfs {path}")
+    for path in sorted(tmpfs.keys() - want.keys()):
+        out.append(f"участник {role}: лишний tmpfs {path}")
+    for path in sorted(want.keys() & tmpfs.keys()):
+        size = tmpfs_size(tmpfs[path])
+        if size != want[path]:
+            out.append(f"участник {role}: размер tmpfs {path} {size} вместо {want[path]}")
+    return out
+
+
+def heap_problems(env: dict[str, str]) -> list[str]:
+    """REQ-116: предел heap web-zap. `_JAVA_OPTIONS` JVM применяет после аргументов: он отменил
+    бы `-Xmx`, поэтому запрещён."""
+    out: list[str] = []
+    if env.get("ZAP_HEAP") != ZAP_HEAP:
+        out.append(f"участник zap: ZAP_HEAP не равен {ZAP_HEAP}")
+    if "_JAVA_OPTIONS" in env:
+        out.append("участник zap: задан _JAVA_OPTIONS (может отменить предел heap)")
     return out
 
 
@@ -484,6 +519,8 @@ def inspect(project: str, area: str, manifest_digest: str) -> dict[str, Any]:
             if any("docker.sock" in (m.get("Source") or "") for m in c.get("Mounts") or []):
                 problems.append(f"участник {role}: смонтирован Docker socket")
             problems.extend(limit_problems(role, hc))
+            if role == "zap":
+                problems.extend(heap_problems(env_of(c)))
             item = {
                 name_of[n]: (ep or {}).get("IPAddress") or ""
                 for n, ep in (ns.get("Networks") or {}).items()

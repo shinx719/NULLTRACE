@@ -15,15 +15,19 @@ from area_inspect import (
     NETWORKS,
     ROLE_LIMITS,
     ROLE_NETWORKS,
+    ROLE_TMPFS,
+    ZAP_HEAP,
     ZAP_IMAGE,
     boot_from_log,
     config_problems,
     gate_problems,
+    heap_problems,
     idle_state_problems,
     limit_problems,
     listener_problems,
     manifest_auth_actions,
     started_ns,
+    tmpfs_size,
     zap_problems,
 )
 
@@ -279,7 +283,7 @@ class LimitProblemsTest(unittest.TestCase):
     @staticmethod
     def host(role: str) -> dict[str, Any]:
         cpus, memory, pids = ROLE_LIMITS[role]
-        tmpfs = {"/tmp": "size=8m,mode=1777"}  # noqa: S108 — путь tmpfs контейнера
+        tmpfs = {p: f"size={n // 2**20}m,mode=1777" for p, n in ROLE_TMPFS[role].items()}
         return {"NanoCpus": cpus, "Memory": memory, "PidsLimit": pids, "Tmpfs": tmpfs}
 
     def test_valid(self) -> None:
@@ -292,10 +296,34 @@ class LimitProblemsTest(unittest.TestCase):
             for key, value in bad:
                 self.assertEqual(len(limit_problems(role, self.host(role) | {key: value})), 1)
 
-    def test_unlimited_tmpfs_refused(self) -> None:
-        for opts in ("", "mode=1777", "size=0,mode=1777", None):
-            hc = self.host("zap") | {"Tmpfs": {"/home/zap": opts}}
-            self.assertEqual(len(limit_problems("zap", hc)), 1)
+    def test_every_tmpfs_is_required_with_exact_size(self) -> None:
+        bad = ("", None, "mode=1777", "size=0", "size=1m", "size=1g", "size=50%", "size=8m,size=1g")
+        for role, want in ROLE_TMPFS.items():
+            tmpfs = self.host(role)["Tmpfs"]
+            for path in want:
+                missing = {p: o for p, o in tmpfs.items() if p != path}
+                for changed in (missing, *(tmpfs | {path: opts} for opts in bad)):
+                    hc = self.host(role) | {"Tmpfs": changed}
+                    with self.subTest(role=role, path=path, tmpfs=changed):
+                        self.assertEqual(len(limit_problems(role, hc)), 1)
+
+    def test_extra_or_no_tmpfs_refused(self) -> None:
+        for role, want in ROLE_TMPFS.items():
+            hc = self.host(role)
+            extra = hc | {"Tmpfs": hc["Tmpfs"] | {"/extra": "size=8m"}}
+            self.assertEqual(len(limit_problems(role, extra)), 1)
+            for none in ({}, None):
+                self.assertEqual(len(limit_problems(role, hc | {"Tmpfs": none})), len(want))
+
+    def test_tmpfs_size_units(self) -> None:
+        for opts in ("size=8m", "mode=1777,size=8192k", "size=8388608", "size=8M"):
+            self.assertEqual(tmpfs_size(opts), 8 * 2**20)
+
+    def test_zap_heap(self) -> None:
+        self.assertEqual(heap_problems({"ZAP_HEAP": ZAP_HEAP}), [])
+        for env in ({}, {"ZAP_HEAP": ""}, {"ZAP_HEAP": "2048m"}, {"ZAP_HEAP": "1024M"}):
+            self.assertEqual(len(heap_problems(env)), 1)
+        self.assertEqual(len(heap_problems({"ZAP_HEAP": ZAP_HEAP, "_JAVA_OPTIONS": "-Xmx3g"})), 1)
 
 
 class ListenerProblemsTest(unittest.TestCase):

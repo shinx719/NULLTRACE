@@ -24,6 +24,9 @@ bash scripts/v02dev/switch-executor.sh web AREA  # область: up + check; �
 `switch-executor.sh lab` (секреты: `LAB_SECRETS_DIR=lab/.secrets-v02dev bash lab/scripts/generate-lab-secrets.sh`).
 Режимы взаимоисключающие; при RUNNING-аудите переключение отказывает.
 
+**Важно:** `switch-executor.sh` видит только стек `nulltrace-v02dev`. Лабораторию основного стека (порт 8080) перед
+веб-режимом останавливает оператор — [`OPERATIONS.md`](OPERATIONS.md) §6a.
+
 ## 3. Команды области
 
 | Команда | Что делает | Когда |

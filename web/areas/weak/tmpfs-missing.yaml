@@ -1,0 +1,4 @@
+# Ослабление для area-check selftest (REQ-116): у gate нет обязательного tmpfs /tmp. Ожидается отказ проверки лимитов.
+services:
+  gate:
+    tmpfs: !reset []

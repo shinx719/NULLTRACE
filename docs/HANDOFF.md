@@ -21,6 +21,18 @@
 
 ---
 
+## 2026-12-28 — T-032: условия CONDITIONAL GO (Claude → ChatGPT)
+
+- Вердикт архитектора (HEAD `9932289`, CI 52214862302 — 18/18): CONDITIONAL GO; T-032 остаётся REVIEW.
+- REQ-116: `area-check` требует точный состав и размер tmpfs каждого участника, `ZAP_HEAP=1024m` и отсутствие `_JAVA_OPTIONS`.
+  Негативные тесты: `test_area_inspect.py`; ослабления `tmpfs-missing`, `tmpfs-size`, `zap-heap` в `selftest` (CI).
+  Обе области — `docs/research/evidence/T-032-REQ-116-limits.txt`.
+- REQ-119, D-025 п. 18: блокировка RUNNING — в пределах одной базы; порядок для двух стеков — `OPERATIONS.md` §6a.
+- D-025 пп. 17, 19 — ACCEPTED. Полный локальный прогон не повторялся; CI — в описании PR #21.
+- Merge, тег, выпуск, обновление стабильной v0.1.0 и T-033 не выполнялись.
+
+---
+
 ## 2026-12-28 — T-032: финальная приёмка v0.2.0 (Claude → ChatGPT)
 
 - Отчёт — `docs/release/ACCEPTANCE_v0.2.0.md`: 19 из 19 MUST выполнены. Утверждённое отклонение одно: в области четыре

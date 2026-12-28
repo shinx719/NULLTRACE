@@ -27,10 +27,10 @@
 | REQ-113 один вход | `AUTH_LOGIN` — один шаг, повторов нет | `test_session.py`; счётчик событий входа стенда = 1 в `gray-check.sh`, включая отказ входа | LAB, gray | ВЫПОЛНЕНО |
 | REQ-114 `norm/2`, только шаблоны | `web_normalization.py` | golden `t029`, `test_parameter_values_are_not_stored`, `test_web_job_contains_only_templates` | BE | ВЫПОЛНЕНО |
 | REQ-115 сравнимость, неизменяемый план | `nulltrace-diff/2`, `AuditPlan` | `test_incompatibility`, `test_notices`, `test_plan_is_immutable_snapshot`, `test_tampered_snapshot_is_refused…`; golden `diff/1` без изменений | BE, ui | ВЫПОЛНЕНО |
-| REQ-116 границы ресурсов | лимиты `web/areas/*.yaml`, `B_gate`, `D_gate`, лимиты наблюдений | `docker inspect` лимитов в каждом `check` (`limit_problems`, добавлено в T-032), `zap-negative` п. 4–6 и 8, `test_findings_limit` | AA, zap-negative, BE | ВЫПОЛНЕНО. До T-032 лимиты были заданы, но `area-check` их не сверял |
+| REQ-116 границы ресурсов | лимиты `web/areas/*.yaml`, `B_gate`, `D_gate`, лимиты наблюдений | в каждом `check` и `verify` по `docker inspect`: CPU, память, PID, точный состав и размер tmpfs, `ZAP_HEAP` (`limit_problems`, `heap_problems`); ослабления `tmpfs-missing`, `tmpfs-size`, `zap-heap` в `selftest`; `zap-negative` п. 4–6 и 8; `test_findings_limit` | AA, zap-negative, BE | ВЫПОЛНЕНО. Сверка добавлена в T-032; размеры монтирования и `-Xmx1024m` на обеих областях — `docs/research/evidence/T-032-REQ-116-limits.txt` |
 | REQ-117 изоляция разработки | проект и теги `v02dev`, `compose_guard.py` | снимки до и после: `docs/research/evidence/T-032-REQ-117-{before,after}.txt` — отличается только `started_at` (перезапуск WSL) | AA (обёртки) | ВЫПОЛНЕНО |
 | REQ-118 `nulltrace-report/2` | `reports/` | golden `t031`, `test_json_schema_files_match_models`, `web-ui-check.sh` (3 формата, схема, маркеры) | BE, ui | ВЫПОЛНЕНО |
-| REQ-119 lab/web взаимоисключающие, один RUNNING | `dc.sh`, `switch-executor.sh`, уникальный индекс | `test-switch-executor.sh`, `test_t027_router_recovery.py`, `test_t025_constraints.py`, `test_api_audits.py` | AA, BE | ВЫПОЛНЕНО |
+| REQ-119 lab/web взаимоисключающие, один RUNNING | `dc.sh`, `switch-executor.sh`, уникальный индекс — **в пределах одного стека и его базы** | `test-switch-executor.sh`, `test_t027_router_recovery.py`, `test_t025_constraints.py`, `test_api_audits.py` | AA, BE | ВЫПОЛНЕНО с уточнением (D-025 п. 18): между основным стеком и `nulltrace-v02dev` технической блокировки нет, взаимоисключаемость обеспечивает оператор — `OPERATIONS.md` §6a |
 
 Итог: 19 из 19 MUST выполнены; отклонение одно (REQ-106, четвёртый участник), утверждено архитектором в T-028.
 
@@ -44,7 +44,7 @@
 | **BLOCKER — устранён** | nginx 1.30.8: шесть новых advisories (исправлены в 1.30.9) | CVE-2026-137663 — use-after-free при отбрасывании тела запроса. Условие достижимо: `client_max_body_size 64k` отбрасывает большие тела. Образ заменён на `nginx:1.30.9-alpine`, закреплён по digest; Trivy — 0 |
 | **ACCEPTED RISK** | pillow 13.0.0, CVE-2026-137940 (зависимость fpdf2) | исправленной версии на PyPI нет. Ошибка — аварийное завершение в `ImageMath`; NULLTRACE не вызывает `ImageMath` и не встраивает изображения в отчёты |
 | **ACCEPTED RISK** | 16 CVE Debian 13 без исправления: 11 прежних и 5 новых | условия эксплуатации в контейнерах не возникают — оценка каждой в `SUPPLY_CHAIN.md` §4 и §7. Два прежних CVE OpenSSL закрыты пересборкой (3.5.10) |
-| **DEFERRED** | обновить pillow и пакеты Debian после выхода исправлений; повторная проверка — перед тегом, если он позже 2026-12-31, и далее ежемесячно | исправлений сейчас нет |
+| **DEFERRED** | обновить pillow (13.1.0 ожидается 2027-01-02, по данным архитектора) и пакеты Debian после выхода исправлений; повторная проверка — перед тегом, если он позже 2026-12-31, и далее ежемесячно | исправлений сейчас нет |
 
 Остальное: Python (web-core, web-executor, web-gate, lab-runner, training-app) — 0; npm (286 пакетов) — 0; образы frontend
 и ZAP — 0; исправимых HIGH и CRITICAL в образах нет. Массового обновления зависимостей не было: изменён один образ.
@@ -53,7 +53,7 @@
 этой машины (`127.0.0.1`). Стабильный стек в T-032 не менялся; решение — за владельцем.
 
 Гарантии области, Gate, ZAP, аутентификации, секретов, остановки и публикации подтверждены строками REQ-105…REQ-113,
-REQ-116 и REQ-119 §1. Их код в T-032 не менялся; `area-check` стал строже — сверяет лимиты ресурсов. Проверено на обеих
+REQ-116 и REQ-119 §1. Их код в T-032 не менялся; `area-check` стал строже — сверяет лимиты, tmpfs и heap ZAP. Проверено на обеих
 областях: штатно — код 0; после `docker update --pids-limit 65` стенда `verify` возвращает 1.
 
 ## 3. Обновление и откат на отдельной копии данных
@@ -81,7 +81,8 @@ REQ-116 и REQ-119 §1. Их код в T-032 не менялся; `area-check` �
 
 ## 5. Остаточные риски
 
-1. Веб-аудит работает в стеке с именем разработки `nulltrace-v02dev` и отдельной базой (`OPERATIONS.md` §6a).
+1. Веб-аудит работает в стеке с именем разработки `nulltrace-v02dev` и отдельной базой. Блокировка RUNNING на два стека не
+   распространяется: не запускать аудиты в обоих сразу — обязанность оператора (`OPERATIONS.md` §6a).
 2. Каждый веб-аудит требует действий оператора: `arm` и `seal`.
 3. Полная проверка производных записей по digest снимка не реализована (`KNOWN_LIMITATIONS.md`).
 4. CVE без исправлений — §2.

@@ -1,0 +1,5 @@
+# Ослабление для area-check selftest (REQ-116): heap web-zap больше утверждённого. Ожидается отказ проверки лимитов.
+services:
+  zap-proxy:
+    environment:
+      ZAP_HEAP: 1536m
