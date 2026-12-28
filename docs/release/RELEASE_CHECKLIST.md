@@ -49,9 +49,16 @@
 - [x] Пересборка образов, Trivy, pip-audit, npm audit, advisories nginx, SBOM — `SUPPLY_CHAIN.md` §7.
 - [x] Документы: README, CHANGELOG, `RELEASE_NOTES_v0.2.0.md`, `OPERATIONS.md`, `OPERATOR_GUIDE.md`, `DEMO_v0.2.0.md`,
       `KNOWN_LIMITATIONS.md`.
-- [ ] Ревью архитектора и решение владельца.
-- [ ] Merge PR #21; CI на `main`.
-- [ ] Дата в `CHANGELOG.md` и строка версии в README; тег `v0.2.0`; GitHub Release.
+- [x] Финальное ревью архитектора: GO (2026-12-28), HEAD `7974681`, CI 52219524772 — 18/18.
+- [x] Разрешение владельца на merge PR #21 (2026-12-28).
+- [x] Squash merge с `--match-head-commit 79746813d35c127533a704ba61db87ad2d8529ef` → `af4ad216221ba004e8ff931fa0e34e365c562c17`.
+- [x] Git tree коммита слияния совпадает с tree проверенного HEAD: `1a62daf9425d3ee611aed9226dda3f23eff85531`.
+- [x] Post-merge CI на коммите слияния — run 52222085995, 18/18.
+- [x] Планируемая дата выпуска 28.12.2026 — `CHANGELOG.md`, README, `RELEASE_NOTES_v0.2.0.md` (документационный PR).
+- [ ] Merge документационного PR; CI на `main`.
+- [ ] Разрешение владельца на тег и Release.
+- [ ] Аннотированный тег `v0.2.0` на коммите слияния документационного PR; GitHub Release. Если дата сдвинется — сначала
+      исправить её в документах.
 - [ ] Обновление стабильного стека — отдельное решение, `OPERATIONS.md` §6 (сначала резервная копия и теги образов v0.1.0).
 
 ## C. Повторная проверка перед следующим выпуском
