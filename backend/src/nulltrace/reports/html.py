@@ -23,16 +23,22 @@ from nulltrace.db.models import Severity
 from nulltrace.reports import texts
 from nulltrace.reports.report_schemas import (
     AuditInfo,
-    AuditReport,
-    ComparisonReport,
+    AuditReportCore,
+    ComparisonReportCore,
+    CoverageItem,
+    EndpointDiffItem,
     FindingDiffItem,
     FindingItem,
     FindingSideItem,
     Notice,
     Recommendation,
     SetMetricsItem,
+    TargetInfo,
     VariantItem,
     Versions,
+    WebAuditReport,
+    WebComparisonReport,
+    WebTargetInfo,
 )
 
 SEVERITY_FILL = {
@@ -142,16 +148,26 @@ def _bars(title: str, rows: Sequence[tuple[str, Severity, Sequence[int]]], legen
     return f'<figure class="chart">{"".join(parts)}</figure>'
 
 
-def _versions(v: Versions) -> list[tuple[str, str]]:
+def _versions(v: Versions, web: bool) -> list[tuple[str, str]]:
     rows = [
         ("Версия платформы", e(v.platform)),
         ("Версия движка", e(texts.fmt_version(v.engine))),
-        ("Версия сценария", e(texts.fmt_version(v.scenario))),
         ("Версия нормализации", e(texts.fmt_version(v.normalization))),
     ]
+    if not web:  # у веб-аудита сценария нет: покрытие задаёт план
+        rows.insert(2, ("Версия сценария", e(texts.fmt_version(v.scenario))))
     if v.comparison_algorithm is not None:
         rows.append(("Версия алгоритма сравнения", e(v.comparison_algorithm)))
     return rows
+
+
+def _escaped(rows: Iterable[tuple[str, str]]) -> list[tuple[str, str]]:
+    return [(k, e(v)) for k, v in rows]
+
+
+def _target_rows(target: TargetInfo | WebTargetInfo) -> list[tuple[str, str]]:
+    (name_label, name), (id_label, ident) = texts.target_rows(target)
+    return [(name_label, e(name)), (id_label, f'<span class="mono">{e(ident)}</span>')]
 
 
 def _audit_rows(a: AuditInfo) -> list[tuple[str, str]]:
@@ -162,6 +178,7 @@ def _audit_rows(a: AuditInfo) -> list[tuple[str, str]]:
         ("Создан", e(texts.fmt_dt(a.created_at))),
         ("Начало", e(texts.fmt_dt(a.started_at))),
         ("Завершение", e(texts.fmt_dt(a.finished_at))),
+        *_escaped(texts.session_rows(a)),
     ]
 
 
@@ -240,7 +257,7 @@ def _finding(f: FindingItem, number: str) -> str:
     )
 
 
-def _audit_conclusion(r: AuditReport) -> str:
+def _audit_conclusion(r: AuditReportCore) -> str:
     s = r.summary
     parts = [
         f"<p>Пассивный анализ в режиме {e(texts.MODE[r.audit.mode])} зафиксировал "
@@ -258,21 +275,39 @@ def _audit_conclusion(r: AuditReport) -> str:
         )
     else:
         parts.append("<p>Находок не выявлено.</p>")
-    parts.append(f"<p>{e(texts.COVERAGE_LIMITS)}</p>")
+    parts.append(f"<p>{e(texts.wording(r.target).coverage_limits)}</p>")
     return "".join(parts) + "".join(_notice(n) for n in r.notices)
 
 
-def render_audit_html(r: AuditReport) -> str:
-    a, s = r.audit, r.summary
+def _coverage(items: Sequence[CoverageItem]) -> str:
+    return "<h3>4.1. Покрытие плана</h3>" + _table(
+        ["Шаг", "Действие", "Метод", "Путь", "Ожидался", "Получен"],
+        [
+            [
+                e(x.ordinal),
+                e(texts.ROLE[x.role]),
+                f'<span class="mono">{e(x.method.value)}</span>',
+                f'<span class="mono">{e(x.path)}</span>',
+                e("—" if x.expected_status is None else x.expected_status),
+                e(x.status),
+            ]
+            for x in items
+        ],
+        num=(0, 4, 5),
+    )
+
+
+def render_audit_html(r: AuditReportCore) -> str:
+    a, s, w = r.audit, r.summary, texts.wording(r.target)
+    web = isinstance(r, WebAuditReport)
     title = f"Отчёт по аудиту {a.id}"
     cover = _cover(
         "Отчёт по аудиту",
         [
-            ("Учебная цель", e(r.target.name)),
-            ("Учебный профиль", f'<span class="mono">{e(r.target.lab_profile_id)}</span>'),
+            *_target_rows(r.target),
             *_audit_rows(a),
             ("Отчёт сформирован", e(texts.fmt_dt(r.generated_at))),
-            *_versions(r.versions),
+            *_versions(r.versions, web),
         ],
     )
     severity_rows = [(c.severity.value, c.severity, (c.count,)) for c in s.by_severity]
@@ -305,9 +340,13 @@ def render_audit_html(r: AuditReport) -> str:
     )
     methodology = (
         "<h2>2. Методология</h2>"
-        f"<p>{e(texts.METHODOLOGY)}</p><p>{e(texts.MODE_PURPOSE[a.mode])}</p>"
-        f"<p>{e(texts.COVERAGE_LIMITS)}</p>" + _notice(texts.PASSIVE_NOTICE)
+        f"<p>{e(w.methodology)}</p><p>{e(w.mode_purpose[a.mode])}</p>"
+        f"<p>{e(w.coverage_limits)}</p>" + _notice(w.passive)
     )
+    if isinstance(r, WebAuditReport):
+        methodology += "<h3>2.1. Область аудита</h3>" + _meta(
+            _escaped(texts.scope_rows(r.audit.scope))
+        )
     findings = "<h2>3. Детальные находки</h2>" + (
         "".join(_finding(f, f"3.{i}") for i, f in enumerate(r.findings, 1)) or "<p>Находок нет.</p>"
     )
@@ -325,6 +364,17 @@ def render_audit_html(r: AuditReport) -> str:
             for x in r.endpoints
         ],
     )
+    if isinstance(r, WebAuditReport):
+        endpoints += _coverage(r.coverage)
+        if r.audit.session_state is not None:
+            endpoints += (
+                "<h3>4.2. Находки служебных действий аутентификации</h3>"
+                f"<p>{e(texts.SERVICE_INTRO)}</p>"
+                + (
+                    "".join(_finding(f, f"4.2.{i}") for i, f in enumerate(r.service_findings, 1))
+                    or "<p>Таких находок нет.</p>"
+                )
+            )
     recommendations = "<h2>5. Рекомендации</h2>" + _recommendations(r.recommendations, "5")
     conclusion = "<h2>6. Заключение</h2>" + _audit_conclusion(r)
     body = cover + summary + methodology + findings + endpoints + recommendations + conclusion
@@ -393,23 +443,42 @@ def _findings_block(items: Sequence[FindingDiffItem], number: str, empty: str) -
     return "".join(_diff_finding(f, f"{number}.{i}") for i, f in enumerate(items, 1))
 
 
-def render_comparison_html(r: ComparisonReport) -> str:
+def _endpoint_diffs(items: Sequence[EndpointDiffItem]) -> str:
+    return _table(
+        ["Группа", "Метод", "Путь", "Baseline", "Candidate", "Изменение кодов"],
+        [
+            [
+                e(texts.GROUP[x.group]),
+                f'<span class="mono">{e(x.method.value)}</span>',
+                f'<span class="mono">{e(x.path)}</span>',
+                e(texts.fmt_statuses(x.baseline_statuses)),
+                e(texts.fmt_statuses(x.candidate_statuses)),
+                e(texts.fmt_bool(x.statuses_changed)),
+            ]
+            for x in items
+        ],
+    )
+
+
+def render_comparison_html(r: ComparisonReportCore) -> str:
     em, fm = r.endpoint_metrics, r.finding_metrics
     title = f"Отчёт по сравнению {r.comparison.id}"
-    b, c = r.baseline, r.candidate
+    b, c, w = r.baseline, r.candidate, texts.wording(r.target)
+    web = isinstance(r, WebComparisonReport)
     cover = _cover(
         "Отчёт по дифференциальному сравнению",
         [
             ("Идентификатор сравнения", f'<span class="mono">{e(r.comparison.id)}</span>'),
-            ("Учебная цель", e(r.target.name)),
-            ("Учебный профиль", f'<span class="mono">{e(r.target.lab_profile_id)}</span>'),
+            *_target_rows(r.target),
             ("Baseline", f'{e(b.mode.value)} · <span class="mono">{e(b.id)}</span>'),
             ("Candidate", f'{e(c.mode.value)} · <span class="mono">{e(c.id)}</span>'),
             ("Baseline завершён", e(texts.fmt_dt(b.finished_at))),
             ("Candidate завершён", e(texts.fmt_dt(c.finished_at))),
+            *_escaped(texts.session_rows(b, "Baseline: ")),
+            *_escaped(texts.session_rows(c, "Candidate: ")),
             ("Сравнение создано", e(texts.fmt_dt(r.comparison.created_at))),
             ("Отчёт сформирован", e(texts.fmt_dt(r.generated_at))),
-            *_versions(r.versions),
+            *_versions(r.versions, web),
         ],
     )
     summary = (
@@ -450,9 +519,9 @@ def render_comparison_html(r: ComparisonReport) -> str:
     )
     method = (
         "<h2>2. Методология сравнения</h2>"
-        f"<p>{e(texts.COMPARISON_METHOD)}</p><p>{e(texts.JACCARD_DEFINITION)}</p>"
-        f"<p>{e(texts.MODE_PURPOSE[b.mode])}</p>"
-        + (f"<p>{e(texts.MODE_PURPOSE[c.mode])}</p>" if c.mode != b.mode else "")
+        f"<p>{e(w.comparison_method)}</p><p>{e(texts.JACCARD_DEFINITION)}</p>"
+        f"<p>{e(w.mode_purpose[b.mode])}</p>"
+        + (f"<p>{e(w.mode_purpose[c.mode])}</p>" if c.mode != b.mode else "")
     )
     changed_endpoints = [x for x in r.endpoints if x.statuses_changed]
     changed_findings = [f for f in r.findings if f.changed_fields]
@@ -565,21 +634,15 @@ def render_comparison_html(r: ComparisonReport) -> str:
             + "Подробности — в разделах 3.5 и 4.3 (поле «Изменившиеся атрибуты»).</p>"
         )
         + "<h3>4.5. Различия endpoints</h3>"
-        + _table(
-            ["Группа", "Метод", "Путь", "Baseline", "Candidate", "Изменение кодов"],
-            [
-                [
-                    e(texts.GROUP[x.group]),
-                    f'<span class="mono">{e(x.method.value)}</span>',
-                    f'<span class="mono">{e(x.path)}</span>',
-                    e(texts.fmt_statuses(x.baseline_statuses)),
-                    e(texts.fmt_statuses(x.candidate_statuses)),
-                    e(texts.fmt_bool(x.statuses_changed)),
-                ]
-                for x in r.endpoints
-            ],
-        )
+        + _endpoint_diffs(r.endpoints)
     )
+    if isinstance(r, WebComparisonReport) and r.service_endpoints:
+        details += (
+            "<h3>4.6. Служебные действия аутентификации</h3>"
+            f"<p>{e(texts.SERVICE_INTRO)}</p>"
+            + _endpoint_diffs(r.service_endpoints)
+            + _findings_block(r.service_findings, "4.6", "Находок на этих действиях нет.")
+        )
     recommendations = (
         "<h2>5. Рекомендации</h2><p>Рекомендации утверждённого каталога по правилам находок обоих "
         "аудитов. Находка, не наблюдаемая в candidate, не считается устранённой.</p>"
@@ -588,13 +651,13 @@ def render_comparison_html(r: ComparisonReport) -> str:
     limits = (
         "<h2>6. Ограничения</h2>"
         + "".join(_notice(n) for n in r.notices)
-        + f"<p>{e(texts.COVERAGE_LIMITS)}</p>"
+        + f"<p>{e(w.coverage_limits)}</p>"
     )
     body = cover + summary + method + diff + details + recommendations + limits
     return _document(title, f"<main>{body}</main>", str(r.comparison.id))
 
 
-def render_html(report: AuditReport | ComparisonReport) -> str:
-    if isinstance(report, AuditReport):
+def render_html(report: AuditReportCore | ComparisonReportCore) -> str:
+    if isinstance(report, AuditReportCore):
         return render_audit_html(report)
     return render_comparison_html(report)

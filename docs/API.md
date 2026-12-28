@@ -291,7 +291,7 @@ POST /v1/comparisons  (аудиты разных целей)
 |---|---|---|
 | `html` | `text/html; charset=utf-8` | самодостаточный документ без JavaScript и внешних ресурсов |
 | `pdf` | `application/pdf` | A4, вложенные шрифты DejaVu (кириллица), номера страниц |
-| `json` | `application/json` | `schema_version: "nulltrace-report/1"`, схема `docs/schemas/nulltrace-report-1.schema.json` |
+| `json` | `application/json` | учебные цели — `nulltrace-report/1`, веб-цели — `nulltrace-report/2` (`schema_version`); схемы — `docs/schemas/nulltrace-report-{1,2}.schema.json` |
 
 Заголовки ответа: `Content-Disposition: inline|attachment; filename="nulltrace-{audit|comparison}-report-{uuid}.{html|pdf|json}"`,
 `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `Content-Security-Policy` (HTML: `default-src 'none';
@@ -335,8 +335,9 @@ GET /v1/audits/{id}/report?format=docx
 Реализован backend-контроль области. Без режима `web` утверждение ревизии и запуск веб-аудита возвращают
 `503 EXECUTOR_UNAVAILABLE`. В режиме `web` (T-027) утверждение ревизии требует допуска исполнителем (`admit`, билет
 области от оператора — `area-check.sh arm AREA admit`): отказ — 409 `ADMISSION_REJECTED`; запуск требует билета
-`arm AREA execute` — без него исполнитель отказывает и аудит завершается `FAILED/EXECUTOR_START_FAILED`. До
-T-028/T-029 успешный итог исполнителя не принимается: `FAILED/EXECUTOR_ERROR`.
+`arm AREA execute` — без него исполнитель отказывает и аудит завершается `FAILED/EXECUTOR_START_FAILED`.
+После запуска оператор выполняет `area-check.sh seal AREA AUDIT_ID`: без печати области `area-seal/1` в течение 120 с
+после прогона успешного итога нет (`FAILED/EXECUTOR_ERROR`, до печати аудит `RUNNING`).
 
 - **Манифесты.** Оператор кладёт манифесты `web-stand/1` в каталог `NULLTRACE_WEB_MANIFESTS_DIR`
   (не больше 32 файлов `*.json`, по 256 КиБ). Загрузка «всё или ничего»: ошибка любого манифеста
@@ -366,5 +367,21 @@ T-028/T-029 успешный итог исполнителя не принима
   Аудиты `QUEUED` по отозванной ревизии не запускаются. После перезапуска backend RUNNING-веб-аудит
   отозванной ревизии получает `SCOPE_REVOKED` только при подтверждении исполнителя; без подтверждения
   (в том числе если исполнитель недоступен) он остаётся RUNNING и блокирует новые запуски.
-- Приём результатов веб-аудита — T-028/T-029: до этого итог `COMPLETED` веб-исполнителя записывается как
-  `FAILED / EXECUTOR_ERROR`.
+- **Сессия GRAY_BOX** (T-030). `session_state` в аудите и сводке: `TERMINATED` — выход подтверждён контрольным запросом;
+  `NOT_TERMINATED` — завершение не доказано (признак `SESSION_NOT_TERMINATED`, а не ошибка аудита); `NOT_OPENED` — вход
+  не отправлялся; `null` — BLACK_BOX и учебные аудиты. Отклонённый вход или проверка — `FAILED / AUTH_FAILED`.
+- **Результаты** (T-029): `COMPLETED` записывается одной транзакцией с проверенным снимком наблюдений и находками.
+  `endpoints`, `findings`, `summary` — как у учебных аудитов, но `path` — шаблон маршрута (`/products/{id:int}`),
+  `normalization_version` = `nulltrace-norm/2`, `fingerprint` — `zap:v2:…`. Снимок не прошёл проверку целостности или не
+  соответствует плану — `FAILED / ANALYSIS_FAILED` без данных. Digest снимка
+  проверяется при чтении; производные записи (`endpoint`, `finding`) этим digest полностью не покрываются.
+- **Служебные действия** (T-031). `endpoints`, `findings` и показатели `summary` — только маршруты области. Шаги `AUTH_*`
+  возвращаются при `?service=true` (аудит и сравнение), их число — `service_endpoints`, `service_findings`. Находка,
+  наблюдавшаяся и на маршруте, и на служебном шаге, относится к маршруту.
+- **Сравнение** (T-031): `nulltrace-diff/2`. Обязательны одна цель, движок и нормализация. Дополнительные причины
+  `AUDITS_INCOMPATIBLE`: `TARGET_TYPE_MISMATCH`; `COVERAGE_MISMATCH` — разные манифест, набор маршрутов или политика;
+  `AUTH_CONTEXT_MISMATCH` — GRAY_BOX с разным контекстом аутентификации. BLACK_BOX и GRAY_BOX сравнимы. `notices` —
+  пояснения без влияния на метрики: `ACCESS_LEVEL_DIFFERENCE`, `SCOPE_REVOKED_AFTER_AUDIT`, `SESSION_NOT_TERMINATED`;
+  `notice` (`ABSENCE_IS_NOT_REMEDIATION`) обязателен, как и в v0.1.0.
+- **Отчёт** (T-031): `nulltrace-report/2` — разделы v1 плюс стенд, область (ревизия и digest-ы плана), состояние сессии,
+  покрытие плана по шагам и служебные действия отдельной группой. Источник, значения параметров и секреты не выводятся.

@@ -35,6 +35,7 @@ def args(**changes: Any) -> dict[str, Any]:
         "fingerprint_digest": D1,
         "stand_address": "172.30.0.2",
         "executor_address": "172.30.0.3",
+        "zap_address": "172.30.0.4",
         "issued_at": 1_800_000_000,
         "subject": (AUDIT, D2),
     }
@@ -57,7 +58,9 @@ def test_build_and_parse_execute() -> None:
     ticket = parse_ticket(data)
     assert (ticket.purpose, ticket.subject) == ("execute", (AUDIT, D2))
     assert ticket.expires_at - ticket.issued_at == TTL_S
-    assert json.loads(data)["format"] == FORMAT and json.loads(data)["addresses"]["zap"] is None
+    assert json.loads(data)["format"] == FORMAT
+    assert json.loads(data)["addresses"]["zap"] == "172.30.0.4"
+    assert ticket.zap_address == "172.30.0.4"
     assert file_digest(data).startswith("sha256:")
 
 
@@ -85,10 +88,16 @@ def test_build_and_parse_admit() -> None:
         {"audit_id": "not-a-uuid"},
         {"plan_digest": None},
         {"addresses": {"stand": "172.30.0.2", "executor": "172.30.0.3"}},
-        {"addresses": {"stand": "172.30.0.2", "executor": "172.30.0.3", "zap": "172.30.0.4"}},
-        {"addresses": {"stand": "8.8.8.8", "executor": "172.30.0.3", "zap": None}},
-        {"addresses": {"stand": "172.030.0.2", "executor": "172.30.0.3", "zap": None}},
-        {"addresses": {"stand": ["172.30.0.2"], "executor": "172.30.0.3", "zap": None}},
+        # T-028 §3: адрес web-zap обязателен; билет T-027 (zap = null) не принимается (fail-closed).
+        {"addresses": {"stand": "172.30.0.2", "executor": "172.30.0.3", "zap": None}},
+        {"addresses": {"stand": "172.30.0.2", "executor": "172.30.0.3"}},
+        {"addresses": {"stand": "172.30.0.2", "executor": "172.30.0.3", "zap": "8.8.8.8"}},
+        {"addresses": {"stand": "172.30.0.2", "executor": "172.30.0.3", "zap": "172.30.0.3"}},
+        {"addresses": {"stand": "172.30.0.2", "executor": "172.30.0.3", "zap": "172.30.0.2"}},
+        {"addresses": {"stand": "172.30.0.2", "executor": "172.30.0.3", "zap": "172.30.0.04"}},
+        {"addresses": {"stand": "8.8.8.8", "executor": "172.30.0.3", "zap": "172.30.0.4"}},
+        {"addresses": {"stand": "172.030.0.2", "executor": "172.30.0.3", "zap": "172.30.0.4"}},
+        {"addresses": {"stand": ["172.30.0.2"], "executor": "172.30.0.3", "zap": "172.30.0.4"}},
         {"issued_at": True},
         {"issued_at": 1_800_000_000.5},
         {"expires_at": 1_800_000_000 + TTL_S + 1},  # срок больше 120 с
@@ -120,5 +129,7 @@ def test_malformed_ticket_files_rejected(data: bytes) -> None:
 def test_build_refuses_invalid_values() -> None:
     with pytest.raises(TicketError):
         build_ticket(**args(stand_address="10.0.0.300"))
+    with pytest.raises(TicketError):
+        build_ticket(**args(zap_address="172.30.0.2"))  # совпадает с адресом стенда
     with pytest.raises(TicketError):
         build_ticket(**args(purpose="other"))

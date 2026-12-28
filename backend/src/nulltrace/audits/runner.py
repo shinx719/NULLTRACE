@@ -36,7 +36,9 @@ tombstone по D-017).
 Наблюдения анализа (T-015) записываются в той же транзакции, что и переход RUNNING → COMPLETED:
 либо аудит COMPLETED вместе со всеми endpoint и находками, либо ничего. Если записать наблюдения
 не удалось, аудит завершается FAILED/EXECUTOR_ERROR без данных — успешного аудита без результатов
-нет.
+нет. Веб-аудит (T-029): проверенный снимок сверяется с сохранённым планом и нормализуется
+(`nulltrace-norm/2`); снимок, наблюдения шагов и находки записываются той же транзакцией. Нарушение
+целостности или плана — FAILED/ANALYSIS_FAILED без данных.
 В журналы пишутся только идентификаторы, статусы, коды и имена типов исключений — без их текста.
 """
 
@@ -51,28 +53,39 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 
+from nulltrace_webcore.stopsignal import StopSignal
 from sqlalchemy import CursorResult, insert, select, update
 from sqlalchemy.orm import Session, sessionmaker
 
 from nulltrace.analysis.normalization import NormalizationError, normalize
+from nulltrace.analysis.schemas import NormalizedResult
+from nulltrace.analysis.web_normalization import PlanStep, normalize_snapshot
 from nulltrace.audits.executor import (
     AuditExecutor,
     ExecutionJob,
     ExecutionOutcome,
     ExecutionResult,
     Observations,
+    StepEndpoint,
+    WebSnapshot,
 )
 from nulltrace.core.errors import AUDIT_RESULT_CODES, AppError, ErrorCode
 from nulltrace.db.engine import session_scope
 from nulltrace.db.models import (
     Audit,
+    AuditMode,
     AuditPlan,
     AuditStatus,
+    Base,
     Endpoint,
     Finding,
     FindingOccurrence,
     ScopePolicyRevision,
     ScopeStatus,
+    SessionState,
+    WebObservationSnapshot,
+    WebSessionOutcome,
+    WebStepObservation,
 )
 from nulltrace.db.types import finish_time_expr, utcnow
 from nulltrace.lab.registry import get_profile
@@ -98,7 +111,7 @@ class CancelOutcome(enum.StrEnum):
 @dataclass
 class _ActiveRun:
     audit_id: uuid.UUID
-    stop: threading.Event = field(default_factory=threading.Event)
+    stop: StopSignal = field(default_factory=StopSignal)
     reason: StopReason | None = None
     launched: bool = False
     done: bool = False
@@ -112,7 +125,7 @@ class Finalization:
 
 
 type _RowList = list[dict[str, object]]
-type _Rows = tuple[_RowList, _RowList, _RowList]  # endpoint, finding, finding_occurrence
+type _Rows = list[tuple[type[Base], _RowList]]  # таблицы в порядке вставки
 
 
 def registered_endpoints(profile_id: str, mode: str) -> frozenset[tuple[str, str]]:
@@ -157,6 +170,7 @@ class AuditRunner:
         finalize_attempts: int = 3,
         retry_delay_s: float = 0.2,
         web_executor: WebAuditExecutor | None = None,
+        web_seal_s: float = 0.0,
     ) -> None:
         self.executor = executor
         # Веб-исполнитель (T-026: только контракт и тестовый исполнитель; реальный — T-027).
@@ -164,6 +178,8 @@ class AuditRunner:
         self.web_executor: WebAuditExecutor = web_executor or UnavailableWebExecutor()
         self._factory = factory
         self._timeout_s = timeout_s
+        # S_seal (T-028 §28.7.14): ожидание печати области исполнителем — отдельно от срока прогона.
+        self._web_seal_s = web_seal_s
         self._clock = clock
         self._finalize_attempts = finalize_attempts
         self._retry_delay_s = retry_delay_s
@@ -179,6 +195,8 @@ class AuditRunner:
         self.before_final_commit: Callable[[uuid.UUID], None] | None = None
         # Аудиты, итог которых в транзакции заменён на SCOPE_REVOKED (для журнала итога).
         self._revoked_on_final: set[uuid.UUID] = set()
+        # Состояние тестовой сессии GRAY_BOX для транзакции итога (T-030); BLACK_BOX — нет записи.
+        self._sessions: dict[uuid.UUID, SessionState] = {}
 
     # --- состояние ----------------------------------------------------------------------------
 
@@ -265,10 +283,12 @@ class AuditRunner:
                 return CancelOutcome.NOT_ACTIVE
             if run.reason is StopReason.SCOPE_REVOKED:
                 return CancelOutcome.ACCEPTED
-            if run.done or run.finalizing or run.reason is not None:
+            if run.done or run.finalizing:
+                return CancelOutcome.TOO_LATE
+            run.stop.revoke()  # T-030 §4: и после отмены — новых запросов к стенду нет
+            if run.reason is not None:
                 return CancelOutcome.TOO_LATE
             run.reason = StopReason.SCOPE_REVOKED
-            run.stop.set()
             return CancelOutcome.ACCEPTED
 
     def is_cancel_requested(self, audit_id: uuid.UUID) -> bool:
@@ -343,6 +363,7 @@ class AuditRunner:
                 run.done = True
                 run.finalizing = True
             log.info("audit %s: executor not started (%s)", job.audit_id, preempted.error_code)
+            self._set_session(job, SessionState.NOT_OPENED)
             hook = self.before_finalize
             if hook is not None:
                 hook(job.audit_id)
@@ -373,10 +394,12 @@ class AuditRunner:
             with self._lock:
                 run.finalizing = True
             fin = Finalization(AuditStatus.FAILED, ErrorCode.EXECUTOR_START_FAILED)
+            self._set_session(job, SessionState.NOT_OPENED)
             self._complete(job.audit_id, fin, None)
             return
 
-        worker.join(self._timeout_s)
+        web = isinstance(job, WebExecutionJob)
+        worker.join(self._timeout_s + (self._web_seal_s if web else 0.0))
         with self._lock:
             if not run.done and run.reason is None:
                 run.reason = StopReason.TIMEOUT
@@ -389,6 +412,8 @@ class AuditRunner:
             run.finalizing = True
             reason = run.reason
         result = outcome.get("result")
+        session = result.session_state if isinstance(result, ExecutionResult) else None
+        self._set_session(job, session or SessionState.NOT_TERMINATED)
         fin = decide_final_state(
             reason,
             result if isinstance(result, ExecutionResult) else None,
@@ -404,10 +429,14 @@ class AuditRunner:
             if isinstance(result, ExecutionResult) and fin.status is AuditStatus.COMPLETED
             else None
         )
-        if isinstance(job, WebExecutionJob) and fin.status is AuditStatus.COMPLETED:
-            # Приём результатов веб-аудита (сверка с планом, нормализация v2) — T-028/T-029.
-            # До этого успешный итог веб-задания не принимается: отказ без результатов.
-            fin, observations = Finalization(AuditStatus.FAILED, ErrorCode.EXECUTOR_ERROR), None
+        if (
+            isinstance(job, WebExecutionJob)
+            and fin.status is AuditStatus.COMPLETED
+            and not isinstance(observations, WebSnapshot)
+        ):
+            # Веб-аудит без проверенного снимка не может быть COMPLETED (T-029): отказ без данных.
+            log.error("audit %s: web result without verified snapshot", job.audit_id)
+            fin, observations = PERSIST_FAILED, None
         hook = self.before_finalize
         if hook is not None:
             hook(job.audit_id)
@@ -418,18 +447,24 @@ class AuditRunner:
         )
         self._complete(job.audit_id, fin, engine_version, observations, allowed)
 
+    def _set_session(self, job: ExecutionJob | WebExecutionJob, state: SessionState) -> None:
+        if isinstance(job, WebExecutionJob) and job.mode is AuditMode.GRAY_BOX:
+            with self._lock:
+                self._sessions[job.audit_id] = state
+
     def _complete(
         self,
         audit_id: uuid.UUID,
         fin: Finalization,
         engine_version: str | None,
-        observations: Observations | None = None,
+        observations: Observations | WebSnapshot | None = None,
         allowed: frozenset[tuple[str, str]] | None = None,
     ) -> None:
         if self._finalize(audit_id, fin, engine_version, observations, allowed):
             with self._lock:
                 revoked = audit_id in self._revoked_on_final
                 self._revoked_on_final.discard(audit_id)
+                self._sessions.pop(audit_id, None)
             # Журнал сообщает сохранённый итог: в транзакции он мог быть заменён отзывом.
             stored = Finalization(AuditStatus.FAILED, ErrorCode.SCOPE_REVOKED) if revoked else fin
             log.info("audit %s finished: %s %s", audit_id, stored.status, stored.error_code or "")
@@ -453,12 +488,17 @@ class AuditRunner:
         ревизия плана REVOKED, итог FAILED/SCOPE_REVOKED, наблюдения не записываются.
         Возвращает rowcount после успешного commit.
         """
+        with self._lock:
+            session = self._sessions.get(audit_id)
         with session_scope(self._factory) as s:
             revoked = s.execute(revoked_final_update(audit_id, self._clock()))
             if not isinstance(revoked, CursorResult):  # pragma: no cover
                 raise TypeError("unexpected result type")
             if revoked.rowcount == 1:
                 log.info("audit %s: scope revoked before final commit", audit_id)
+                if session is not None:
+                    s.add(WebSessionOutcome(audit_id=audit_id, session_state=session))
+                    s.flush()
                 self._before_final_commit(audit_id)
                 with self._lock:
                     self._revoked_on_final.add(audit_id)
@@ -472,14 +512,13 @@ class AuditRunner:
             if not isinstance(result, CursorResult):  # pragma: no cover
                 raise TypeError("unexpected result type")
             rowcount = result.rowcount
+            if rowcount == 1 and session is not None:
+                s.add(WebSessionOutcome(audit_id=audit_id, session_state=session))
+                s.flush()
             if rowcount == 1 and rows is not None:
-                endpoint_rows, finding_rows, occurrence_rows = rows
-                if endpoint_rows:
-                    s.execute(insert(Endpoint), endpoint_rows)
-                if finding_rows:
-                    s.execute(insert(Finding), finding_rows)
-                if occurrence_rows:
-                    s.execute(insert(FindingOccurrence), occurrence_rows)
+                for table, table_rows in rows:
+                    if table_rows:
+                        s.execute(insert(table), table_rows)
                 self.before_commit_observations(audit_id)
             self._before_final_commit(audit_id)
         return rowcount  # commit выполнен: session_scope завершился без исключения
@@ -492,17 +531,40 @@ class AuditRunner:
     def before_commit_observations(self, audit_id: uuid.UUID) -> None:
         """Точка инъекции сбоя записи наблюдений в тестах (вызывается до commit)."""
 
-    @staticmethod
+    def _normalize_web(self, audit_id: uuid.UUID, snapshot: WebSnapshot) -> NormalizedResult:
+        """Семантическая проверка и нормализация v2 по **сохранённому** плану аудита (T-029)."""
+        with session_scope(self._factory) as s:
+            plan = s.get(AuditPlan, audit_id)
+            if plan is None:
+                raise NormalizationError("no plan")
+            plan_digest = plan.plan_digest
+            steps = [
+                PlanStep(
+                    st.ordinal,
+                    st.role,
+                    st.route_id,
+                    st.method,
+                    st.path_template,
+                    st.expected_status,
+                )
+                for st in plan.steps
+            ]
+        return normalize_snapshot(audit_id, snapshot, plan_digest, steps)
+
     def _observation_rows(
+        self,
         audit_id: uuid.UUID,
-        observations: Observations,
+        observations: Observations | WebSnapshot,
         allowed: frozenset[tuple[str, str]] | None = None,
     ) -> tuple[_Rows, str]:
-        """Нормализованные наблюдения (T-016, D-020) → строки моделей и версия нормализации.
+        """Нормализованные наблюдения (T-016, D-020; T-029) → строки моделей и версия нормализации.
 
         Ошибка нормализации — `NormalizationError` (код итога аудита), иначе — исключение.
         """
-        result = normalize(observations, allowed)
+        if isinstance(observations, WebSnapshot):
+            result = self._normalize_web(audit_id, observations)
+        else:
+            result = normalize(observations, allowed)
         ids = {e: uuid.uuid4() for e in result.endpoints}
         endpoint_rows: _RowList = [
             {
@@ -546,14 +608,36 @@ class AuditRunner:
                 }
                 for o in f.occurrences
             )
-        return (endpoint_rows, finding_rows, occurrence_rows), result.version
+        rows: _Rows = [
+            (Endpoint, endpoint_rows),
+            (Finding, finding_rows),
+            (FindingOccurrence, occurrence_rows),
+        ]
+        if isinstance(observations, WebSnapshot):
+            rows.append((WebObservationSnapshot, [_snapshot_row(audit_id, observations)]))
+            rows.append(
+                (
+                    WebStepObservation,
+                    [
+                        {
+                            "audit_id": audit_id,
+                            "ordinal": e.ordinal,
+                            "endpoint_id": endpoint_id,
+                            "redirect_scope": e.redirect,
+                        }
+                        for e, endpoint_id in ids.items()
+                        if isinstance(e, StepEndpoint)
+                    ],
+                )
+            )
+        return rows, result.version
 
     def _finalize(
         self,
         audit_id: uuid.UUID,
         fin: Finalization,
         engine_version: str | None,
-        observations: Observations | None = None,
+        observations: Observations | WebSnapshot | None = None,
         allowed: frozenset[tuple[str, str]] | None = None,
     ) -> bool:
         values: dict[str, object] = {
@@ -605,6 +689,16 @@ class AuditRunner:
             return self._finalize(audit_id, PERSIST_FAILED, engine_version)
         log.error("audit %s: finalize failed after %d attempts", audit_id, self._finalize_attempts)
         return False
+
+
+def _snapshot_row(audit_id: uuid.UUID, snapshot: WebSnapshot) -> dict[str, object]:
+    return {
+        "audit_id": audit_id,
+        "digest": snapshot.digest,
+        "engine_version": snapshot.engine_version,
+        "zap_version": snapshot.zap_version,
+        "items": b"\n".join(snapshot.items).decode("ascii"),
+    }
 
 
 # Итог, если наблюдения COMPLETED-аудита не удалось сохранить.

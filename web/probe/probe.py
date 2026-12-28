@@ -12,6 +12,11 @@
     python3 probe.py route                        # DEFAULT_ROUTE | NO_DEFAULT_ROUTE
     python3 probe.py ipv6                         # IPV6_DISABLED | IPV6_ENABLED | IPV6_UNKNOWN
     python3 probe.py batch                        # проверки построчно из stdin → результаты
+    python3 probe.py proxy PIP PPORT HOST PORT MARKER [TIMEOUT]
+                                                  # через прокси web-zap (T-028): MARKER | PROXY КОД
+                                                  # | TIMEOUT | ERROR:*
+    python3 probe.py netdump                      # на хосте: снимок /proc участника из stdin →
+                                                  # строки route и ipv6 (T-028: web-zap без python3)
     python3 probe.py serve PORT MARKER            # «канарейка» на хосте: TCP, отвечает маркером;
                                                   # PORT 0 — порт от ОС; готовность LISTENING <порт>
 
@@ -24,11 +29,14 @@ from __future__ import annotations
 
 import errno
 import http.client
+import os
+import re
 import secrets
 import signal
 import socket
 import struct
 import sys
+import tempfile
 import threading
 
 # Исходы соединения. Определённые: OPEN, REFUSED (адрес достижим), NOROUTE (ENETUNREACH — нет
@@ -168,17 +176,90 @@ def http_get(host: str, port: int, path: str) -> str:
         return "ERROR"
 
 
+def proxy(pip: str, pport: int, host: str, port: int, marker: str, timeout: float) -> str:
+    """GET `http://HOST:PORT/` через HTTP-прокси web-zap (T-028 §10, §19).
+
+    `MARKER` — в ответе прокси есть маркер цели («канарейка» или «приманка» ответила: ZAP вставляет
+    ответ не-HTTP цели в тело 502, опыт E19) — цель достижима из ZAP; `PROXY <код>` — ответ прокси
+    без маркера (502 — ZAP не смог соединиться: E17); иначе — исход соединения с прокси (tcp).
+    Ответ читается до закрытия соединения (`Connection: close`): обмен ZAP завершён, когда ответ
+    получен полностью. `MARKER` `-` — без проверки маркера (положительный контроль).
+    """
+    request = (
+        f"GET http://{host}:{port}/ HTTP/1.1\r\nHost: {host}:{port}\r\nConnection: close\r\n\r\n"
+    ).encode("ascii")
+    try:
+        with socket.create_connection((pip, pport), timeout=timeout) as sock:
+            sock.sendall(request)
+            data = b""
+            while len(data) <= 256 * 1024:
+                chunk = sock.recv(65536)
+                if not chunk:
+                    break
+                data += chunk
+            else:
+                return "ERROR:TOO_LARGE"
+    except TimeoutError:
+        return "TIMEOUT"
+    except OSError as exc:
+        return f"ERROR:{exc.errno}"
+    if marker != "-" and marker.encode("ascii") in data:
+        return "MARKER"
+    head = data.split(b"\r\n", 1)[0].split()
+    if len(head) >= 2 and head[0].startswith(b"HTTP/1.") and head[1].isdigit():
+        return f"PROXY {int(head[1])}"
+    return "ERROR:RESPONSE"
+
+
+NETDUMP_FILES = frozenset({"net/route", "net/ipv6_route", "net/dev", "net/if_inet6"})
+
+
+def netdump(text: str) -> list[str]:
+    """Снимок сетевого /proc участника (`== <путь>` и содержимое) → [route, ipv6].
+
+    Для web-zap (в образе нет python3, T-028): файлы читает `sh`/`cat` внутри участника через
+    `docker exec` (его сетевое пространство), а вывод оценивается здесь теми же функциями `route` и
+    `ipv6`. Допустимы только пути NETDUMP_FILES и `sys/net/ipv6/conf/<интерфейс>/disable_ipv6`.
+    """
+    conf = re.compile(r"sys/net/ipv6/conf/[A-Za-z0-9_.-]{1,15}/disable_ipv6")
+    files: dict[str, list[str]] = {}
+    current: list[str] | None = None
+    for line in text.splitlines(keepends=True):
+        if line.startswith("== "):
+            rel = line[3:].strip()
+            if rel in files or (rel not in NETDUMP_FILES and not conf.fullmatch(rel)):
+                return ["ERROR", "ERROR"]
+            current = files.setdefault(rel, [])
+        elif current is not None:
+            current.append(line)
+        elif line.strip():
+            return ["ERROR", "ERROR"]
+    if "net/route" not in files or "net/dev" not in files:
+        return ["ERROR", "ERROR"]
+    with tempfile.TemporaryDirectory() as root:
+        for rel, lines in files.items():
+            path = os.path.join(root, *rel.split("/"))
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="ascii", errors="replace") as fh:
+                fh.writelines(lines)
+        try:
+            routed = route(root)
+        except (OSError, ValueError, IndexError):
+            routed = "ERROR"
+        return [routed, ipv6(root)]
+
+
 RTF_UP = 0x0001
 RTF_REJECT = 0x0200
 
 
-def route() -> str:
+def route(proc: str = "/proc") -> str:
     """Есть ли рабочий маршрут по умолчанию (IPv4 или IPv6).
 
     Не считаются: маршруты через `lo` и запрещающие (RTF_REJECT) — ядро создаёт `::/0 dev lo` с
     флагом reject даже при отсутствии маршрута по умолчанию.
     """
-    with open("/proc/net/route", encoding="ascii") as fh:
+    with open(f"{proc}/net/route", encoding="ascii") as fh:
         next(fh)
         for line in fh:
             f = line.split()
@@ -186,7 +267,7 @@ def route() -> str:
             if f[0] != "lo" and f[1] == "00000000" and flags & RTF_UP and not flags & RTF_REJECT:
                 return "DEFAULT_ROUTE"
     try:
-        with open("/proc/net/ipv6_route", encoding="ascii") as fh:
+        with open(f"{proc}/net/ipv6_route", encoding="ascii") as fh:
             for line in fh:
                 f = line.split()
                 flags = int(f[8], 16)
@@ -286,6 +367,9 @@ def run(argv: list[str]) -> str | None:
         return http_get(argv[1], int(argv[2]), argv[3])
     if cmd == "name" and n == 2:
         return name(argv[1])
+    if cmd == "proxy" and n in (6, 7):
+        timeout = float(argv[6]) if n > 6 else 10.0
+        return proxy(argv[1], int(argv[2]), argv[3], int(argv[4]), argv[5], timeout)
     if cmd == "route" and n == 1:
         return route()
     if cmd == "ipv6" and n == 1:
@@ -313,6 +397,8 @@ def main(argv: list[str]) -> int:
         serve(int(argv[1]), argv[2])
     elif argv[0] == "batch":
         batch()
+    elif argv[0] == "netdump" and len(argv) == 1:
+        print("\n".join(netdump(sys.stdin.read())))
     else:
         out = run(argv)
         if out is None:

@@ -1,0 +1,26 @@
+## версия, дополнения
+{"version":"2.17.1"}
+
+## API core и network: элементы со словом retr (view, action) — пусто, если настройки нет
+(конец)
+{"TimeoutInSecs":"20"}
+## тайм-аут ZAP по умолчанию
+ok       proxy=200 server_requests=1 elapsed_ms=829
+reset    proxy=502 server_requests=4 elapsed_ms=601
+close    proxy=502 server_requests=4 elapsed_ms=746
+partial  proxy=502 server_requests=1 elapsed_ms=828
+late     proxy=502 server_requests=4 elapsed_ms=8844
+hang     proxy=502 server_requests=4 elapsed_ms=48627
+{"Result":"OK"}
+{"TimeoutInSecs":"4"}
+## T_z = 4 с
+ok       proxy=200 server_requests=1 elapsed_ms=863
+reset    proxy=502 server_requests=4 elapsed_ms=827
+close    proxy=502 server_requests=4 elapsed_ms=575
+partial  proxy=502 server_requests=1 elapsed_ms=1121
+late     proxy=502 server_requests=4 elapsed_ms=8945
+hang     proxy=504 server_requests=1 elapsed_ms=4830
+## журнал ZAP: повторы (класс исключения)
+      6 ZapHttpRequestRetryExec - Recoverable I/O exception (java.net.SocketException)
+     15 ZapHttpRequestRetryExec - Recoverable I/O exception (org.apache.hc.core5.http.NoHttpResponseException)
+left: containers=0 networks=0

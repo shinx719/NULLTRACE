@@ -1,0 +1,149 @@
+{
+  "schema": 1,
+  "case": "same_rule_two_routes",
+  "description": "Одно правило на разных шаблонах — разные находки.",
+  "plan": [
+    {
+      "ordinal": 1,
+      "role": "ROUTE",
+      "route_id": "home",
+      "method": "GET",
+      "path_template": "/",
+      "expected_status": null
+    },
+    {
+      "ordinal": 2,
+      "role": "ROUTE",
+      "route_id": "product",
+      "method": "GET",
+      "path_template": "/products/{id:int}",
+      "expected_status": null
+    },
+    {
+      "ordinal": 3,
+      "role": "ROUTE",
+      "route_id": "product-head",
+      "method": "HEAD",
+      "path_template": "/products/{id:int}",
+      "expected_status": null
+    }
+  ],
+  "input": {
+    "steps": [
+      [
+        1,
+        "GET",
+        "/",
+        200,
+        null
+      ],
+      [
+        2,
+        "GET",
+        "/products/{id:int}",
+        200,
+        null
+      ],
+      [
+        3,
+        "HEAD",
+        "/products/{id:int}",
+        200,
+        null
+      ]
+    ],
+    "findings": [
+      {
+        "step": 1,
+        "r": "10020-1",
+        "pl": 10020,
+        "rk": "MEDIUM",
+        "cf": "MEDIUM",
+        "cwe": 1021
+      },
+      {
+        "step": 2,
+        "r": "10020-1",
+        "pl": 10020,
+        "rk": "MEDIUM",
+        "cf": "MEDIUM",
+        "cwe": 1021
+      }
+    ]
+  },
+  "expected": {
+    "version": "nulltrace-norm/2",
+    "steps": [
+      [
+        1,
+        "ROUTE",
+        "GET",
+        "/",
+        200,
+        null
+      ],
+      [
+        2,
+        "ROUTE",
+        "GET",
+        "/products/{id:int}",
+        200,
+        null
+      ],
+      [
+        3,
+        "ROUTE",
+        "HEAD",
+        "/products/{id:int}",
+        200,
+        null
+      ]
+    ],
+    "findings": [
+      {
+        "fingerprint": "zap:v2:0ca016852f0c19e55949d93d9986aa5812da49047b338c1fb90d8c1ba7af9cbe",
+        "rule_id": "10020-1",
+        "title": "Anti-clickjacking Header",
+        "severity": "MEDIUM",
+        "confidence": "MEDIUM",
+        "cwe_id": 1021,
+        "step": 2,
+        "attributes_consistent": true,
+        "occurrences": [
+          [
+            2,
+            "MEDIUM",
+            "MEDIUM",
+            1021
+          ]
+        ]
+      },
+      {
+        "fingerprint": "zap:v2:ea2df3b4efb4df1dfc3f5fcf29968b99a6e22814d187fe9734f69766749fdf0d",
+        "rule_id": "10020-1",
+        "title": "Anti-clickjacking Header",
+        "severity": "MEDIUM",
+        "confidence": "MEDIUM",
+        "cwe_id": 1021,
+        "step": 1,
+        "attributes_consistent": true,
+        "occurrences": [
+          [
+            1,
+            "MEDIUM",
+            "MEDIUM",
+            1021
+          ]
+        ]
+      }
+    ],
+    "route_metrics": {
+      "http_observations": 3,
+      "unique_endpoints": 3,
+      "findings": 2,
+      "by_severity": {
+        "MEDIUM": 2
+      }
+    }
+  }
+}

@@ -43,6 +43,17 @@
 - [x] После выпуска: `docs/TASKS.md`, `docs/DECISIONS.md`, `docs/REQUIREMENTS.md`, `docs/HANDOFF.md`,
       `KNOWN_LIMITATIONS.md` — отдельный документационный PR.
 
+## D. Выпуск v0.2.0 (T-032)
+
+- [x] Матрица MUST, безопасность, обновление и откат — `ACCEPTANCE_v0.2.0.md`.
+- [x] Пересборка образов, Trivy, pip-audit, npm audit, advisories nginx, SBOM — `SUPPLY_CHAIN.md` §7.
+- [x] Документы: README, CHANGELOG, `RELEASE_NOTES_v0.2.0.md`, `OPERATIONS.md`, `OPERATOR_GUIDE.md`, `DEMO_v0.2.0.md`,
+      `KNOWN_LIMITATIONS.md`.
+- [ ] Ревью архитектора и решение владельца.
+- [ ] Merge PR #21; CI на `main`.
+- [ ] Дата в `CHANGELOG.md` и строка версии в README; тег `v0.2.0`; GitHub Release.
+- [ ] Обновление стабильного стека — отдельное решение, `OPERATIONS.md` §6 (сначала резервная копия и теги образов v0.1.0).
+
 ## C. Повторная проверка перед следующим выпуском
 
 1. Пересобрать образы (`--pull`, обновления ОС при сборке) и повторить сканирование Trivy, pip-audit, npm audit;

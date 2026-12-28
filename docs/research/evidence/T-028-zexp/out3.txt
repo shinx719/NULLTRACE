@@ -1,0 +1,16 @@
+zap=172.20.0.1 srv=172.20.0.2
+api core/view/version -> 200 20B {"version":"2.17.1"}
+## E9. HEAD, вложенные пути и порядок id
+proxy http://172.20.0.2:8080/h1 -> ('HTTP/1.1 200 OK', 114, 0.09)
+proxy http://172.20.0.2:8080/h2/x/y -> ('HTTP/1.1 200 OK', 112, 0.02)
+proxy http://172.20.0.2:8080/h3 -> ('HTTP/1.1 200 OK', 114, 0.02)
+proxy http://172.20.0.2:8080/h2/x/z -> ('HTTP/1.1 200 OK', 114, 0.02)
+messages reply 2383B
+  id=1 type=1 req='GET http://172.20.0.2:8080/h1 HTTP/1.1' ['Host: 172.20.0.2:8080'] res='HTTP/1.1 200 OK' rtt=51 resBodyLen=2 keys=['cookieParams', 'id', 'note', 'requestBody', 'requestHeader', 'resp
+  id=2 type=0 req='GET http://172.20.0.2:8080 HTTP/1.1' ['Host: 172.20.0.2:8080'] res='HTTP/1.0 0' rtt=0 resBodyLen=0 keys=['cookieParams', 'id', 'note', 'requestBody', 'requestHeader', 'responseBody'
+  id=3 type=1 req='HEAD http://172.20.0.2:8080/h2/x/y HTTP/1.1' ['Host: 172.20.0.2:8080'] res='HTTP/1.1 200 OK' rtt=3 resBodyLen=0 keys=['cookieParams', 'id', 'note', 'requestBody', 'requestHeader', '
+  id=4 type=0 req='GET http://172.20.0.2:8080/h2 HTTP/1.1' ['Host: 172.20.0.2:8080'] res='HTTP/1.0 0' rtt=0 resBodyLen=0 keys=['cookieParams', 'id', 'note', 'requestBody', 'requestHeader', 'responseBo
+  id=5 type=0 req='GET http://172.20.0.2:8080/h2/x HTTP/1.1' ['Host: 172.20.0.2:8080'] res='HTTP/1.0 0' rtt=0 resBodyLen=0 keys=['cookieParams', 'id', 'note', 'requestBody', 'requestHeader', 'response
+  id=6 type=1 req='GET http://172.20.0.2:8080/h3 HTTP/1.1' ['Host: 172.20.0.2:8080'] res='HTTP/1.1 200 OK' rtt=2 resBodyLen=2 keys=['cookieParams', 'id', 'note', 'requestBody', 'requestHeader', 'respo
+  id=7 type=1 req='GET http://172.20.0.2:8080/h2/x/z HTTP/1.1' ['Host: 172.20.0.2:8080'] res='HTTP/1.1 200 OK' rtt=3 resBodyLen=2 keys=['cookieParams', 'id', 'note', 'requestBody', 'requestHeader', 'r
+DONE

@@ -41,7 +41,7 @@ import {
 } from "../utils/format";
 
 const PAGE = 25;
-const TABS = ["findings", "endpoints"] as const;
+const TABS = ["findings", "endpoints", "service"] as const;
 const VIEWS = ["all", "BASELINE_ONLY", "CANDIDATE_ONLY", "COMMON", "changed"] as const;
 type View = (typeof VIEWS)[number];
 
@@ -70,6 +70,12 @@ export function ComparisonDetailPage() {
       />
       {existing && <Callout testId="comparison-existing">{t.comparisons.existing}</Callout>}
       <InterpretationNotice notice={c.notice} />
+      {c.notices.map((n) => (
+        <Callout key={n.code} tone="warning" testId="comparison-notice">
+          {t.comparisons.notices[n.code] ?? t.req027.unknownNotice}{" "}
+          <span className="mono text-xs text-amber-200/70">{n.code}</span>
+        </Callout>
+      ))}
       <Panel testId="comparison-header">
         <div className="grid items-center gap-4 lg:grid-cols-[1fr_auto_1fr]">
           <AuditRefCard role={t.comparisons.baseline} audit={c.baseline} />
@@ -104,7 +110,7 @@ export function ComparisonDetailPage() {
         <ReportActions kind="comparison" id={c.id} />
       </Panel>
       <Metrics c={c} />
-      <Details comparisonId={c.id} />
+      <Details comparisonId={c.id} serviceCount={c.service_endpoints} />
     </>
   );
 }
@@ -129,6 +135,11 @@ function AuditRefCard({ role, audit }: { role: string; audit: AuditRef }) {
           {shortId(audit.id)}
         </Link>
       </div>
+      {audit.session_state && (
+        <p className="mt-1 text-xs text-slate-400">
+          {t.audits.session}: {t.enums.sessionState[audit.session_state]}
+        </p>
+      )}
     </div>
   );
 }
@@ -320,7 +331,7 @@ function Metrics({ c }: { c: Comparison }) {
   );
 }
 
-function Details({ comparisonId }: { comparisonId: string }) {
+function Details({ comparisonId, serviceCount }: { comparisonId: string; serviceCount: number }) {
   const { getOne, getOffset, getAll, update } = useSearchState();
   const tab = getOne("tab", TABS, "findings");
   const view = getOne("view", VIEWS, "all");
@@ -344,6 +355,7 @@ function Details({ comparisonId }: { comparisonId: string }) {
         options={[
           { value: "findings", label: t.comparisons.tabFindings },
           { value: "endpoints", label: t.comparisons.tabEndpoints },
+          ...(serviceCount > 0 ? [{ value: "service" as const, label: t.results.tabService }] : []),
         ]}
       />
       <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
@@ -390,6 +402,13 @@ function Details({ comparisonId }: { comparisonId: string }) {
           offset={offset}
           onOffset={(o) => update({ offset: String(o) })}
         />
+      ) : tab === "service" ? (
+        <div className="space-y-4" data-testid="cmp-service">
+          <Callout>{t.results.serviceHelp}</Callout>
+          {/* Служебных endpoints и находок заведомо меньше страницы: смещение не нужно. */}
+          <EndpointDiffs id={comparisonId} view={view} offset={0} service />
+          <FindingDiffs id={comparisonId} view={view} severity={[]} offset={0} service />
+        </div>
       ) : (
         <FindingDiffs
           id={comparisonId}
@@ -407,16 +426,18 @@ function EndpointDiffs({
   id,
   view,
   offset,
-  onOffset,
+  onOffset = () => undefined,
+  service = false,
 }: {
   id: string;
   view: View;
   offset: number;
-  onOffset: (o: number) => void;
+  onOffset?: (o: number) => void;
+  service?: boolean;
 }) {
   const q = viewQuery(view);
-  const page = useApiQuery(`cmp-endpoints:${id}?v=${view}&o=${offset}`, (s) =>
-    api.comparisonEndpoints(id, { limit: PAGE, offset, ...q }, s),
+  const page = useApiQuery(`cmp-endpoints:${id}?v=${view}&o=${offset}&svc=${service}`, (s) =>
+    api.comparisonEndpoints(id, { limit: PAGE, offset, ...q, ...(service && { service }) }, s),
   );
   return (
     <div className="space-y-3" data-testid="cmp-endpoints">
@@ -508,18 +529,25 @@ function FindingDiffs({
   view,
   severity,
   offset,
-  onOffset,
+  onOffset = () => undefined,
+  service = false,
 }: {
   id: string;
   view: View;
   severity: (typeof SEVERITIES)[number][];
   offset: number;
-  onOffset: (o: number) => void;
+  onOffset?: (o: number) => void;
+  service?: boolean;
 }) {
   const q = viewQuery(view);
   const page = useApiQuery(
-    `cmp-findings:${id}?v=${view}&s=${severity.join(",")}&o=${offset}`,
-    (s) => api.comparisonFindings(id, { limit: PAGE, offset, severity, ...q }, s),
+    `cmp-findings:${id}?v=${view}&s=${severity.join(",")}&o=${offset}&svc=${service}`,
+    (s) =>
+      api.comparisonFindings(
+        id,
+        { limit: PAGE, offset, severity, ...q, ...(service && { service }) },
+        s,
+      ),
   );
   return (
     <div className="space-y-3" data-testid="cmp-findings">

@@ -1,0 +1,123 @@
+{
+  "schema": 1,
+  "case": "unknown_rule",
+  "description": "Правило вне каталога: заголовок по идентификатору.",
+  "plan": [
+    {
+      "ordinal": 1,
+      "role": "ROUTE",
+      "route_id": "home",
+      "method": "GET",
+      "path_template": "/",
+      "expected_status": null
+    },
+    {
+      "ordinal": 2,
+      "role": "ROUTE",
+      "route_id": "product",
+      "method": "GET",
+      "path_template": "/products/{id:int}",
+      "expected_status": null
+    },
+    {
+      "ordinal": 3,
+      "role": "ROUTE",
+      "route_id": "product-head",
+      "method": "HEAD",
+      "path_template": "/products/{id:int}",
+      "expected_status": null
+    }
+  ],
+  "input": {
+    "steps": [
+      [
+        1,
+        "GET",
+        "/",
+        200,
+        null
+      ],
+      [
+        2,
+        "GET",
+        "/products/{id:int}",
+        200,
+        null
+      ],
+      [
+        3,
+        "HEAD",
+        "/products/{id:int}",
+        200,
+        null
+      ]
+    ],
+    "findings": [
+      {
+        "step": 1,
+        "r": "99999",
+        "pl": 99999,
+        "rk": "INFO",
+        "cf": "LOW",
+        "cwe": null
+      }
+    ]
+  },
+  "expected": {
+    "version": "nulltrace-norm/2",
+    "steps": [
+      [
+        1,
+        "ROUTE",
+        "GET",
+        "/",
+        200,
+        null
+      ],
+      [
+        2,
+        "ROUTE",
+        "GET",
+        "/products/{id:int}",
+        200,
+        null
+      ],
+      [
+        3,
+        "ROUTE",
+        "HEAD",
+        "/products/{id:int}",
+        200,
+        null
+      ]
+    ],
+    "findings": [
+      {
+        "fingerprint": "zap:v2:31361ea74b1fe4099b3ec5eee2e55d1528fd31faeaf694d723305ce8fee2801d",
+        "rule_id": "99999",
+        "title": "ZAP passive rule 99999",
+        "severity": "INFO",
+        "confidence": "LOW",
+        "cwe_id": null,
+        "step": 1,
+        "attributes_consistent": true,
+        "occurrences": [
+          [
+            1,
+            "INFO",
+            "LOW",
+            null
+          ]
+        ]
+      }
+    ],
+    "route_metrics": {
+      "http_observations": 3,
+      "unique_endpoints": 3,
+      "findings": 1,
+      "by_severity": {
+        "INFO": 1
+      }
+    }
+  }
+}

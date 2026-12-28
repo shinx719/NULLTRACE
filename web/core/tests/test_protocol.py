@@ -94,6 +94,15 @@ MAX_REPLIES: dict[str, dict[str, Any]] = {
         "stand_id": "s" * 32,
         "capacity_left": p.MAX_RECORDS,
     },
+    "quiesced": {"quiesced": True},  # T-028 ZAP-09
+    "seal_pending": {  # T-028 GATE-I02
+        "pending": {
+            k: "s" * 32
+            if rx is p.ID_RE
+            else (str(AUDIT) if rx is p.UUID_RE else "sha256:" + "f" * 64)
+            for k, rx in p.SEAL_BINDING.items()
+        }
+    },
     "admit": {"admitted": False, "reason": "AREA_UNCONFIRMED", "ticket_id": TICKET},
     "submit": {
         "audit_id": str(AUDIT),
@@ -104,6 +113,7 @@ MAX_REPLIES: dict[str, dict[str, Any]] = {
     },
     "status": {"audit_id": str(AUDIT), "state": "STOPPING"},
     "stop": {"audit_id": str(AUDIT), "state": "STOPPED", "tombstone": True},
+    "revoke": {"audit_id": str(AUDIT), "state": "STOPPED", "tombstone": True},
     "result": {
         "audit_id": str(AUDIT),
         "state": "FAILED",
@@ -111,8 +121,26 @@ MAX_REPLIES: dict[str, dict[str, Any]] = {
         "error_code": "AREA_CHANGED",
         "steps_total": p.MAX_STEPS,
         "steps_done": p.MAX_STEPS,
+        "observations": None,  # ред. 4 §3: не COMPLETED — null
+        "session_state": None,
     },
 }
+
+
+def summary(steps: int = 5, **changes: Any) -> dict[str, Any]:
+    """`result.observations` при COMPLETED (ред. 4 §8.1)."""
+    out: dict[str, Any] = {
+        "format": "nulltrace-obs/1",
+        "plan_digest": "sha256:" + "b" * 64,
+        "engine_version": "web-executor-0.2.0",
+        "zap_version": "2.17.1",
+        "steps": steps,
+        "findings": 0,
+        "pages": 1,
+        "digest": DIGEST,
+    }
+    out.update(changes)
+    return out
 
 
 @pytest.mark.parametrize("op", sorted(MAX_REPLIES))
@@ -144,8 +172,17 @@ def test_error_reply_carries_instance() -> None:
         b'{"v":1,"op":"ping"}\n',
         b'{"v":2.0,"op":"ping"}\n',
         b'{"v":2,"op":"ping","url":"http://x"}\n',  # неизвестное поле (URL в протоколе нет)
-        b'{"v":2,"op":"observations","audit_id":"' + str(AUDIT).encode() + b'","page":0}\n',
+        b'{"v":2,"op":"observations","audit_id":"' + str(AUDIT).encode() + b'","page":64}\n',
+        b'{"v":2,"op":"observations","audit_id":"' + str(AUDIT).encode() + b'","page":true}\n',
+        b'{"v":2,"op":"observations","audit_id":"' + str(AUDIT).encode() + b'","page":-1}\n',
+        b'{"v":2,"op":"observations","audit_id":"' + str(AUDIT).encode() + b'"}\n',
+        b'{"v":2,"op":"observations","instance":"'
+        + str(INSTANCE).encode()
+        + b'","audit_id":"'
+        + str(AUDIT).encode()
+        + b'","page":0}\n',
         b'{"v":2,"op":"shell"}\n',
+        b'{"v":2,"op":"quiesced","instance":"' + str(INSTANCE).encode() + b'"}\n',
         b'{"v":2,"op":"ping"}',  # без `\n`
         b'{"v":2,"op":"ping"}\n{"v":2,"op":"ping"}\n',  # два сообщения
         b'\xff{"v":2,"op":"ping"}\n',
@@ -187,7 +224,7 @@ def test_invalid_jobs_rejected(changes: dict[str, Any]) -> None:
 
 
 def test_addressed_ops_require_instance() -> None:
-    for op in ("status", "stop", "result"):
+    for op in ("status", "stop", "revoke", "result"):
         req = p.Addressed(op, INSTANCE, AUDIT)
         assert p.decode_request(p.encode_request(req)) == req
         with pytest.raises(p.ProtocolError):
@@ -235,6 +272,9 @@ def reply(op: str, **changes: Any) -> bytes:
         ("result", {"steps_done": p.MAX_STEPS + 1}),
         ("status", {"state": "DONE"}),
         ("status", {"extra": 1}),
+        ("quiesced", {"quiesced": 1}),
+        ("quiesced", {"quiesced": None}),
+        ("quiesced", {"available": True}),
     ],
 )
 def test_inconsistent_replies_rejected(op: str, changes: dict[str, Any]) -> None:
@@ -251,7 +291,13 @@ def test_valid_submit_variants() -> None:
 
 def test_unknown_result_and_error_codes() -> None:
     unknown = reply(
-        "result", state="UNKNOWN", outcome=None, error_code=None, steps_total=0, steps_done=0
+        "result",
+        state="UNKNOWN",
+        outcome=None,
+        error_code=None,
+        steps_total=0,
+        steps_done=0,
+        observations=None,
     )
     assert p.decode_reply("result", unknown, AUDIT).fields["state"] == "UNKNOWN"
     bad = frame({"v": 2, "ok": False, "instance": str(INSTANCE), "error": "PWNED"})
@@ -341,6 +387,8 @@ def test_excessive_nesting_is_rejected_and_codec_stays_usable() -> None:
             p.decode_reply("stop", raw, AUDIT)
     # после некорректных сообщений кодек обрабатывает следующие без изменений
     assert p.decode_request(p.encode_request(p.Ping())) == p.Ping()
+    assert p.decode_request(p.encode_request(p.Quiesced())) == p.Quiesced()  # ZAP-09
+    assert p.decode_request(p.encode_request(p.SealPending())) == p.SealPending()  # GATE-I02
     assert p.decode_reply("stop", reply("stop"), AUDIT).fields["state"] == "STOPPED"
 
 
@@ -393,6 +441,7 @@ def test_completed_requires_all_steps(total: int, done: int) -> None:
         error_code=None,
         steps_total=total,
         steps_done=done,
+        observations=summary(max(total, 1)),
     )
     with pytest.raises(p.ReplyError):
         p.decode_reply("result", raw, AUDIT)
@@ -403,6 +452,7 @@ def test_completed_requires_all_steps(total: int, done: int) -> None:
         error_code=None,
         steps_total=5,
         steps_done=5,
+        observations=summary(5),
     )
     assert p.decode_reply("result", ok, AUDIT).ok
 

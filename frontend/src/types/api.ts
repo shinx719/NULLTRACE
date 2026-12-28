@@ -20,6 +20,10 @@ export type ResponseClass = (typeof RESPONSE_CLASSES)[number];
 export const DIFF_GROUPS = ["BASELINE_ONLY", "CANDIDATE_ONLY", "COMMON"] as const;
 export type DiffGroup = (typeof DIFF_GROUPS)[number];
 
+export type TargetType = "TRAINING_LAB" | "WEB_APPLICATION";
+export type ScopeStatus = "DRAFT" | "APPROVED" | "REVOKED";
+export type SessionState = "NOT_OPENED" | "TERMINATED" | "NOT_TERMINATED";
+
 export type HttpMethod =
   "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE" | "OPTIONS" | "TRACE" | "CONNECT";
 
@@ -48,9 +52,47 @@ export interface LabProfile {
 export interface Target {
   id: string;
   name: string;
-  lab_profile_id: string;
+  /** null — веб-цель (у неё задан `stand_id`). */
+  lab_profile_id: string | null;
   enabled: boolean;
   created_at: string;
+  target_type: TargetType;
+  stand_id: string | null;
+}
+
+export interface ScopeRoute {
+  route_id: string;
+  method: HttpMethod;
+  path_template: string;
+}
+
+export interface WebStand {
+  stand_id: string;
+  display_name: string;
+  manifest_digest: string;
+  routes: ScopeRoute[];
+  auth_supported: boolean;
+}
+
+export interface Revision {
+  id: string;
+  target_id: string;
+  revision_no: number;
+  status: ScopeStatus;
+  manifest_digest: string;
+  declared_at: string;
+  approved_at: string | null;
+  revoked_at: string | null;
+  routes: ScopeRoute[];
+}
+
+export interface AuthProfile {
+  id: string;
+  target_id: string;
+  manifest_digest: string;
+  auth_kind: string;
+  /** Имя слота на стороне исполнителя; значений секретов в API нет. */
+  secret_slot: string;
 }
 
 export interface Audit {
@@ -64,6 +106,8 @@ export interface Audit {
   engine_version: string | null;
   scenario_version: string | null;
   error_code: string | null;
+  /** Только GRAY_BOX веб-аудита после итога; иначе null. */
+  session_state: SessionState | null;
   cancel_requested?: boolean;
 }
 
@@ -81,6 +125,9 @@ export interface ResultSummary {
   findings_by_severity: Partial<Record<Severity, number>>;
   findings_by_confidence: Partial<Record<Confidence, number>>;
   unique_rules: number;
+  /** Шаги AUTH_* веб-аудита: в показатели выше не входят. */
+  service_endpoints: number;
+  service_findings: number;
 }
 
 export interface EndpointResult {
@@ -125,6 +172,8 @@ export interface AuditRef {
   engine_version: string | null;
   scenario_version: string | null;
   normalization_version: string | null;
+  session_state: SessionState | null;
+  scope_revoked: boolean;
 }
 
 export interface SetMetrics {
@@ -187,6 +236,9 @@ export interface Comparison extends ComparisonListItem {
     unique_rules: SetMetrics;
   };
   notice: Notice;
+  notices: Notice[];
+  service_endpoints: number;
+  service_findings: number;
 }
 
 export interface EndpointSide {

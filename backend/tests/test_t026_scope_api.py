@@ -138,7 +138,7 @@ def test_web_stands_listing_has_no_origin_or_values(db_url: str, manifests: Path
     stands = client.get("/v1/web-stands").json()
     assert [s["stand_id"] for s in stands] == ["catalog", "helpdesk"]
     assert {s["stand_id"]: s["auth_supported"] for s in stands} == {
-        "catalog": False,
+        "catalog": True,
         "helpdesk": True,
     }
     text = json.dumps(stands)
@@ -180,8 +180,9 @@ def test_register_web_target_creates_draft_revision(db_url: str, manifests: Path
     registry = ManifestRegistry.from_directory(manifests)
     catalog = registry.get("catalog")
     assert catalog is not None and rev["manifest_digest"] == catalog.digest
-    # У стенда без аутентификации профиля нет; у helpdesk — один профиль со слотом из манифеста.
-    assert client.get(f"/v1/targets/{target['id']}/auth-profiles").json() == []
+    # У цели — один профиль со слотом из манифеста своего стенда.
+    (own,) = client.get(f"/v1/targets/{target['id']}/auth-profiles").json()
+    assert own["secret_slot"] == "catalog-session"  # noqa: S105
     hd = register(client, "helpdesk", HELPDESK_ROUTES)
     (profile,) = client.get(f"/v1/targets/{hd['id']}/auth-profiles").json()
     # Имя слота у исполнителя, не секрет.
@@ -411,8 +412,12 @@ def test_black_box_plan_routes_only(db_url: str, manifests: Path, web: FakeWebEx
 def test_gray_box_plan_and_auth_profile_rules(
     db_url: str, manifests: Path, web: FakeWebExecutor
 ) -> None:
+    doc = json.loads((manifests / "catalog.json").read_text(encoding="utf-8"))
+    doc["auth"] = None  # стенд без тестовой сессии
+    (manifests / "catalog.json").write_text(json.dumps(doc), encoding="utf-8")
     client = client_for(db_url, manifests, web)
     catalog, _ = approved_target(client)
+    assert client.get(f"/v1/targets/{catalog['id']}/auth-profiles").json() == []
     assert_error(create_audit(client, catalog["id"], "GRAY_BOX"), 422, "AUTH_NOT_SUPPORTED")
 
     hd, _ = approved_target(client, "helpdesk", HELPDESK_ROUTES)
@@ -503,9 +508,8 @@ def test_web_job_contains_only_templates(
     assert not any(f"'{v}'" in text for r in doc["routes"] for v in r["params"].values())
     web.finish.set()
     assert service_of(client.app).runner.wait_idle(5)  # type: ignore[arg-type]
-    # Приём результатов веб-аудита — T-028/T-029: успешный итог не принимается, данных нет.
     done = client.get(f"/v1/audits/{audit['id']}").json()
-    assert (done["status"], done["error_code"]) == ("FAILED", "EXECUTOR_ERROR")
+    assert (done["status"], done["error_code"]) == ("COMPLETED", None)
     assert done["scenario_version"] == "web-policy/1"
 
 
@@ -646,3 +650,18 @@ def test_input_values_not_logged_or_echoed(
         assert r.status_code == 422
         assert marker not in r.text
     assert marker not in caplog.text
+
+
+def test_seal_budget_extends_web_audit_timeout(
+    db_url: str, manifests: Path, web: FakeWebExecutor
+) -> None:
+    """T-028 §28.7.14: срок аудита web = срок прогона + S_seal (120 с из `area-seal/1`)."""
+    client = client_for(db_url, manifests, web)
+    runner = service_of(client.app)._runner  # type: ignore[arg-type]
+    assert (runner._timeout_s, runner._web_seal_s) == (30.0, 120.0)
+    runner._timeout_s, runner._web_seal_s = 0.05, 1.0
+    target, _ = approved_target(client)
+    audit = create_audit(client, target["id"]).json()
+    assert client.post(f"/v1/audits/{audit['id']}/start").status_code == 202
+    assert not web.stop_seen.wait(0.5)  # срок прогона истёк, бюджет печати — нет
+    assert web.stop_seen.wait(5)

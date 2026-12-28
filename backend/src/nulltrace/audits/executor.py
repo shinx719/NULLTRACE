@@ -11,7 +11,8 @@
   периодически проверять `stop.is_set()` и при запросе остановки прекратить работу.
   **Возврат из `execute` — подтверждение остановки**: после него исполнитель не работает
   по этому заданию;
-- остановка — `stop.set()` (выставляет runner при отмене или тайм-ауте);
+- остановка — `stop.set()` (выставляет runner при отмене или тайм-ауте); отзыв области —
+  `StopSignal.revoke()`: новых запросов к стенду нет, включая выход из тестовой сессии (T-030);
 - `stop_grace_s` — ограниченное время (с), за которое исполнитель обязан подтвердить остановку
   после запроса; используется при завершении приложения (shutdown);
 - `confirm_not_running(audit_id)` — подтверждение, что задание аудита не выполняется
@@ -32,8 +33,18 @@ import uuid
 from dataclasses import dataclass
 from typing import Protocol, runtime_checkable
 
+from nulltrace_webcore import observations as obs
+
 from nulltrace.core.errors import ErrorCode
-from nulltrace.db.models import AuditMode, Confidence, HttpMethod, Severity
+from nulltrace.db.models import (
+    AuditMode,
+    Confidence,
+    HttpMethod,
+    PlanStepRole,
+    RedirectScope,
+    SessionState,
+    Severity,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -63,6 +74,19 @@ class ObservedEndpoint:
 
 
 @dataclass(frozen=True, slots=True)
+class StepEndpoint(ObservedEndpoint):
+    """Наблюдение шага плана веб-аудита (T-029): `path` — шаблон маршрута, не конкретный путь.
+
+    `ordinal` однозначно связывает наблюдение с `AuditPlanStep`, в том числе при совпадении метода и
+    шаблона у шагов разных ролей.
+    """
+
+    ordinal: int
+    role: PlanStepRole
+    redirect: RedirectScope | None
+
+
+@dataclass(frozen=True, slots=True)
 class ObservedFinding:
     """Находка пассивного анализа: идентификатор правила, уровни и endpoint — без текста движка."""
 
@@ -82,11 +106,30 @@ class Observations:
 
 
 @dataclass(frozen=True, slots=True)
+class WebSnapshot:
+    """Снимок наблюдений веб-аудита, проверенный адаптером (T-028 ред. 4 §6, §8); `format` —
+    `nulltrace-obs/1` у BLACK_BOX, `nulltrace-obs/2` у GRAY_BOX (T-030).
+
+    `items` — канонические элементы (шаги, затем находки): только шаблоны, `route_id`, коды и
+    перечисления. `digest` связывает их с аудитом, планом и версиями движков.
+    """
+
+    plan_digest: str
+    engine_version: str
+    zap_version: str
+    digest: str
+    items: tuple[bytes, ...]
+    format: str = obs.FORMAT
+
+
+@dataclass(frozen=True, slots=True)
 class ExecutionResult:
     outcome: ExecutionOutcome
     engine_version: str
     error_code: ErrorCode | None = None
-    observations: Observations | None = None  # только при COMPLETED с движком анализа
+    # Только при COMPLETED с движком анализа; веб-исполнитель возвращает WebSnapshot (T-029).
+    observations: Observations | WebSnapshot | None = None
+    session_state: SessionState | None = None  # веб-аудит GRAY_BOX; None — неизвестно
 
 
 @runtime_checkable

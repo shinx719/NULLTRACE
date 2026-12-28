@@ -1,5 +1,5 @@
 # Искусственное ослабление (положительный контроль area-check): сеть не internal, режим шлюза по умолчанию.
 networks:
-  area:
+  stand-net:
     internal: false
     driver_opts: !reset {}

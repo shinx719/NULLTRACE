@@ -1,0 +1,5 @@
+zap=172.20.0.1 srv=172.20.0.2
+api core/view/version -> 200 20B {"version":"2.17.1"}
+## E19. Прокси к достижимой не-HTTP «канарейке» (маркер и закрытие)
+status b'HTTP/1.1 502 Bad Gateway' len 5045 marker True
+DONE

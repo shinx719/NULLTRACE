@@ -1,0 +1,7 @@
+# Ослабление для area-check selftest (T-028 §28.7.1): web-zap подключён к stand-net — путь web-zap → стенд в обход
+# gate. Ожидается отказ структурной проверки (членство сетей — точно по §28.7.1).
+services:
+  zap-proxy:
+    networks:
+      stand-net:
+        ipv4_address: 10.231.40.20

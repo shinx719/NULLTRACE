@@ -24,6 +24,11 @@ EXPECTED_TABLES = {
     "authentication_profile",
     "audit_plan",
     "audit_plan_step",
+    # T-029 (миграция 0005): снимок наблюдений веб-аудита и наблюдения шагов плана.
+    "web_observation_snapshot",
+    "web_step_observation",
+    # T-030 (миграция 0006): состояние тестовой сессии GRAY_BOX.
+    "web_session_outcome",
     "alembic_version",
 }
 

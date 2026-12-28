@@ -6,6 +6,7 @@ REQ-027: разность множеств — «наблюдается толь
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import datetime
 
 from nulltrace.analysis.comparison_schemas import (
@@ -13,8 +14,22 @@ from nulltrace.analysis.comparison_schemas import (
     ABSENCE_NOTICE_MESSAGE,
     DiffGroup,
 )
-from nulltrace.db.models import AuditMode, AuditStatus, Confidence, Severity
-from nulltrace.reports.report_schemas import Notice
+from nulltrace.db.models import (
+    AuditMode,
+    AuditStatus,
+    Confidence,
+    PlanStepRole,
+    SessionState,
+    Severity,
+)
+from nulltrace.reports.report_schemas import (
+    AuditInfo,
+    Notice,
+    ScopeInfo,
+    TargetInfo,
+    WebAuditInfo,
+    WebTargetInfo,
+)
 
 BRAND = "NULLTRACE"
 TAGLINE = "Detect. Analyze. Secure."
@@ -126,6 +141,112 @@ JACCARD_DEFINITION = (
     "J(B, C) = |B ∩ C| / |B ∪ C| (1 — множества совпадают; при двух пустых множествах J = 1). "
     "Δ = (|C| − |B|) / |B|; при |B| = 0 и |C| > 0 значение не определено."
 )
+
+
+# --- веб-аудиты (nulltrace-report/2, T-031) -------------------------------------------------------
+
+WEB_PASSIVE_NOTICE = Notice(
+    code=PASSIVE_NOTICE.code,
+    message=(
+        "Отчёт основан на пассивном анализе HTTP-трафика утверждённых маршрутов собственного "
+        "тестового стенда в изолированной области. Пассивная находка — признак в ответе "
+        "приложения, а не доказанная эксплуатируемая уязвимость. Активные проверки не "
+        "выполнялись; покрытие ограничено планом аудита."
+    ),
+)
+WEB_MODE_PURPOSE = {
+    AuditMode.BLACK_BOX: MODE_PURPOSE[AuditMode.BLACK_BOX],
+    AuditMode.GRAY_BOX: (
+        "Gray Box — анализ с тестовой сессией стенда: один вход, проверка сессии, маршруты "
+        "области, выход и контроль завершения. Учётные данные, cookies и тела запросов в отчёт "
+        "не попадают."
+    ),
+}
+WEB_METHODOLOGY = (
+    "Аудит выполнен в изолированной области оценки NULLTRACE по неизменяемому плану: маршруты "
+    "утверждённой ревизии области, каждый запрошен ровно один раз. HTTP-трафик проанализирован "
+    "пассивными правилами OWASP ZAP; активные проверки и атаки не выполнялись. Пути приведены "
+    "шаблонами маршрутов, значения параметров не сохраняются. Одна логическая находка "
+    "соответствует одному fingerprint (правило + метод + шаблон), её варианты — уникальные "
+    "сочетания кода ответа, severity, confidence и CWE."
+)
+WEB_COVERAGE_LIMITS = (
+    "Ограничения покрытия: анализируются только маршруты утверждённой области; остальные "
+    "страницы приложения не запрашивались. Пассивные правила не подтверждают "
+    "эксплуатируемость. Результат зависит от режима аудита (уровня доступа) и может "
+    "различаться между запусками."
+)
+WEB_COMPARISON_METHOD = (
+    "Сравниваются сохранённые результаты двух завершённых аудитов одной веб-цели с одинаковыми "
+    "манифестом стенда, набором маршрутов, политикой, движком и нормализацией. Новый аудит не "
+    "запускается. Находки сопоставляются по fingerprint, endpoints — по методу и шаблону. "
+    "Метрики считаются только по маршрутам области; служебные действия аутентификации показаны "
+    "отдельно. Направление сравнения: baseline → candidate."
+)
+SERVICE_INTRO = (
+    "Запросы входа, проверки сессии, выхода и контроля завершения. В метрики отчёта не входят; "
+    "успешный вход находкой не является."
+)
+ROLE = {
+    PlanStepRole.ROUTE: "маршрут",
+    PlanStepRole.AUTH_LOGIN: "вход",
+    PlanStepRole.AUTH_VERIFY: "проверка сессии",
+    PlanStepRole.AUTH_LOGOUT: "выход",
+    PlanStepRole.AUTH_POST_LOGOUT_VERIFY: "контроль завершения",
+}
+SESSION = {
+    SessionState.TERMINATED: "завершена, подтверждено контрольным запросом",
+    SessionState.NOT_TERMINATED: "завершение не доказано",
+    SessionState.NOT_OPENED: "не открывалась",
+}
+
+
+@dataclass(frozen=True, slots=True)
+class Wording:
+    """Формулировки по типу цели; структура разделов общая."""
+
+    passive: Notice
+    methodology: str
+    coverage_limits: str
+    comparison_method: str
+    mode_purpose: dict[AuditMode, str]
+
+
+LAB_WORDING = Wording(PASSIVE_NOTICE, METHODOLOGY, COVERAGE_LIMITS, COMPARISON_METHOD, MODE_PURPOSE)
+WEB_WORDING = Wording(
+    WEB_PASSIVE_NOTICE,
+    WEB_METHODOLOGY,
+    WEB_COVERAGE_LIMITS,
+    WEB_COMPARISON_METHOD,
+    WEB_MODE_PURPOSE,
+)
+
+
+def wording(target: TargetInfo | WebTargetInfo) -> Wording:
+    return WEB_WORDING if isinstance(target, WebTargetInfo) else LAB_WORDING
+
+
+def target_rows(target: TargetInfo | WebTargetInfo) -> list[tuple[str, str]]:
+    """Две строки обложки: название цели и профиль или стенд (моноширинно — вторая)."""
+    if isinstance(target, WebTargetInfo):
+        return [("Веб-цель", target.name), ("Стенд", target.stand_id)]
+    return [("Учебная цель", target.name), ("Учебный профиль", target.lab_profile_id)]
+
+
+def session_rows(audit: AuditInfo, prefix: str = "") -> list[tuple[str, str]]:
+    if not isinstance(audit, WebAuditInfo) or audit.session_state is None:
+        return []
+    return [(f"{prefix}Тестовая сессия", SESSION[audit.session_state])]
+
+
+def scope_rows(scope: ScopeInfo) -> list[tuple[str, str]]:
+    return [
+        ("Ревизия области", f"№ {scope.revision_no}{' (отозвана)' if scope.revoked else ''}"),
+        ("Политика", scope.policy_version),
+        ("Digest манифеста", scope.manifest_digest),
+        ("Digest набора маршрутов", scope.route_set_digest),
+        ("Digest плана", scope.plan_digest),
+    ]
 
 
 def fmt_dt(value: datetime | None) -> str:

@@ -1,0 +1,165 @@
+{
+ "schema": 1,
+ "description": "GRAY → GRAY: у общей находки H меняется severity; сессия во втором аудите не завершена (контроль 200 вместо 401) — меняются коды служебного GET /account, метрики маршрутов не меняются.",
+ "baseline": {
+  "steps": [
+   [
+    1,
+    "AUTH_LOGIN",
+    "POST",
+    "/login",
+    303
+   ],
+   [
+    2,
+    "AUTH_VERIFY",
+    "GET",
+    "/account",
+    200
+   ],
+   [
+    3,
+    "ROUTE",
+    "GET",
+    "/",
+    200
+   ],
+   [
+    4,
+    "AUTH_LOGOUT",
+    "POST",
+    "/logout",
+    303
+   ],
+   [
+    5,
+    "AUTH_POST_LOGOUT_VERIFY",
+    "GET",
+    "/account",
+    401
+   ]
+  ],
+  "findings": [
+   {
+    "fp": "H",
+    "rule": "10021",
+    "sev": "LOW",
+    "step": 3,
+    "variants": [
+     [
+      3,
+      "LOW"
+     ]
+    ]
+   }
+  ]
+ },
+ "candidate": {
+  "steps": [
+   [
+    1,
+    "AUTH_LOGIN",
+    "POST",
+    "/login",
+    303
+   ],
+   [
+    2,
+    "AUTH_VERIFY",
+    "GET",
+    "/account",
+    200
+   ],
+   [
+    3,
+    "ROUTE",
+    "GET",
+    "/",
+    200
+   ],
+   [
+    4,
+    "AUTH_LOGOUT",
+    "POST",
+    "/logout",
+    303
+   ],
+   [
+    5,
+    "AUTH_POST_LOGOUT_VERIFY",
+    "GET",
+    "/account",
+    200
+   ]
+  ],
+  "findings": [
+   {
+    "fp": "H",
+    "rule": "10021",
+    "sev": "MEDIUM",
+    "step": 3,
+    "variants": [
+     [
+      3,
+      "MEDIUM"
+     ]
+    ]
+   }
+  ]
+ },
+ "expected": {
+  "endpoints": {
+   "BASELINE_ONLY": [],
+   "CANDIDATE_ONLY": [],
+   "COMMON": [
+    "GET /"
+   ]
+  },
+  "findings": {
+   "BASELINE_ONLY": [],
+   "CANDIDATE_ONLY": [],
+   "COMMON": [
+    "H"
+   ]
+  },
+  "service_endpoints": {
+   "BASELINE_ONLY": [],
+   "CANDIDATE_ONLY": [],
+   "COMMON": [
+    "GET /account",
+    "POST /login",
+    "POST /logout"
+   ]
+  },
+  "service_findings": {
+   "BASELINE_ONLY": [],
+   "CANDIDATE_ONLY": [],
+   "COMMON": []
+  },
+  "statuses_changed": 0,
+  "observations": [
+   1,
+   1
+  ],
+  "success": [
+   1,
+   1
+  ],
+  "access_denied": [
+   0,
+   0
+  ],
+  "finding_counts": [
+   1,
+   1
+  ],
+  "changed_findings": {
+   "H": [
+    "severity",
+    "variants"
+   ]
+  },
+  "endpoint_jaccard": "1",
+  "finding_jaccard": "1"
+ }
+}

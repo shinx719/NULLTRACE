@@ -55,6 +55,7 @@ class ErrorCode(enum.StrEnum):
     LAB_TARGET_UNREACHABLE = "LAB_TARGET_UNREACHABLE"
     ANALYSIS_FAILED = "ANALYSIS_FAILED"  # движок анализа не дал достоверного результата (T-015)
     LIMIT_EXCEEDED = "LIMIT_EXCEEDED"  # превышен лимит данных аудита (REQ-046, T-015)
+    AUTH_FAILED = "AUTH_FAILED"  # вход, проверка или выход тестовой сессии (T-030)
     SCOPE_REVOKED = "SCOPE_REVOKED"  # область отозвана во время аудита (REQ-110, T-026)
 
 
@@ -157,6 +158,7 @@ AUDIT_RESULT_CODES = frozenset(
         ErrorCode.LAB_TARGET_UNREACHABLE,
         ErrorCode.ANALYSIS_FAILED,
         ErrorCode.LIMIT_EXCEEDED,
+        ErrorCode.AUTH_FAILED,
     }
 )
 

@@ -2,16 +2,18 @@
 
 Платформа автоматизированного аудита информационной безопасности веб-приложений.
 
-**Версия:** 0.1.0 (MVP, выпуск ожидает ревью T-020). Начни с [`START_HERE.md`](START_HERE.md).
+**Версия:** 0.2.0 (подготовлена, выпуск ожидает решения владельца; последний выпуск — 0.1.0). Начни с [`START_HERE.md`](START_HERE.md).
 
-NULLTRACE — учебная платформа: запускает аудит **собственной изолированной учебной лаборатории** в режимах
+NULLTRACE — учебная платформа: запускает аудит **собственной изолированной учебной лаборатории** и собственных
+синтетических веб-стендов, описанных манифестом (v0.2.0), в режимах
 Black Box (без учётных данных) и Gray Box (с учебной учётной записью), нормализует и дедуплицирует находки,
 сравнивает аудиты (что видно только с учётными данными) и формирует отчёты HTML, PDF, JSON.
 
 > Платформа предназначена для аудита только собственных систем и систем,
-> на проверку которых есть явное разрешение. В v0.1.0 цели — только учебный профиль `training-lab-v1`.
+> на проверку которых есть явное разрешение. Цели — только учебный профиль `training-lab-v1` и веб-стенды из
+> манифестов оператора; произвольный URL ввести нельзя.
 
-**Это не промышленный сканер уязвимостей.** Выполняется только пассивный анализ трафика фиксированного сценария;
+**Это не промышленный сканер уязвимостей.** Выполняется только пассивный анализ заранее известных запросов;
 отсутствие находок не означает защищённость. Ограничения — [`docs/release/KNOWN_LIMITATIONS.md`](docs/release/KNOWN_LIMITATIONS.md).
 
 ## Архитектура
@@ -25,15 +27,21 @@ Black Box (без учётных данных) и Gray Box (с учебной у
   только нормализованные наблюдения — сырые HTTP-сообщения и учётные данные не сохраняются.
 - **Учебная лаборатория** (`compose.lab.yaml`): учебное приложение, lab-runner, ZAP — во внутренней сети без
   выхода наружу.
+- **Области оценки веб-стендов** (`web/`): стенд, веб-исполнитель, gate и ZAP в раздельных внутренних сетях; запуск — по
+  одноразовому билету оператора, результат — после печати области. Архитектура — [`docs/architecture/V0.2.0.md`](docs/architecture/V0.2.0.md).
 
-Форматы: отчёты HTML / PDF / JSON (`nulltrace-report/1`, [JSON Schema](docs/schemas/nulltrace-report-1.schema.json)),
+Форматы: отчёты HTML / PDF / JSON (`nulltrace-report/1` — лаборатория, `nulltrace-report/2` — веб-стенды; схемы — [`docs/schemas/`](docs/schemas/)),
 API — [`docs/API.md`](docs/API.md).
 
-## Документация выпуска v0.1.0
+## Документация выпуска
 
 | Документ | Содержание |
 |---|---|
-| [`docs/release/OPERATIONS.md`](docs/release/OPERATIONS.md) | требования, запуск, остановка, офлайн, резервное копирование, неполадки |
+| [`docs/release/RELEASE_NOTES_v0.2.0.md`](docs/release/RELEASE_NOTES_v0.2.0.md) | что нового в v0.2.0 |
+| [`docs/release/OPERATOR_GUIDE.md`](docs/release/OPERATOR_GUIDE.md) | веб-аудит: check, arm, seal |
+| [`docs/release/DEMO_v0.2.0.md`](docs/release/DEMO_v0.2.0.md) | демонстрация на catalog и helpdesk |
+| [`docs/release/ACCEPTANCE_v0.2.0.md`](docs/release/ACCEPTANCE_v0.2.0.md) | матрица MUST, безопасность, обновление и откат |
+| [`docs/release/OPERATIONS.md`](docs/release/OPERATIONS.md) | требования, запуск, остановка, офлайн, резервное копирование, обновление и откат, неполадки |
 | [`docs/release/RELEASE_NOTES_v0.1.0.md`](docs/release/RELEASE_NOTES_v0.1.0.md), [`CHANGELOG.md`](CHANGELOG.md) | что входит в выпуск |
 | [`docs/release/KNOWN_LIMITATIONS.md`](docs/release/KNOWN_LIMITATIONS.md) | известные ограничения |
 | [`docs/release/INTEGRATION_REPORT.md`](docs/release/INTEGRATION_REPORT.md), [`SECURITY_REVIEW.md`](docs/release/SECURITY_REVIEW.md), [`SUPPLY_CHAIN.md`](docs/release/SUPPLY_CHAIN.md), [`PERFORMANCE.md`](docs/release/PERFORMANCE.md) | результаты релизных проверок |
@@ -48,9 +56,11 @@ API — [`docs/API.md`](docs/API.md).
 | `frontend/` | React + TypeScript + Vite + Tailwind CSS; зависимости зафиксированы в `package-lock.json` |
 | `compose.yaml` | migrate, backend и frontend (nginx), порты только на `127.0.0.1` |
 | `compose.lab.yaml` | учебная лаборатория: training-app, lab-runner, ZAP |
+| `web/` | веб-стенды, манифесты, области оценки, веб-исполнитель, gate, скрипты оператора |
+| `compose.v02dev.yaml`, `compose.web.v02dev.yaml`, `scripts/v02dev/` | отдельный стек веб-аудита (порты 28000 и 28080) |
 | `lab/` | учебное приложение, lab-runner, образ ZAP, скрипты лаборатории |
 | `scripts/` | резервное копирование и восстановление SQLite |
-| `.github/workflows/ci.yml`, `.github/scripts/` | CI (7 jobs) и релизные проверки |
+| `.github/workflows/ci.yml`, `.github/scripts/` | CI и релизные проверки |
 | `infra/wsl/` | установка и проверка WSL2 + Docker Engine для локальной лаборатории |
 
 ## Требования

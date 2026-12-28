@@ -1,0 +1,159 @@
+{
+  "schema": 1,
+  "case": "duplicates_and_variants",
+  "description": "Точные повторы схлопываются, варианты атрибутов сохраняются; основной — наивысшая severity.",
+  "plan": [
+    {
+      "ordinal": 1,
+      "role": "ROUTE",
+      "route_id": "home",
+      "method": "GET",
+      "path_template": "/",
+      "expected_status": null
+    },
+    {
+      "ordinal": 2,
+      "role": "ROUTE",
+      "route_id": "product",
+      "method": "GET",
+      "path_template": "/products/{id:int}",
+      "expected_status": null
+    },
+    {
+      "ordinal": 3,
+      "role": "ROUTE",
+      "route_id": "product-head",
+      "method": "HEAD",
+      "path_template": "/products/{id:int}",
+      "expected_status": null
+    }
+  ],
+  "input": {
+    "steps": [
+      [
+        1,
+        "GET",
+        "/",
+        200,
+        null
+      ],
+      [
+        2,
+        "GET",
+        "/products/{id:int}",
+        200,
+        null
+      ],
+      [
+        3,
+        "HEAD",
+        "/products/{id:int}",
+        200,
+        null
+      ]
+    ],
+    "findings": [
+      {
+        "step": 2,
+        "r": "10021",
+        "pl": 10021,
+        "rk": "LOW",
+        "cf": "MEDIUM",
+        "cwe": 693
+      },
+      {
+        "step": 2,
+        "r": "10021",
+        "pl": 10021,
+        "rk": "LOW",
+        "cf": "MEDIUM",
+        "cwe": 693
+      },
+      {
+        "step": 2,
+        "r": "10021",
+        "pl": 10021,
+        "rk": "MEDIUM",
+        "cf": "MEDIUM",
+        "cwe": null
+      },
+      {
+        "step": 2,
+        "r": "10021",
+        "pl": 10021,
+        "rk": "LOW",
+        "cf": "HIGH",
+        "cwe": 693
+      }
+    ]
+  },
+  "expected": {
+    "version": "nulltrace-norm/2",
+    "steps": [
+      [
+        1,
+        "ROUTE",
+        "GET",
+        "/",
+        200,
+        null
+      ],
+      [
+        2,
+        "ROUTE",
+        "GET",
+        "/products/{id:int}",
+        200,
+        null
+      ],
+      [
+        3,
+        "ROUTE",
+        "HEAD",
+        "/products/{id:int}",
+        200,
+        null
+      ]
+    ],
+    "findings": [
+      {
+        "fingerprint": "zap:v2:0ba32678d844de25cfc3f76edcaed91ec4c40b7c31cbfcb97b6b71bb6af8bdc6",
+        "rule_id": "10021",
+        "title": "X-Content-Type-Options Header Missing",
+        "severity": "MEDIUM",
+        "confidence": "MEDIUM",
+        "cwe_id": null,
+        "step": 2,
+        "attributes_consistent": false,
+        "occurrences": [
+          [
+            2,
+            "MEDIUM",
+            "MEDIUM",
+            null
+          ],
+          [
+            2,
+            "LOW",
+            "HIGH",
+            693
+          ],
+          [
+            2,
+            "LOW",
+            "MEDIUM",
+            693
+          ]
+        ]
+      }
+    ],
+    "route_metrics": {
+      "http_observations": 3,
+      "unique_endpoints": 3,
+      "findings": 1,
+      "by_severity": {
+        "MEDIUM": 1
+      }
+    }
+  }
+}

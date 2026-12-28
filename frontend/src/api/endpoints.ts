@@ -10,6 +10,7 @@ import {
 import type {
   Audit,
   AuditMode,
+  AuthProfile,
   Comparison,
   ComparisonListItem,
   Confidence,
@@ -23,8 +24,10 @@ import type {
   LabProfile,
   Page,
   ResultSummary,
+  Revision,
   Severity,
   Target,
+  WebStand,
 } from "../types/api";
 
 export const MAX_PAGE_LIMIT = 200;
@@ -36,6 +39,19 @@ type Sig = AbortSignal | undefined;
 const get = async <T>(path: string, signal: Sig, query?: RequestOptions["query"]) =>
   (await request<T>(path, { signal, query })).data;
 
+const revisionsPath = (targetId: string) => `/v1/targets/${encodeURIComponent(targetId)}/revisions`;
+
+/** Учебная цель — профиль лаборатории; веб-цель — стенд и маршруты из манифеста оператора. */
+export type TargetCreate =
+  | { name: string; lab_profile_id: string }
+  | {
+      name: string;
+      target_type: "WEB_APPLICATION";
+      stand_id: string;
+      route_ids: string[];
+      declaration: true;
+    };
+
 export const api = {
   health: (signal?: Sig) => get<Health>("/health", signal),
   labProfiles: (signal?: Sig) => get<LabProfile[]>("/v1/lab-profiles", signal),
@@ -44,15 +60,33 @@ export const api = {
     get<Page<Target>>("/v1/targets", signal, { limit, offset }),
   target: (id: string, signal?: Sig) =>
     get<Target>(`/v1/targets/${encodeURIComponent(id)}`, signal),
-  createTarget: (body: { name: string; lab_profile_id: string }) =>
-    request<Target>("/v1/targets", { method: "POST", body }),
+  createTarget: (body: TargetCreate) => request<Target>("/v1/targets", { method: "POST", body }),
   updateTarget: (id: string, body: { name?: string; enabled?: boolean }) =>
     request<Target>(`/v1/targets/${encodeURIComponent(id)}`, { method: "PATCH", body }),
+
+  webStands: (signal?: Sig) => get<WebStand[]>("/v1/web-stands", signal),
+  revisions: (targetId: string, signal?: Sig) => get<Revision[]>(revisionsPath(targetId), signal),
+  createRevision: (targetId: string, routeIds: string[]) =>
+    request<Revision>(revisionsPath(targetId), {
+      method: "POST",
+      body: { route_ids: routeIds, declaration: true },
+    }),
+  approveRevision: (targetId: string, id: string) =>
+    request<Revision>(`${revisionsPath(targetId)}/${encodeURIComponent(id)}/approve`, {
+      method: "POST",
+    }),
+  revokeRevision: (targetId: string, id: string) =>
+    request<{ revision: Revision; stop_requested: number }>(
+      `${revisionsPath(targetId)}/${encodeURIComponent(id)}/revoke`,
+      { method: "POST" },
+    ),
+  authProfiles: (targetId: string, signal?: Sig) =>
+    get<AuthProfile[]>(`/v1/targets/${encodeURIComponent(targetId)}/auth-profiles`, signal),
 
   audits: (limit: number, offset: number, signal?: Sig) =>
     get<Page<Audit>>("/v1/audits", signal, { limit, offset }),
   audit: (id: string, signal?: Sig) => get<Audit>(`/v1/audits/${encodeURIComponent(id)}`, signal),
-  createAudit: (body: { target_id: string; mode: AuditMode }) =>
+  createAudit: (body: { target_id: string; mode: AuditMode; auth_profile_id?: string }) =>
     request<Audit>("/v1/audits", { method: "POST", body }),
   startAudit: (id: string): Promise<ApiResponse<Audit>> =>
     request<Audit>(`/v1/audits/${encodeURIComponent(id)}/start`, { method: "POST" }),
@@ -61,14 +95,20 @@ export const api = {
 
   auditSummary: (id: string, signal?: Sig) =>
     get<ResultSummary>(`/v1/audits/${encodeURIComponent(id)}/summary`, signal),
-  auditEndpoints: (id: string, limit: number, offset: number, signal?: Sig) =>
-    get<EndpointResultPage>(`/v1/audits/${encodeURIComponent(id)}/endpoints`, signal, {
-      limit,
-      offset,
-    }),
+  auditEndpoints: (
+    id: string,
+    q: { limit: number; offset: number; service?: boolean },
+    signal?: Sig,
+  ) => get<EndpointResultPage>(`/v1/audits/${encodeURIComponent(id)}/endpoints`, signal, q),
   auditFindings: (
     id: string,
-    q: { limit: number; offset: number; severity: Severity[]; confidence: Confidence[] },
+    q: {
+      limit: number;
+      offset: number;
+      severity: Severity[];
+      confidence: Confidence[];
+      service?: boolean;
+    },
     signal?: Sig,
   ) => get<Page<Finding>>(`/v1/audits/${encodeURIComponent(id)}/findings`, signal, q),
 
@@ -82,7 +122,13 @@ export const api = {
     request<Comparison>("/v1/comparisons", { method: "POST", body }),
   comparisonEndpoints: (
     id: string,
-    q: { limit: number; offset: number; group: DiffGroup[]; changed?: boolean },
+    q: {
+      limit: number;
+      offset: number;
+      group: DiffGroup[];
+      changed?: boolean;
+      service?: boolean;
+    },
     signal?: Sig,
   ) =>
     get<DiffPage<EndpointDiff>>(`/v1/comparisons/${encodeURIComponent(id)}/endpoints`, signal, q),
@@ -94,6 +140,7 @@ export const api = {
       group: DiffGroup[];
       severity: Severity[];
       changed?: boolean;
+      service?: boolean;
     },
     signal?: Sig,
   ) => get<DiffPage<FindingDiff>>(`/v1/comparisons/${encodeURIComponent(id)}/findings`, signal, q),

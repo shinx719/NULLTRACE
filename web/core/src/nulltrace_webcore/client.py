@@ -85,9 +85,10 @@ class StopResult:
         return self.verdict is Verdict.TERMINAL
 
 
-def stop_once(call: Call, instance: uuid.UUID, audit_id: uuid.UUID) -> StopResult:
-    """Одна попытка `stop` экземпляру `instance`. Ответ другого экземпляра — `INSTANCE_CHANGED`."""
-    reply = safe_call(call, Addressed("stop", instance, audit_id), audit_id)
+def stop_once(call: Call, instance: uuid.UUID, audit_id: uuid.UUID, op: str = "stop") -> StopResult:
+    """Одна попытка `stop` (при отзыве области — `revoke`) экземпляру `instance`.
+    Ответ другого экземпляра — `INSTANCE_CHANGED`."""
+    reply = safe_call(call, Addressed(op, instance, audit_id), audit_id)
     verdict = classify(instance, reply)
     if verdict is Verdict.INSTANCE_CHANGED and reply is not None:
         return StopResult(verdict, reply.instance)
@@ -95,7 +96,9 @@ def stop_once(call: Call, instance: uuid.UUID, audit_id: uuid.UUID) -> StopResul
     return StopResult(verdict, instance, state)
 
 
-def recover_stop(call: Call, audit_id: uuid.UUID, expected_stand_id: str) -> StopResult:
+def recover_stop(
+    call: Call, audit_id: uuid.UUID, expected_stand_id: str, op: str = "stop"
+) -> StopResult:
     """Восстановление на новом экземпляре (§11.1): `ping` → проверка → `stop` новому `instance`.
 
     Подтверждение — только конечное состояние от того же экземпляра, что ответил на `ping` с
@@ -110,7 +113,7 @@ def recover_stop(call: Call, audit_id: uuid.UUID, expected_stand_id: str) -> Sto
         or ping.fields["stand_id"] != expected_stand_id
     ):
         return StopResult(Verdict.UNKNOWN, ping.instance if ping is not None else _NIL)
-    result = stop_once(call, ping.instance, audit_id)
+    result = stop_once(call, ping.instance, audit_id, op)
     if result.verdict is Verdict.INSTANCE_CHANGED:  # экземпляр сменился между ping и stop
         return StopResult(Verdict.UNKNOWN, result.instance)
     return result

@@ -1,0 +1,64 @@
+## 0. версия; адреса (синтетические, внутренние сети эксперимента)
+{"version":"2.17.1"}
+srv=172.21.0.2:8080 gate_a=172.20.0.2 zap_networks=nt-t028-exp-a 
+{"TimeoutInSecs":"4"}
+## 1. обход: прямое соединение ZAP → сервер (без upstream-прокси)
+direct_curl_from_zap_container=000 exit=7
+via_zap_proxy_disabled=502 server=0
+## 2. включение upstream-прокси
+{"Result":"OK"}
+{"Result":"OK"}
+{"getHttpProxy":{"host":"172.20.0.2","port":3128,"realm":"","username":"","password":""}}
+{"isHttpProxyEnabled":"true"}
+{"getHttpProxyExclusions":[]}
+## 3. режимы сервера, шлюз отвечает 502 на обрыв до первого байта (T_z = 4 с)
+ok                     proxy=200 server=1 gate_upstream=1 gate_deny=0 elapsed_ms=428 closed=[why: upstream-fin, bytes: 59, ms: 0;]
+hdr                    proxy=200 server=1 gate_upstream=1 gate_deny=0 elapsed_ms=381 closed=[why: upstream-fin, bytes: 59, ms: 2;]
+redirect               proxy=302 server=1 gate_upstream=1 gate_deny=0 elapsed_ms=371 closed=[why: upstream-fin, bytes: 79, ms: 2;]
+reset                  proxy=502 server=1 gate_upstream=1 gate_deny=0 elapsed_ms=759 closed=[why: upstream-reset, bytes: 0, ms: 0;]
+close                  proxy=502 server=1 gate_upstream=1 gate_deny=0 elapsed_ms=377 closed=[why: upstream-fin, bytes: 0, ms: 0;]
+partial                proxy=502 server=1 gate_upstream=1 gate_deny=0 elapsed_ms=698 closed=[why: upstream-reset, bytes: 69, ms: 201;]
+late                   proxy=502 server=1 gate_upstream=1 gate_deny=0 elapsed_ms=2552 closed=[why: upstream-fin, bytes: 0, ms: 2001;]
+hang                   proxy=504 server=1 gate_upstream=1 gate_deny=0 elapsed_ms=4495 closed=[why: downstream-closed, bytes: 0, ms: 4000;]
+drip                   proxy=200 server=1 gate_upstream=1 gate_deny=0 elapsed_ms=5355 closed=[why: upstream-fin, bytes: 62, ms: 5003;]
+## 3a. строка запроса и заголовки, полученные сервером (только имена)
+hdr line=[GET /exp/hdr HTTP/1.1] host=['172.21.0.2:8080'] names=Host,User-Agent,Accept,Connection
+## 3b. записи ZAP: строка запроса, Host, строка статуса (hdr, reset, redirect)
+hdr: "requestHeader":"GET http://172.21.0.2:8080/exp/hdr HTTP/1.1 | Host: 172.21.0.2:8080 | "responseHeader":"HTTP/1.1 200 OK | permit_header_in_zap_record=1
+reset: "requestHeader":"GET http://172.21.0.2:8080/exp/reset HTTP/1.1 | Host: 172.21.0.2:8080 | "responseHeader":"HTTP/1.1 502 Gate | permit_header_in_zap_record=1
+redirect: "requestHeader":"GET http://172.21.0.2:8080/exp/redirect HTTP/1.1 | Host: 172.21.0.2:8080 | "responseHeader":"HTTP/1.1 302 Found | permit_header_in_zap_record=1
+## 4. зеркальный обрыв (шлюз передаёт RST в ZAP): повторы ZAP должны получить отказ без исходящего обращения
+mirror-reset           proxy=403 server=1 gate_upstream=1 gate_deny=1 elapsed_ms=536 closed=[why: upstream-reset, bytes: 0, ms: 0;]
+mirror-close           proxy=403 server=1 gate_upstream=1 gate_deny=1 elapsed_ms=578 closed=[why: upstream-fin, bytes: 0, ms: 0;]
+mirror-late            proxy=403 server=1 gate_upstream=1 gate_deny=1 elapsed_ms=2550 closed=[why: upstream-fin, bytes: 0, ms: 2001;]
+## 5. разрешения: нет, повтор, несовпадение метода и пути, конкуренция
+no-permit proxy=403 server=0
+reuse first=200 second=403 server=1
+method-mismatch HEAD=403 then_GET=403 server=0
+path-mismatch other=403 server_other=0
+concurrent8 codes=[200 403 403 403 403 403 403 403 ] server=1 gate_upstream=1
+## 6. остановка клиента: hang, клиент прерывает через 1 с
+client-stop-hang       proxy=000 server=1 gate_upstream=1 gate_deny=0 elapsed_ms=1381 closed=[why: downstream-closed, bytes: 0, ms: 4001;]
+client-stop-drip       proxy=000 server=1 gate_upstream=1 gate_deny=0 elapsed_ms=1581 closed=[why: upstream-fin, bytes: 62, ms: 5003;]
+drip_aborted_by_server_side=0
+## 7. keep-alive: соединений ZAP → шлюз на запрос (upstream-connect с разными conn)
+upstream_connects=16 distinct_conn=16
+## 8. остаток соединений шлюз → сервер: учёт шлюза и /proc/net/tcp
+{"active": 0}
+conns=0
+## 9. перезапуск шлюза: разрешение, выданное до перезапуска, не действует
+after_restart proxy=403 server=0
+## 10. шлюз остановлен: ZAP не может обойти его
+gate_down proxy=504 server=0
+## 11. журнал ZAP: повторы (класс исключения) — для сравнения с учётом шлюза
+      6 ZapHttpRequestRetryExec - Recoverable I/O exception (java.net.SocketException)
+## 12. итог учёта шлюза по событиям (все прогоны до перезапуска и после)
+     16 "ev": "deny"
+     19 "ev": "permit"
+      2 "ev": "ready"
+     16 "ev": "upstream-closed"
+     16 "ev": "upstream-connect"
+      2 "why": "no-permit"
+      2 "why": "permit-mismatch"
+     12 "why": "permit-used"
+left: containers=0 networks=0

@@ -1,0 +1,149 @@
+{
+  "schema": 1,
+  "case": "different_alert_refs",
+  "description": "Разные alertRef одного pluginId — разные находки.",
+  "plan": [
+    {
+      "ordinal": 1,
+      "role": "ROUTE",
+      "route_id": "home",
+      "method": "GET",
+      "path_template": "/",
+      "expected_status": null
+    },
+    {
+      "ordinal": 2,
+      "role": "ROUTE",
+      "route_id": "product",
+      "method": "GET",
+      "path_template": "/products/{id:int}",
+      "expected_status": null
+    },
+    {
+      "ordinal": 3,
+      "role": "ROUTE",
+      "route_id": "product-head",
+      "method": "HEAD",
+      "path_template": "/products/{id:int}",
+      "expected_status": null
+    }
+  ],
+  "input": {
+    "steps": [
+      [
+        1,
+        "GET",
+        "/",
+        200,
+        null
+      ],
+      [
+        2,
+        "GET",
+        "/products/{id:int}",
+        200,
+        null
+      ],
+      [
+        3,
+        "HEAD",
+        "/products/{id:int}",
+        200,
+        null
+      ]
+    ],
+    "findings": [
+      {
+        "step": 2,
+        "r": "10038-1",
+        "pl": 10038,
+        "rk": "MEDIUM",
+        "cf": "HIGH",
+        "cwe": 693
+      },
+      {
+        "step": 2,
+        "r": "10038-2",
+        "pl": 10038,
+        "rk": "MEDIUM",
+        "cf": "HIGH",
+        "cwe": 693
+      }
+    ]
+  },
+  "expected": {
+    "version": "nulltrace-norm/2",
+    "steps": [
+      [
+        1,
+        "ROUTE",
+        "GET",
+        "/",
+        200,
+        null
+      ],
+      [
+        2,
+        "ROUTE",
+        "GET",
+        "/products/{id:int}",
+        200,
+        null
+      ],
+      [
+        3,
+        "ROUTE",
+        "HEAD",
+        "/products/{id:int}",
+        200,
+        null
+      ]
+    ],
+    "findings": [
+      {
+        "fingerprint": "zap:v2:8ee72a0165aefd27ce922438f0c5317b34f8d69c515d58cd0489a4d3aafc3574",
+        "rule_id": "10038-2",
+        "title": "Content Security Policy (CSP) Header Not Set",
+        "severity": "MEDIUM",
+        "confidence": "HIGH",
+        "cwe_id": 693,
+        "step": 2,
+        "attributes_consistent": true,
+        "occurrences": [
+          [
+            2,
+            "MEDIUM",
+            "HIGH",
+            693
+          ]
+        ]
+      },
+      {
+        "fingerprint": "zap:v2:d88f0d998b5ea659b39b11b1c5a3a297521f38137831433f52f2c46c72081b1d",
+        "rule_id": "10038-1",
+        "title": "Content Security Policy (CSP) Header Not Set",
+        "severity": "MEDIUM",
+        "confidence": "HIGH",
+        "cwe_id": 693,
+        "step": 2,
+        "attributes_consistent": true,
+        "occurrences": [
+          [
+            2,
+            "MEDIUM",
+            "HIGH",
+            693
+          ]
+        ]
+      }
+    ],
+    "route_metrics": {
+      "http_observations": 3,
+      "unique_endpoints": 3,
+      "findings": 2,
+      "by_severity": {
+        "MEDIUM": 2
+      }
+    }
+  }
+}

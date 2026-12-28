@@ -1,0 +1,35 @@
+zap=172.20.0.1 srv=172.20.0.2
+## E20. core/view/messages и core/view/alerts по одному: смысл start при count = 1 (T-028 §5)
+proxy http://172.20.0.2:8080/a -> ('HTTP/1.1 200 OK', 114, 0.2)
+proxy http://172.20.0.2:8080/h2/x/y -> ('HTTP/1.1 200 OK', 114, 0.02)
+proxy http://172.20.0.2:8080/b -> ('HTTP/1.1 200 OK', 114, 0.03)
+proxy http://172.20.0.2:8080/redir -> ('HTTP/1.1 302 Found', 151, 0.02)
+numberOfMessages 7
+all [('1', '1'), ('2', '0'), ('3', '1'), ('4', '0'), ('5', '0'), ('6', '1'), ('7', '1')]
+messages start 0 count 1 [('1', '1')]
+messages start 1 count 1 [('1', '1')]
+messages start 2 count 1 [('2', '0')]
+messages start 3 count 1 [('3', '1')]
+messages start 4 count 1 [('4', '0')]
+messages start 5 count 1 [('5', '0')]
+messages start 6 count 1 [('6', '1')]
+messages start 7 count 1 [('7', '1')]
+messages start 8 count 1 []
+messages start 0 count 2 [('1', '1'), ('2', '0')]
+messages start 1 count 2 [('1', '1'), ('2', '0')]
+messages start 2 count 2 [('2', '0'), ('3', '1')]
+numberOfAlerts 10
+alerts all [('0', '1'), ('1', '1'), ('2', '1'), ('3', '3'), ('4', '3'), ('5', '3'), ('6', '6'), ('7', '6'), ('8', '6'), ('9', '7')]
+alerts start 0 count 1 [('0', '1')]
+alerts start 1 count 1 [('0', '1')]
+alerts start 2 count 1 [('1', '1')]
+alerts start 3 count 1 [('2', '1')]
+alerts start 4 count 1 [('3', '3')]
+currentTasks {'currentTasks': []}
+recordsToScan {'recordsToScan': '0'}
+## E21. Тайм-аут ZAP к стенду T_z = 4 (§4.1 п. 3)
+api core/action/setOptionTimeoutInSecs -> 200 15B {"Result":"OK"}
+api core/view/optionTimeoutInSecs -> 200 21B {"TimeoutInSecs":"4"}
+DONE
+rc=0
+left_containers=0 left_net=0

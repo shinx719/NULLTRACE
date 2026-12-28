@@ -1,0 +1,740 @@
+{
+  "schema_version": "nulltrace-report/2",
+  "report_type": "audit",
+  "generated_at": "2026-12-27T16:59:59Z",
+  "versions": {
+    "platform": "0.1.0",
+    "engine": "web-executor-0.2.0",
+    "scenario": "web-policy/1",
+    "normalization": "nulltrace-norm/2",
+    "comparison_algorithm": null
+  },
+  "target": {
+    "id": "b87045a6-2cc3-4479-8544-5d0d51b7e047",
+    "name": "E2E catalog 1798390445",
+    "target_type": "WEB_APPLICATION",
+    "stand_id": "catalog"
+  },
+  "audit": {
+    "id": "309a19e8-b68d-44a8-abe6-729ba18ac626",
+    "mode": "GRAY_BOX",
+    "status": "COMPLETED",
+    "created_at": "2026-12-27T16:56:29.431226Z",
+    "started_at": "2026-12-27T16:57:06.926005Z",
+    "finished_at": "2026-12-27T16:57:58.441518Z",
+    "engine_version": "web-executor-0.2.0",
+    "scenario_version": "web-policy/1",
+    "normalization_version": "nulltrace-norm/2",
+    "session_state": "TERMINATED",
+    "scope": {
+      "revision_no": 1,
+      "manifest_digest": "sha256:0f603caba41ca344251862e6ea64e1cd7d71f71518d7c89d2a8eaab731b9693d",
+      "policy_version": "web-policy/1",
+      "route_set_digest": "sha256:630b834ef5b93684d3bc0c92a39aa403732e63ebffa82b1aa4eafa5440a88644",
+      "plan_digest": "sha256:8670990eb1371153561043bdb8170af34f488df506e521d32c378290988f525c",
+      "auth_context_digest": "sha256:f817f40d113b470d5fb996f5c40d3c3de2e27e3c807405323def60e515179e83",
+      "revoked": true
+    }
+  },
+  "limited_data": false,
+  "summary": {
+    "http_observations": 6,
+    "unique_endpoints": 6,
+    "endpoints_success": 6,
+    "endpoints_redirect": 0,
+    "endpoints_access_denied": 0,
+    "endpoints_other": 0,
+    "findings": 16,
+    "unique_rules": 3,
+    "by_severity": [
+      {
+        "severity": "HIGH",
+        "count": 0
+      },
+      {
+        "severity": "MEDIUM",
+        "count": 11
+      },
+      {
+        "severity": "LOW",
+        "count": 5
+      },
+      {
+        "severity": "INFO",
+        "count": 0
+      },
+      {
+        "severity": "UNKNOWN",
+        "count": 0
+      }
+    ],
+    "by_confidence": [
+      {
+        "confidence": "CONFIRMED",
+        "count": 0
+      },
+      {
+        "confidence": "HIGH",
+        "count": 6
+      },
+      {
+        "confidence": "MEDIUM",
+        "count": 10
+      },
+      {
+        "confidence": "LOW",
+        "count": 0
+      },
+      {
+        "confidence": "UNKNOWN",
+        "count": 0
+      }
+    ]
+  },
+  "findings": [
+    {
+      "fingerprint": "zap:v2:8bfcb7daa5b97a5627ecca236ba699f4a6546b030e0dd73686ff5df293f6a370",
+      "engine": "zap",
+      "rule_id": "10038-1",
+      "title": "Content Security Policy (CSP) Header Not Set",
+      "severity": "MEDIUM",
+      "confidence": "HIGH",
+      "cwe_id": 693,
+      "method": "GET",
+      "path": "/",
+      "status_code": 200,
+      "observed_statuses": [
+        200
+      ],
+      "occurrences": 1,
+      "attributes_consistent": true,
+      "variants": [
+        {
+          "status_code": 200,
+          "severity": "MEDIUM",
+          "confidence": "HIGH",
+          "cwe_id": 693
+        }
+      ],
+      "remediation": "Заголовок Content-Security-Policy не задан, браузер не ограничивает источники скриптов, стилей и фреймов. Задайте ограничительную политику, например: default-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'. Новую политику проверяйте сначала в режиме Content-Security-Policy-Report-Only. Проверка: заголовок присутствует в HTML-ответах, приложение работает без нарушений политики. Пассивная находка: признак в ответе приложения, а не доказанная эксплуатируемая уязвимость. Описание правила: https://www.zaproxy.org/docs/alerts/10038-1/"
+    },
+    {
+      "fingerprint": "zap:v2:91affb9cbd70cc9245f2fb61a270283344f45d43dca143a44517b7c8208dc139",
+      "engine": "zap",
+      "rule_id": "10038-1",
+      "title": "Content Security Policy (CSP) Header Not Set",
+      "severity": "MEDIUM",
+      "confidence": "HIGH",
+      "cwe_id": 693,
+      "method": "GET",
+      "path": "/about",
+      "status_code": 200,
+      "observed_statuses": [
+        200
+      ],
+      "occurrences": 1,
+      "attributes_consistent": true,
+      "variants": [
+        {
+          "status_code": 200,
+          "severity": "MEDIUM",
+          "confidence": "HIGH",
+          "cwe_id": 693
+        }
+      ],
+      "remediation": "Заголовок Content-Security-Policy не задан, браузер не ограничивает источники скриптов, стилей и фреймов. Задайте ограничительную политику, например: default-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'. Новую политику проверяйте сначала в режиме Content-Security-Policy-Report-Only. Проверка: заголовок присутствует в HTML-ответах, приложение работает без нарушений политики. Пассивная находка: признак в ответе приложения, а не доказанная эксплуатируемая уязвимость. Описание правила: https://www.zaproxy.org/docs/alerts/10038-1/"
+    },
+    {
+      "fingerprint": "zap:v2:0082a5ca1a03883f832444bb36f7d222810752430eed8f4d35471b341067ef70",
+      "engine": "zap",
+      "rule_id": "10038-1",
+      "title": "Content Security Policy (CSP) Header Not Set",
+      "severity": "MEDIUM",
+      "confidence": "HIGH",
+      "cwe_id": 693,
+      "method": "GET",
+      "path": "/orders",
+      "status_code": 200,
+      "observed_statuses": [
+        200
+      ],
+      "occurrences": 1,
+      "attributes_consistent": true,
+      "variants": [
+        {
+          "status_code": 200,
+          "severity": "MEDIUM",
+          "confidence": "HIGH",
+          "cwe_id": 693
+        }
+      ],
+      "remediation": "Заголовок Content-Security-Policy не задан, браузер не ограничивает источники скриптов, стилей и фреймов. Задайте ограничительную политику, например: default-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'. Новую политику проверяйте сначала в режиме Content-Security-Policy-Report-Only. Проверка: заголовок присутствует в HTML-ответах, приложение работает без нарушений политики. Пассивная находка: признак в ответе приложения, а не доказанная эксплуатируемая уязвимость. Описание правила: https://www.zaproxy.org/docs/alerts/10038-1/"
+    },
+    {
+      "fingerprint": "zap:v2:6d292ddfc0a1a4b9136ae777c6d74148151f9b7a51b4de6345cbf0e19f2b8027",
+      "engine": "zap",
+      "rule_id": "10038-1",
+      "title": "Content Security Policy (CSP) Header Not Set",
+      "severity": "MEDIUM",
+      "confidence": "HIGH",
+      "cwe_id": 693,
+      "method": "GET",
+      "path": "/products",
+      "status_code": 200,
+      "observed_statuses": [
+        200
+      ],
+      "occurrences": 1,
+      "attributes_consistent": true,
+      "variants": [
+        {
+          "status_code": 200,
+          "severity": "MEDIUM",
+          "confidence": "HIGH",
+          "cwe_id": 693
+        }
+      ],
+      "remediation": "Заголовок Content-Security-Policy не задан, браузер не ограничивает источники скриптов, стилей и фреймов. Задайте ограничительную политику, например: default-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'. Новую политику проверяйте сначала в режиме Content-Security-Policy-Report-Only. Проверка: заголовок присутствует в HTML-ответах, приложение работает без нарушений политики. Пассивная находка: признак в ответе приложения, а не доказанная эксплуатируемая уязвимость. Описание правила: https://www.zaproxy.org/docs/alerts/10038-1/"
+    },
+    {
+      "fingerprint": "zap:v2:d88f0d998b5ea659b39b11b1c5a3a297521f38137831433f52f2c46c72081b1d",
+      "engine": "zap",
+      "rule_id": "10038-1",
+      "title": "Content Security Policy (CSP) Header Not Set",
+      "severity": "MEDIUM",
+      "confidence": "HIGH",
+      "cwe_id": 693,
+      "method": "GET",
+      "path": "/products/{id:int}",
+      "status_code": 200,
+      "observed_statuses": [
+        200
+      ],
+      "occurrences": 1,
+      "attributes_consistent": true,
+      "variants": [
+        {
+          "status_code": 200,
+          "severity": "MEDIUM",
+          "confidence": "HIGH",
+          "cwe_id": 693
+        }
+      ],
+      "remediation": "Заголовок Content-Security-Policy не задан, браузер не ограничивает источники скриптов, стилей и фреймов. Задайте ограничительную политику, например: default-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'. Новую политику проверяйте сначала в режиме Content-Security-Policy-Report-Only. Проверка: заголовок присутствует в HTML-ответах, приложение работает без нарушений политики. Пассивная находка: признак в ответе приложения, а не доказанная эксплуатируемая уязвимость. Описание правила: https://www.zaproxy.org/docs/alerts/10038-1/"
+    },
+    {
+      "fingerprint": "zap:v2:dfd7b12ded23b5eb0e288e93d9d158234156a80953c83626922bbb4edeea7b6c",
+      "engine": "zap",
+      "rule_id": "10038-1",
+      "title": "Content Security Policy (CSP) Header Not Set",
+      "severity": "MEDIUM",
+      "confidence": "HIGH",
+      "cwe_id": 693,
+      "method": "HEAD",
+      "path": "/products/{id:int}",
+      "status_code": 200,
+      "observed_statuses": [
+        200
+      ],
+      "occurrences": 1,
+      "attributes_consistent": true,
+      "variants": [
+        {
+          "status_code": 200,
+          "severity": "MEDIUM",
+          "confidence": "HIGH",
+          "cwe_id": 693
+        }
+      ],
+      "remediation": "Заголовок Content-Security-Policy не задан, браузер не ограничивает источники скриптов, стилей и фреймов. Задайте ограничительную политику, например: default-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'. Новую политику проверяйте сначала в режиме Content-Security-Policy-Report-Only. Проверка: заголовок присутствует в HTML-ответах, приложение работает без нарушений политики. Пассивная находка: признак в ответе приложения, а не доказанная эксплуатируемая уязвимость. Описание правила: https://www.zaproxy.org/docs/alerts/10038-1/"
+    },
+    {
+      "fingerprint": "zap:v2:ea2df3b4efb4df1dfc3f5fcf29968b99a6e22814d187fe9734f69766749fdf0d",
+      "engine": "zap",
+      "rule_id": "10020-1",
+      "title": "Anti-clickjacking Header",
+      "severity": "MEDIUM",
+      "confidence": "MEDIUM",
+      "cwe_id": 1021,
+      "method": "GET",
+      "path": "/",
+      "status_code": 200,
+      "observed_statuses": [
+        200
+      ],
+      "occurrences": 1,
+      "attributes_consistent": true,
+      "variants": [
+        {
+          "status_code": 200,
+          "severity": "MEDIUM",
+          "confidence": "MEDIUM",
+          "cwe_id": 1021
+        }
+      ],
+      "remediation": "Ответ не запрещает встраивание страницы во фрейм другого сайта (clickjacking). Задайте для всех HTML-ответов заголовок Content-Security-Policy с директивой frame-ancestors 'none' (или 'self', если встраивание в пределах сайта необходимо); для старых браузеров дополнительно X-Frame-Options: DENY (или SAMEORIGIN). Проверка: заголовок присутствует в ответах всех страниц, повторный пассивный анализ не сообщает правило. Пассивная находка: признак в ответе приложения, а не доказанная эксплуатируемая уязвимость. Описание правила: https://www.zaproxy.org/docs/alerts/10020-1/"
+    },
+    {
+      "fingerprint": "zap:v2:090bfd0fb66c19feed6bf9f837c22f59b18ecb3324623e104c1b7b4da18d5925",
+      "engine": "zap",
+      "rule_id": "10020-1",
+      "title": "Anti-clickjacking Header",
+      "severity": "MEDIUM",
+      "confidence": "MEDIUM",
+      "cwe_id": 1021,
+      "method": "GET",
+      "path": "/about",
+      "status_code": 200,
+      "observed_statuses": [
+        200
+      ],
+      "occurrences": 1,
+      "attributes_consistent": true,
+      "variants": [
+        {
+          "status_code": 200,
+          "severity": "MEDIUM",
+          "confidence": "MEDIUM",
+          "cwe_id": 1021
+        }
+      ],
+      "remediation": "Ответ не запрещает встраивание страницы во фрейм другого сайта (clickjacking). Задайте для всех HTML-ответов заголовок Content-Security-Policy с директивой frame-ancestors 'none' (или 'self', если встраивание в пределах сайта необходимо); для старых браузеров дополнительно X-Frame-Options: DENY (или SAMEORIGIN). Проверка: заголовок присутствует в ответах всех страниц, повторный пассивный анализ не сообщает правило. Пассивная находка: признак в ответе приложения, а не доказанная эксплуатируемая уязвимость. Описание правила: https://www.zaproxy.org/docs/alerts/10020-1/"
+    },
+    {
+      "fingerprint": "zap:v2:7d80d3cedf97edf3cd2e414e83efbd054a737bcb1684a84ff88a6ecf4aed9fcf",
+      "engine": "zap",
+      "rule_id": "10020-1",
+      "title": "Anti-clickjacking Header",
+      "severity": "MEDIUM",
+      "confidence": "MEDIUM",
+      "cwe_id": 1021,
+      "method": "GET",
+      "path": "/orders",
+      "status_code": 200,
+      "observed_statuses": [
+        200
+      ],
+      "occurrences": 1,
+      "attributes_consistent": true,
+      "variants": [
+        {
+          "status_code": 200,
+          "severity": "MEDIUM",
+          "confidence": "MEDIUM",
+          "cwe_id": 1021
+        }
+      ],
+      "remediation": "Ответ не запрещает встраивание страницы во фрейм другого сайта (clickjacking). Задайте для всех HTML-ответов заголовок Content-Security-Policy с директивой frame-ancestors 'none' (или 'self', если встраивание в пределах сайта необходимо); для старых браузеров дополнительно X-Frame-Options: DENY (или SAMEORIGIN). Проверка: заголовок присутствует в ответах всех страниц, повторный пассивный анализ не сообщает правило. Пассивная находка: признак в ответе приложения, а не доказанная эксплуатируемая уязвимость. Описание правила: https://www.zaproxy.org/docs/alerts/10020-1/"
+    },
+    {
+      "fingerprint": "zap:v2:60d1449aa01c3f1e8da92f580881956d7a4946bb1c5a38cc012d7aa949e4c7fb",
+      "engine": "zap",
+      "rule_id": "10020-1",
+      "title": "Anti-clickjacking Header",
+      "severity": "MEDIUM",
+      "confidence": "MEDIUM",
+      "cwe_id": 1021,
+      "method": "GET",
+      "path": "/products",
+      "status_code": 200,
+      "observed_statuses": [
+        200
+      ],
+      "occurrences": 1,
+      "attributes_consistent": true,
+      "variants": [
+        {
+          "status_code": 200,
+          "severity": "MEDIUM",
+          "confidence": "MEDIUM",
+          "cwe_id": 1021
+        }
+      ],
+      "remediation": "Ответ не запрещает встраивание страницы во фрейм другого сайта (clickjacking). Задайте для всех HTML-ответов заголовок Content-Security-Policy с директивой frame-ancestors 'none' (или 'self', если встраивание в пределах сайта необходимо); для старых браузеров дополнительно X-Frame-Options: DENY (или SAMEORIGIN). Проверка: заголовок присутствует в ответах всех страниц, повторный пассивный анализ не сообщает правило. Пассивная находка: признак в ответе приложения, а не доказанная эксплуатируемая уязвимость. Описание правила: https://www.zaproxy.org/docs/alerts/10020-1/"
+    },
+    {
+      "fingerprint": "zap:v2:0ca016852f0c19e55949d93d9986aa5812da49047b338c1fb90d8c1ba7af9cbe",
+      "engine": "zap",
+      "rule_id": "10020-1",
+      "title": "Anti-clickjacking Header",
+      "severity": "MEDIUM",
+      "confidence": "MEDIUM",
+      "cwe_id": 1021,
+      "method": "GET",
+      "path": "/products/{id:int}",
+      "status_code": 200,
+      "observed_statuses": [
+        200
+      ],
+      "occurrences": 1,
+      "attributes_consistent": true,
+      "variants": [
+        {
+          "status_code": 200,
+          "severity": "MEDIUM",
+          "confidence": "MEDIUM",
+          "cwe_id": 1021
+        }
+      ],
+      "remediation": "Ответ не запрещает встраивание страницы во фрейм другого сайта (clickjacking). Задайте для всех HTML-ответов заголовок Content-Security-Policy с директивой frame-ancestors 'none' (или 'self', если встраивание в пределах сайта необходимо); для старых браузеров дополнительно X-Frame-Options: DENY (или SAMEORIGIN). Проверка: заголовок присутствует в ответах всех страниц, повторный пассивный анализ не сообщает правило. Пассивная находка: признак в ответе приложения, а не доказанная эксплуатируемая уязвимость. Описание правила: https://www.zaproxy.org/docs/alerts/10020-1/"
+    },
+    {
+      "fingerprint": "zap:v2:a070accb1aaa80c1c80adb551d4fab34d759e295666432aadb84a4b73db18dfe",
+      "engine": "zap",
+      "rule_id": "10021",
+      "title": "X-Content-Type-Options Header Missing",
+      "severity": "LOW",
+      "confidence": "MEDIUM",
+      "cwe_id": 693,
+      "method": "GET",
+      "path": "/",
+      "status_code": 200,
+      "observed_statuses": [
+        200
+      ],
+      "occurrences": 1,
+      "attributes_consistent": true,
+      "variants": [
+        {
+          "status_code": 200,
+          "severity": "LOW",
+          "confidence": "MEDIUM",
+          "cwe_id": 693
+        }
+      ],
+      "remediation": "Ответ не содержит X-Content-Type-Options: nosniff, и браузер может определять тип содержимого сам (MIME sniffing). Добавьте заголовок X-Content-Type-Options: nosniff ко всем ответам и задавайте точный Content-Type с кодировкой. Проверка: заголовок присутствует во всех ответах, включая ошибки и статические файлы. Пассивная находка: признак в ответе приложения, а не доказанная эксплуатируемая уязвимость. Описание правила: https://www.zaproxy.org/docs/alerts/10021/"
+    },
+    {
+      "fingerprint": "zap:v2:679b6e6f7943ed35550192ede365e310f1c67ca5865153fafdeb6d2a02f90fb7",
+      "engine": "zap",
+      "rule_id": "10021",
+      "title": "X-Content-Type-Options Header Missing",
+      "severity": "LOW",
+      "confidence": "MEDIUM",
+      "cwe_id": 693,
+      "method": "GET",
+      "path": "/about",
+      "status_code": 200,
+      "observed_statuses": [
+        200
+      ],
+      "occurrences": 1,
+      "attributes_consistent": true,
+      "variants": [
+        {
+          "status_code": 200,
+          "severity": "LOW",
+          "confidence": "MEDIUM",
+          "cwe_id": 693
+        }
+      ],
+      "remediation": "Ответ не содержит X-Content-Type-Options: nosniff, и браузер может определять тип содержимого сам (MIME sniffing). Добавьте заголовок X-Content-Type-Options: nosniff ко всем ответам и задавайте точный Content-Type с кодировкой. Проверка: заголовок присутствует во всех ответах, включая ошибки и статические файлы. Пассивная находка: признак в ответе приложения, а не доказанная эксплуатируемая уязвимость. Описание правила: https://www.zaproxy.org/docs/alerts/10021/"
+    },
+    {
+      "fingerprint": "zap:v2:3fcf78a28e6e63ac6e0d18f818794671d3375122f3e090642d67732785f5e656",
+      "engine": "zap",
+      "rule_id": "10021",
+      "title": "X-Content-Type-Options Header Missing",
+      "severity": "LOW",
+      "confidence": "MEDIUM",
+      "cwe_id": 693,
+      "method": "GET",
+      "path": "/orders",
+      "status_code": 200,
+      "observed_statuses": [
+        200
+      ],
+      "occurrences": 1,
+      "attributes_consistent": true,
+      "variants": [
+        {
+          "status_code": 200,
+          "severity": "LOW",
+          "confidence": "MEDIUM",
+          "cwe_id": 693
+        }
+      ],
+      "remediation": "Ответ не содержит X-Content-Type-Options: nosniff, и браузер может определять тип содержимого сам (MIME sniffing). Добавьте заголовок X-Content-Type-Options: nosniff ко всем ответам и задавайте точный Content-Type с кодировкой. Проверка: заголовок присутствует во всех ответах, включая ошибки и статические файлы. Пассивная находка: признак в ответе приложения, а не доказанная эксплуатируемая уязвимость. Описание правила: https://www.zaproxy.org/docs/alerts/10021/"
+    },
+    {
+      "fingerprint": "zap:v2:660377c13102e9a41e892b8c70af9b4c78fc691db72cebf17f39ac93ee9acb37",
+      "engine": "zap",
+      "rule_id": "10021",
+      "title": "X-Content-Type-Options Header Missing",
+      "severity": "LOW",
+      "confidence": "MEDIUM",
+      "cwe_id": 693,
+      "method": "GET",
+      "path": "/products",
+      "status_code": 200,
+      "observed_statuses": [
+        200
+      ],
+      "occurrences": 1,
+      "attributes_consistent": true,
+      "variants": [
+        {
+          "status_code": 200,
+          "severity": "LOW",
+          "confidence": "MEDIUM",
+          "cwe_id": 693
+        }
+      ],
+      "remediation": "Ответ не содержит X-Content-Type-Options: nosniff, и браузер может определять тип содержимого сам (MIME sniffing). Добавьте заголовок X-Content-Type-Options: nosniff ко всем ответам и задавайте точный Content-Type с кодировкой. Проверка: заголовок присутствует во всех ответах, включая ошибки и статические файлы. Пассивная находка: признак в ответе приложения, а не доказанная эксплуатируемая уязвимость. Описание правила: https://www.zaproxy.org/docs/alerts/10021/"
+    },
+    {
+      "fingerprint": "zap:v2:0ba32678d844de25cfc3f76edcaed91ec4c40b7c31cbfcb97b6b71bb6af8bdc6",
+      "engine": "zap",
+      "rule_id": "10021",
+      "title": "X-Content-Type-Options Header Missing",
+      "severity": "LOW",
+      "confidence": "MEDIUM",
+      "cwe_id": 693,
+      "method": "GET",
+      "path": "/products/{id:int}",
+      "status_code": 200,
+      "observed_statuses": [
+        200
+      ],
+      "occurrences": 1,
+      "attributes_consistent": true,
+      "variants": [
+        {
+          "status_code": 200,
+          "severity": "LOW",
+          "confidence": "MEDIUM",
+          "cwe_id": 693
+        }
+      ],
+      "remediation": "Ответ не содержит X-Content-Type-Options: nosniff, и браузер может определять тип содержимого сам (MIME sniffing). Добавьте заголовок X-Content-Type-Options: nosniff ко всем ответам и задавайте точный Content-Type с кодировкой. Проверка: заголовок присутствует во всех ответах, включая ошибки и статические файлы. Пассивная находка: признак в ответе приложения, а не доказанная эксплуатируемая уязвимость. Описание правила: https://www.zaproxy.org/docs/alerts/10021/"
+    }
+  ],
+  "endpoints": [
+    {
+      "method": "GET",
+      "path": "/",
+      "statuses": [
+        200
+      ],
+      "success": true,
+      "redirect": false,
+      "access_denied": false
+    },
+    {
+      "method": "GET",
+      "path": "/about",
+      "statuses": [
+        200
+      ],
+      "success": true,
+      "redirect": false,
+      "access_denied": false
+    },
+    {
+      "method": "GET",
+      "path": "/orders",
+      "statuses": [
+        200
+      ],
+      "success": true,
+      "redirect": false,
+      "access_denied": false
+    },
+    {
+      "method": "GET",
+      "path": "/products",
+      "statuses": [
+        200
+      ],
+      "success": true,
+      "redirect": false,
+      "access_denied": false
+    },
+    {
+      "method": "GET",
+      "path": "/products/{id:int}",
+      "statuses": [
+        200
+      ],
+      "success": true,
+      "redirect": false,
+      "access_denied": false
+    },
+    {
+      "method": "HEAD",
+      "path": "/products/{id:int}",
+      "statuses": [
+        200
+      ],
+      "success": true,
+      "redirect": false,
+      "access_denied": false
+    }
+  ],
+  "recommendations": [
+    {
+      "engine": "zap",
+      "rule_id": "10020-1",
+      "title": "Anti-clickjacking Header",
+      "max_severity": "MEDIUM",
+      "findings": 5,
+      "remediation": "Ответ не запрещает встраивание страницы во фрейм другого сайта (clickjacking). Задайте для всех HTML-ответов заголовок Content-Security-Policy с директивой frame-ancestors 'none' (или 'self', если встраивание в пределах сайта необходимо); для старых браузеров дополнительно X-Frame-Options: DENY (или SAMEORIGIN). Проверка: заголовок присутствует в ответах всех страниц, повторный пассивный анализ не сообщает правило. Пассивная находка: признак в ответе приложения, а не доказанная эксплуатируемая уязвимость. Описание правила: https://www.zaproxy.org/docs/alerts/10020-1/"
+    },
+    {
+      "engine": "zap",
+      "rule_id": "10038-1",
+      "title": "Content Security Policy (CSP) Header Not Set",
+      "max_severity": "MEDIUM",
+      "findings": 6,
+      "remediation": "Заголовок Content-Security-Policy не задан, браузер не ограничивает источники скриптов, стилей и фреймов. Задайте ограничительную политику, например: default-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'. Новую политику проверяйте сначала в режиме Content-Security-Policy-Report-Only. Проверка: заголовок присутствует в HTML-ответах, приложение работает без нарушений политики. Пассивная находка: признак в ответе приложения, а не доказанная эксплуатируемая уязвимость. Описание правила: https://www.zaproxy.org/docs/alerts/10038-1/"
+    },
+    {
+      "engine": "zap",
+      "rule_id": "10021",
+      "title": "X-Content-Type-Options Header Missing",
+      "max_severity": "LOW",
+      "findings": 5,
+      "remediation": "Ответ не содержит X-Content-Type-Options: nosniff, и браузер может определять тип содержимого сам (MIME sniffing). Добавьте заголовок X-Content-Type-Options: nosniff ко всем ответам и задавайте точный Content-Type с кодировкой. Проверка: заголовок присутствует во всех ответах, включая ошибки и статические файлы. Пассивная находка: признак в ответе приложения, а не доказанная эксплуатируемая уязвимость. Описание правила: https://www.zaproxy.org/docs/alerts/10021/"
+    }
+  ],
+  "notices": [
+    {
+      "code": "PASSIVE_ANALYSIS_SCOPE",
+      "message": "Отчёт основан на пассивном анализе HTTP-трафика утверждённых маршрутов собственного тестового стенда в изолированной области. Пассивная находка — признак в ответе приложения, а не доказанная эксплуатируемая уязвимость. Активные проверки не выполнялись; покрытие ограничено планом аудита."
+    },
+    {
+      "code": "SCOPE_REVOKED_AFTER_AUDIT",
+      "message": "Область аудита отозвана после его завершения. Сохранённые результаты действительны для момента аудита; новые запуски по этой ревизии невозможны."
+    }
+  ],
+  "coverage": [
+    {
+      "ordinal": 1,
+      "role": "AUTH_LOGIN",
+      "route_id": null,
+      "method": "POST",
+      "path": "/session/open",
+      "expected_status": 302,
+      "status": 302,
+      "redirect": "IN_SCOPE"
+    },
+    {
+      "ordinal": 2,
+      "role": "AUTH_VERIFY",
+      "route_id": null,
+      "method": "GET",
+      "path": "/orders",
+      "expected_status": 200,
+      "status": 200,
+      "redirect": null
+    },
+    {
+      "ordinal": 3,
+      "role": "ROUTE",
+      "route_id": "home",
+      "method": "GET",
+      "path": "/",
+      "expected_status": null,
+      "status": 200,
+      "redirect": null
+    },
+    {
+      "ordinal": 4,
+      "role": "ROUTE",
+      "route_id": "about",
+      "method": "GET",
+      "path": "/about",
+      "expected_status": null,
+      "status": 200,
+      "redirect": null
+    },
+    {
+      "ordinal": 5,
+      "role": "ROUTE",
+      "route_id": "products",
+      "method": "GET",
+      "path": "/products",
+      "expected_status": null,
+      "status": 200,
+      "redirect": null
+    },
+    {
+      "ordinal": 6,
+      "role": "ROUTE",
+      "route_id": "product",
+      "method": "GET",
+      "path": "/products/{id:int}",
+      "expected_status": null,
+      "status": 200,
+      "redirect": null
+    },
+    {
+      "ordinal": 7,
+      "role": "ROUTE",
+      "route_id": "product-head",
+      "method": "HEAD",
+      "path": "/products/{id:int}",
+      "expected_status": null,
+      "status": 200,
+      "redirect": null
+    },
+    {
+      "ordinal": 8,
+      "role": "ROUTE",
+      "route_id": "orders",
+      "method": "GET",
+      "path": "/orders",
+      "expected_status": null,
+      "status": 200,
+      "redirect": null
+    },
+    {
+      "ordinal": 9,
+      "role": "AUTH_LOGOUT",
+      "route_id": null,
+      "method": "POST",
+      "path": "/session/close",
+      "expected_status": 302,
+      "status": 302,
+      "redirect": "IN_SCOPE"
+    },
+    {
+      "ordinal": 10,
+      "role": "AUTH_POST_LOGOUT_VERIFY",
+      "route_id": null,
+      "method": "GET",
+      "path": "/orders",
+      "expected_status": 403,
+      "status": 403,
+      "redirect": null
+    }
+  ],
+  "service_findings": [
+    {
+      "fingerprint": "zap:v2:07c4714c75e32559fb8aba17aed3533606e0273702cd0d99f62bed3a3105c080",
+      "engine": "zap",
+      "rule_id": "10054-1",
+      "title": "Cookie without SameSite Attribute",
+      "severity": "LOW",
+      "confidence": "MEDIUM",
+      "cwe_id": 1275,
+      "method": "POST",
+      "path": "/session/open",
+      "status_code": 302,
+      "observed_statuses": [
+        302
+      ],
+      "occurrences": 1,
+      "attributes_consistent": true,
+      "variants": [
+        {
+          "status_code": 302,
+          "severity": "LOW",
+          "confidence": "MEDIUM",
+          "cwe_id": 1275
+        }
+      ],
+      "remediation": "Проверьте конфигурацию учебного приложения по описанию правила пассивного анализа ZAP. Пассивная находка: признак в ответе приложения, а не доказанная эксплуатируемая уязвимость. Описание правила: https://www.zaproxy.org/docs/alerts/10054-1/"
+    }
+  ]
+}

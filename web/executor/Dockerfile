@@ -1,7 +1,8 @@
 # NULLTRACE web-executor (T-027): сервер протокола сокета v2. Только стандартная библиотека Python.
 # Контекст сборки — каталог web/ (нужен web/core); список файлов контекста — Dockerfile.dockerignore
 # (каталоги секретов и подтверждений областей в контекст не попадают).
-# Сеть: только сеть области (internal, isolated). Обмен с backend — Unix-сокет в volume web-socket.
+# Сети области: zap-net и ctl-net (internal, isolated), вне stand-net (T-028 §28.7.1). Обмен с backend — Unix-сокет
+# в volume web-socket.
 FROM ghcr.io/astral-sh/uv:0.13.6@sha256:af22a52f5eafef3d78e551599d405c02df61919d18028f0cea8eda93bc9986d0 AS uv
 
 FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016 AS build

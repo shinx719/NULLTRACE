@@ -1,0 +1,66 @@
+## 0. версия; фиксированные адреса эксперимента; D_gate = 6 с, B_gate = 50 МиБ, TTL_permit = 2 с
+{"version":"2.17.1"}
+docker server 29.10.1
+{"getHttpProxy":{"host":"10.231.27.5","port":3128,"realm":"","username":"","password":""}}
+{"ev": "ready", "stand": "10.231.28.10:8080", "deadline_s": 6.0, "t": 1796933495.516}
+## 1. идентичность конечной точки: пересоздание сервера с тем же IP (5 раз)
+srv#0: id=7f388071a9bb started=2026-12-10T20:11:31.923209351Z mac=3a:a1:b1:9b:d6:90 ip=10.231.28.10 fp=191b3c52e1f2
+  request: code=200 client_ms=721 server=1 gate=[ev=permit | ev=admit age_ms=698 | ev=upstream-connect peer_mac=3a:a1:b1:9b:d6:90 | ev=upstream-response | ev=upstream-closed why=complete bytes=59 bytes_up=59 complete=True ms=2]
+  gate_arp=3a:a1:b1:9b:d6:90 flags=0x2
+srv#1: id=6562b4900889 started=2026-12-10T20:11:58.463636558Z mac=ca:34:e1:20:3a:f8 ip=10.231.28.10 fp=1bb2a2bd7d80
+  before_request gate_arp=ca:34:e1:20:3a:f8 flags=0x2
+  request: code=200 client_ms=514 server=1 gate=[ev=permit | ev=admit age_ms=521 | ev=upstream-connect peer_mac=ca:34:e1:20:3a:f8 | ev=upstream-response | ev=upstream-closed why=complete bytes=59 bytes_up=59 complete=True ms=3]
+  after_request gate_arp=ca:34:e1:20:3a:f8 flags=0x2
+srv#2: id=a325820454ff started=2026-12-10T20:12:09.180965577Z mac=ca:6b:db:06:c8:7f ip=10.231.28.10 fp=9bfd79bdae68
+  before_request gate_arp=ca:6b:db:06:c8:7f flags=0x2
+  request: code=200 client_ms=508 server=1 gate=[ev=permit | ev=admit age_ms=528 | ev=upstream-connect peer_mac=ca:6b:db:06:c8:7f | ev=upstream-response | ev=upstream-closed why=complete bytes=59 bytes_up=59 complete=True ms=2]
+  after_request gate_arp=ca:6b:db:06:c8:7f flags=0x2
+srv#3: id=2c5c690a86a9 started=2026-12-10T20:12:16.460562663Z mac=b6:2e:e8:2c:c1:62 ip=10.231.28.10 fp=aad920a5ced3
+  before_request gate_arp=b6:2e:e8:2c:c1:62 flags=0x2
+  request: code=200 client_ms=670 server=1 gate=[ev=permit | ev=admit age_ms=679 | ev=upstream-connect peer_mac=b6:2e:e8:2c:c1:62 | ev=upstream-response | ev=upstream-closed why=complete bytes=59 bytes_up=59 complete=True ms=1]
+  after_request gate_arp=b6:2e:e8:2c:c1:62 flags=0x2
+srv#4: id=4ebecd1e52f3 started=2026-12-10T20:12:23.933861274Z mac=7e:8f:e0:a8:d6:20 ip=10.231.28.10 fp=e88484390b13
+  before_request gate_arp=7e:8f:e0:a8:d6:20 flags=0x2
+  request: code=200 client_ms=528 server=1 gate=[ev=permit | ev=admit age_ms=546 | ev=upstream-connect peer_mac=7e:8f:e0:a8:d6:20 | ev=upstream-response | ev=upstream-closed why=complete bytes=59 bytes_up=59 complete=True ms=2]
+  after_request gate_arp=7e:8f:e0:a8:d6:20 flags=0x2
+srv#5: id=5eb030459dff started=2026-12-10T20:12:31.36905455Z mac=3a:2a:23:1c:b0:87 ip=10.231.28.10 fp=e09f4b1307e1
+  before_request gate_arp=3a:2a:23:1c:b0:87 flags=0x2
+  request: code=200 client_ms=501 server=1 gate=[ev=permit | ev=admit age_ms=515 | ev=upstream-connect peer_mac=3a:2a:23:1c:b0:87 | ev=upstream-response | ev=upstream-closed why=complete bytes=59 bytes_up=59 complete=True ms=2]
+  after_request gate_arp=3a:2a:23:1c:b0:87 flags=0x2
+## 2. ложное совпадение MAC: новый контейнер с явно заданным MAC прежнего
+srv#prev: id=5eb030459dff started=2026-12-10T20:12:31.36905455Z mac=3a:2a:23:1c:b0:87 ip=10.231.28.10 fp=e09f4b1307e1
+srv#same-mac: id=086bbf9529f3 started=2026-12-10T20:12:42.474552258Z mac=3a:2a:23:1c:b0:87 ip=10.231.28.10 fp=56d17be4ae60
+  request: code=200 client_ms=416 server=1 gate=[ev=permit | ev=admit age_ms=425 | ev=upstream-connect peer_mac=3a:2a:23:1c:b0:87 | ev=upstream-response | ev=upstream-closed why=complete bytes=59 bytes_up=59 complete=True ms=1]
+## 3. HEAD: конец сообщения по заголовкам, стенд держит соединение — шлюз закрывает сбросом
+  request: code=200 client_ms=462 server=1 gate=[ev=permit | ev=admit age_ms=472 | ev=upstream-connect peer_mac=3a:2a:23:1c:b0:87 | ev=upstream-response | ev=upstream-closed why=complete bytes=58 bytes_up=58 complete=True ms=1]
+  gate_sockets_to_stand: 0 {}
+## 4. стенд недоступен
+no-listener (IP есть, порт закрыт): code=502 client_ms=499 server=0 gate=[ev=permit | ev=admit age_ms=509 | ev=upstream-connect-failed cls=refused | ev=upstream-closed why=upstream-error:ConnectionRefusedError bytes=0 bytes_up=0 complete=False ms=0]
+  zap_messages=3 "responseHeader":"HTTP/1.1 502 Gate
+no-host (адреса нет в сети): code=502 client_ms=2491 server=0 gate=[ev=permit | ev=admit age_ms=481 | ev=upstream-connect-failed cls=timeout | ev=upstream-closed why=upstream-error:TimeoutError bytes=0 bytes_up=0 complete=False ms=2002]
+  zap_messages=3 "responseHeader":"HTTP/1.1 502 Gate
+## 5. большие ответы через шлюз (B_gate = 50 МиБ): запись ZAP и размер ответа API
+size=1048576 code=200 client_ms=445 server=1 gate=[ev=permit | ev=admit age_ms=431 | ev=upstream-connect peer_mac=3e:fb:93:eb:87:b5 | ev=upstream-response | ev=upstream-closed why=complete bytes=1048639 bytes_up=1048639 complete=True ms=4]
+  zap: record=yes messages=4 api_messages_bytes=1049038 status=["responseHeader":"HTTP/1.1 200 OK]
+size=8388608 code=200 client_ms=1058 server=1 gate=[ev=permit | ev=admit age_ms=648 | ev=upstream-connect peer_mac=3e:fb:93:eb:87:b5 | ev=upstream-response | ev=upstream-closed why=complete bytes=8388671 bytes_up=8388671 complete=True ms=48]
+  zap: record=yes messages=4 api_messages_bytes=8389070 status=["responseHeader":"HTTP/1.1 200 OK]
+size=16777216 code=200 client_ms=884 server=1 gate=[ev=permit | ev=admit age_ms=660 | ev=upstream-connect peer_mac=3e:fb:93:eb:87:b5 | ev=upstream-response | ev=upstream-closed why=complete bytes=16777280 bytes_up=16777280 complete=True ms=19]
+  zap: record=yes messages=4 api_messages_bytes=16777680 status=["responseHeader":"HTTP/1.1 200 OK]
+size=25165824 code=200 client_ms=626 server=1 gate=[ev=permit | ev=admit age_ms=548 | ev=upstream-connect peer_mac=3e:fb:93:eb:87:b5 | ev=upstream-response | ev=upstream-closed why=complete bytes=25165888 bytes_up=25165888 complete=True ms=26]
+  zap: record=none messages=0 api_messages_bytes=15 status=[]
+size=33554432 code=200 client_ms=822 server=1 gate=[ev=permit | ev=admit age_ms=595 | ev=upstream-connect peer_mac=3e:fb:93:eb:87:b5 | ev=upstream-response | ev=upstream-closed why=complete bytes=33554496 bytes_up=33554496 complete=True ms=109]
+  zap: record=none messages=0 api_messages_bytes=15 status=[]
+size=51380224 code=200 client_ms=943 server=1 gate=[ev=permit | ev=admit age_ms=599 | ev=upstream-connect peer_mac=3e:fb:93:eb:87:b5 | ev=upstream-response | ev=upstream-closed why=complete bytes=51380288 bytes_up=51380288 complete=True ms=133]
+  zap: record=none messages=0 api_messages_bytes=15 status=[]
+size=62914560 code=502 client_ms=1079 server=1 gate=[ev=permit | ev=admit age_ms=766 | ev=upstream-connect peer_mac=3e:fb:93:eb:87:b5 | ev=upstream-response | ev=upstream-closed why=max-bytes bytes=52363328 bytes_up=52363328 complete=False ms=173]
+  zap: record=yes messages=4 api_messages_bytes=4246 status=["responseHeader":"HTTP/1.1 502 Bad Gatew]
+## 6. TTL_permit = 2 с: задержка разрешение → расходование через ZAP (30 запросов подряд)
+admit_age_ms: n=30 min=502 p50=760 p95=1110 max=1795
+pause 1.5 s before request: code=403 client_ms=499 server=0 gate=[ev=permit | ev=deny why=permit-expired age_ms=2017]
+pause 2.5 s before request: code=403 client_ms=607 server=0 gate=[ev=permit | ev=deny why=permit-expired age_ms=3130]
+## 6a. искусственная задержка доставки запроса в шлюзе (GATE_RECV_DELAY_S), шлюз пересоздан
+recv_delay=1.0s: code=200 client_ms=1634 server=1 gate=[ev=permit | ev=admit age_ms=1678 | ev=upstream-connect peer_mac=3e:fb:93:eb:87:b5 | ev=upstream-response | ev=upstream-closed why=complete bytes=59 bytes_up=59 complete=True ms=2]
+recv_delay=2.5s: code=403 client_ms=3212 server=0 gate=[ev=permit | ev=deny why=permit-expired age_ms=3225]
+## 7. журнал ZAP: повторы
+final: {"active": 0} conns=0 {}
+left: containers=0 networks=0

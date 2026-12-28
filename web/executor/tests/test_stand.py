@@ -88,10 +88,10 @@ def test_valid_job_yields_plan_from_the_same_document(stand: TrustedStand) -> No
     assert (plan.stand_id, plan.manifest_digest) == ("catalog", MANIFEST_DIGEST)
     assert (plan.scheme, plan.host, plan.port) == ("http", "stand-catalog", 8080)
     assert plan.max_response_bytes == 65536
-    assert [(r.ordinal, r.route_id, r.method, r.path) for r in plan.requests] == [
-        (1, "home", "GET", "/"),
-        (2, "product", "GET", "/products/3"),
-        (3, "product-head", "HEAD", "/products/4"),
+    assert [(r.ordinal, r.route_id, r.method, r.path, r.template) for r in plan.requests] == [
+        (1, "home", "GET", "/", ROUTES["home"]["path_template"]),
+        (2, "product", "GET", "/products/3", ROUTES["product"]["path_template"]),
+        (3, "product-head", "HEAD", "/products/4", ROUTES["product-head"]["path_template"]),
     ]
 
 
@@ -113,8 +113,8 @@ def test_valid_job_yields_plan_from_the_same_document(stand: TrustedStand) -> No
         ({"route_ids": ()}, p.ErrorCode.UNKNOWN_ROUTE),
         ({"route_ids": ("home",) * 201}, p.ErrorCode.UNKNOWN_ROUTE),
         (
-            {"mode": p.Mode.GRAY_BOX, "plan_digest": "sha256:" + "0" * 64},
-            p.ErrorCode.MODE_NOT_SUPPORTED,
+            {"mode": p.Mode.GRAY_BOX, "secret_slot": None, "plan_digest": "sha256:" + "0" * 64},
+            p.ErrorCode.PLAN_MISMATCH,
         ),
         ({"secret_slot": "catalog-session"}, p.ErrorCode.MODE_NOT_SUPPORTED),
         ({"plan_digest": "sha256:" + "0" * 64}, p.ErrorCode.PLAN_MISMATCH),
@@ -207,3 +207,53 @@ def test_fifo_is_refused_without_blocking(tmp_path: Path) -> None:
     os.mkfifo(fifo)
     with pytest.raises(ManifestError):
         TrustedStand.load(fifo, POLICIES)
+
+
+def test_gray_box_plan_from_own_manifest() -> None:
+    """T-030 §3: действия `AUTH_*` — из манифеста; слот задания обязан совпасть с манифестом."""
+    document = json.loads((ROOT / "web/stands/helpdesk/manifest.json").read_text("utf-8"))
+    own = TrustedStand(document, POLICIES)
+    auth, first = document["auth"], document["routes"][0]["route_id"]
+    from nulltrace_webcore.manifest import parse
+    from nulltrace_webcore.plan import build_plan, resolve_routes
+
+    manifest = parse(copy.deepcopy(document))
+    built = build_plan(manifest=manifest, mode="GRAY_BOX", routes=resolve_routes(manifest, [first]))
+    request = job(
+        stand_id="helpdesk",
+        manifest_digest=manifest.digest,
+        mode=p.Mode.GRAY_BOX,
+        route_ids=(first,),
+        plan_digest=built.plan_digest,
+        secret_slot=auth["secret_slot"],
+    )
+    plan = own.check_job(request)
+    assert isinstance(plan, VerifiedPlan) and plan.auth is not None
+    assert plan.auth.username_field == auth["form_fields"]["username"]
+    assert [(r.role.value, r.method, r.path, r.expected_status) for r in plan.requests] == [
+        ("AUTH_LOGIN", "POST", auth["login"]["path"], auth["login"]["expected_status"]),
+        ("AUTH_VERIFY", "GET", auth["verify"]["path"], auth["verify"]["expected_status"]),
+        ("ROUTE", document["routes"][0]["method"], plan.requests[2].path, None),
+        ("AUTH_LOGOUT", "POST", auth["logout"]["path"], auth["logout"]["expected_status"]),
+        (
+            "AUTH_POST_LOGOUT_VERIFY",
+            "GET",
+            auth["post_logout_verify"]["path"],
+            auth["post_logout_verify"]["expected_status"],
+        ),
+    ]
+    import dataclasses
+
+    for slot in (None, "other-slot"):
+        assert (
+            own.check_job(dataclasses.replace(request, secret_slot=slot))
+            is p.ErrorCode.PLAN_MISMATCH
+        )
+
+
+def test_gray_box_needs_auth_in_manifest() -> None:
+    document = json.loads(CATALOG.read_text("utf-8"))
+    document["auth"] = None
+    own = TrustedStand(document, POLICIES)
+    request = job(mode=p.Mode.GRAY_BOX, manifest_digest=own.manifest_digest)
+    assert own.check_job(request) is p.ErrorCode.MODE_NOT_SUPPORTED

@@ -1,0 +1,7 @@
+# Ослабление для area-check selftest (REQ-116): предел tmpfs /home/zap больше утверждённого. Ожидается отказ проверки
+# лимитов.
+services:
+  zap-proxy:
+    tmpfs: !override
+      - /home/zap:size=512m,uid=1000,gid=1000,mode=0700
+      - /tmp:size=64m,mode=1777

@@ -35,8 +35,10 @@ from nulltrace.db.models import (
     AuthenticationProfile,
     ScopePolicyRevision,
     ScopeStatus,
+    SessionState,
     Target,
     TargetType,
+    WebSessionOutcome,
 )
 from nulltrace.db.types import finish_time_expr, utcnow
 from nulltrace.lab.policy import require_registered_profile, require_runnable
@@ -71,6 +73,13 @@ def _rowcount(session: Session, stmt: Update) -> int:
     if not isinstance(result, CursorResult):  # pragma: no cover - всегда CursorResult для UPDATE
         raise TypeError("unexpected result type")
     return result.rowcount
+
+
+def _add_session(s: Session, audit_id: uuid.UUID, state: SessionState) -> None:
+    """Состояние тестовой сессии (T-030) — только у веб-аудита GRAY_BOX."""
+    plan = s.get(AuditPlan, audit_id)
+    if plan is not None and plan.mode is AuditMode.GRAY_BOX:
+        s.add(WebSessionOutcome(audit_id=audit_id, session_state=state))
 
 
 class AuditService:
@@ -386,7 +395,7 @@ class AuditService:
             self._runner.release_unstarted(audit_id)
 
     def _fail_unlaunched(self, audit_id: uuid.UUID) -> None:
-        if self._fail_running(audit_id, ErrorCode.EXECUTOR_START_FAILED):
+        if self._fail_running(audit_id, ErrorCode.EXECUTOR_START_FAILED, SessionState.NOT_OPENED):
             self._runner.release_unstarted(audit_id)
         else:
             self._runner.mark_blocked(audit_id)
@@ -435,17 +444,19 @@ class AuditService:
             return self.get_audit(audit_id), False
         raise AppError(ErrorCode.INVALID_STATE_TRANSITION)
 
-    def _fail_running(self, audit_id: uuid.UUID, code: ErrorCode) -> bool:
+    def _fail_running(self, audit_id: uuid.UUID, code: ErrorCode, session: SessionState) -> bool:
         """RUNNING → FAILED с кодом. True только при успешном commit и rowcount = 1.
 
         Вызывается, когда исполнитель достоверно не выполняется (не запускался или подтвердил
         остановку). Зафиксированный отзыв области веб-аудита приоритетнее кода: первый оператор
-        транзакции — `revoked_final_update` (итог FAILED/SCOPE_REVOKED).
+        транзакции — `revoked_final_update` (итог FAILED/SCOPE_REVOKED). `session` — состояние
+        тестовой сессии (T-030), записывается у веб-аудита GRAY_BOX в той же транзакции.
         """
         try:
             with session_scope(self._factory) as s:
                 if _rowcount(s, revoked_final_update(audit_id, utcnow())) == 1:
                     log.info("audit %s: scope revoked; finalized as SCOPE_REVOKED", audit_id)
+                    _add_session(s, audit_id, session)
                     return True
                 changed = _rowcount(
                     s,
@@ -457,10 +468,21 @@ class AuditService:
                         error_code=code.value,
                     ),
                 )
+                if changed == 1:
+                    _add_session(s, audit_id, session)
         except Exception as exc:
             log.warning("audit %s: fail transition error: %s", audit_id, type(exc).__name__)
             return False
         return changed == 1
+
+    def _scope_revoked(self, audit_id: uuid.UUID) -> bool:
+        with session_scope(self._factory) as s:
+            status = s.scalar(
+                select(ScopePolicyRevision.status)
+                .join(AuditPlan, AuditPlan.revision_id == ScopePolicyRevision.id)
+                .where(AuditPlan.audit_id == audit_id)
+            )
+        return status is ScopeStatus.REVOKED
 
     # --- восстановление после перезапуска ------------------------------------------------------
 
@@ -499,13 +521,17 @@ class AuditService:
                 self._runner.mark_blocked(audit_id)
                 continue
             if target_type is TargetType.WEB_APPLICATION:
-                confirmed = self._runner.web_executor.confirm_not_running(audit_id, stand_id or "")
+                confirmed = self._runner.web_executor.confirm_not_running(
+                    audit_id, stand_id or "", revoked=self._scope_revoked(audit_id)
+                )
             else:
                 confirmed = self._runner.executor.confirm_not_running(audit_id)
             if not confirmed:
                 unconfirmed += 1
                 log.warning("audit %s: RUNNING after restart, stop not confirmed", audit_id)
                 continue
-            if self._fail_running(audit_id, ErrorCode.AUDIT_INTERRUPTED):
+            if self._fail_running(
+                audit_id, ErrorCode.AUDIT_INTERRUPTED, SessionState.NOT_TERMINATED
+            ):
                 interrupted += 1
         return RecoveryReport(interrupted=interrupted, unconfirmed=unconfirmed, blocked=blocked)

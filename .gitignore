@@ -55,6 +55,7 @@ lab/.secrets/
 lab/.secrets-v02dev/
 web/.secrets-v02dev/
 web/.attest-v02dev/
+web/.check-results/
 backups-v02dev/
 # Проверенная итоговая конфигурация Compose обёрток v02dev (временный файл, 0600).
 .compose-v02dev-checked.*

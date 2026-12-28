@@ -1,0 +1,12 @@
+zap=172.20.0.1 srv=172.20.0.2
+api core/view/version -> 200 20B {"version":"2.17.1"}
+## E16. Заголовок Connection в записи ZAP
+proxy http://172.20.0.2:8080/c1 -> ('HTTP/1.1 200 OK', 114, 0.16)
+ka /k1 b'HTTP/1.1 200 OK'
+ka /k2 b'HTTP/1.1 200 OK'
+messages reply 1404B
+  id=1 type=1 req='GET http://172.20.0.2:8080/c1 HTTP/1.1' ['Host: 172.20.0.2:8080', 'Connection: close'] res='HTTP/1.1 200 OK' rtt=43 resBodyLen=2 keys=['cookieParams', 'id', 'note', 'requestBody', '
+  id=2 type=0 req='GET http://172.20.0.2:8080 HTTP/1.1' ['Host: 172.20.0.2:8080', 'Connection: close'] res='HTTP/1.0 0' rtt=0 resBodyLen=0 keys=['cookieParams', 'id', 'note', 'requestBody', 'requestHe
+  id=3 type=1 req='GET http://172.20.0.2:8080/k1 HTTP/1.1' ['Host: 172.20.0.2:8080'] res='HTTP/1.1 200 OK' rtt=3 resBodyLen=2 keys=['cookieParams', 'id', 'note', 'requestBody', 'requestHeader', 'respo
+  id=4 type=1 req='GET http://172.20.0.2:8080/k2 HTTP/1.1' ['Host: 172.20.0.2:8080'] res='HTTP/1.1 200 OK' rtt=3 resBodyLen=2 keys=['cookieParams', 'id', 'note', 'requestBody', 'requestHeader', 'respo
+DONE

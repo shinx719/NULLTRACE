@@ -29,6 +29,7 @@ from nulltrace.db.models import (
     HttpMethod,
     PlanStepRole,
     ScopeStatus,
+    SessionState,
     Severity,
     TargetType,
 )
@@ -249,6 +250,9 @@ class AuditOut(BaseModel):
     engine_version: str | None
     scenario_version: str | None
     error_code: str | None
+    # Тестовая сессия GRAY_BOX веб-аудита после итога (T-030). NOT_TERMINATED — признак
+    # SESSION_NOT_TERMINATED: завершение сессии не доказано; null — не применимо или нет итога.
+    session_state: SessionState | None = None
     cancel_requested: bool = False
 
 
@@ -333,12 +337,16 @@ class ResultSummaryOut(BaseModel):
     normalization_version: str | None  # null — наблюдения сохранены до T-016
     http_observations: int
     unique_endpoints: int
+    session_state: SessionState | None = None  # T-030; см. AuditOut
     observations_by_class: dict[ResponseClass, int]
     unique_endpoints_by_class: dict[ResponseClass, int]
     findings: int
     findings_by_severity: dict[Severity, int]
     findings_by_confidence: dict[Confidence, int]
     unique_rules: int
+    # Служебные действия аутентификации GRAY_BOX (T-031): в показатели выше не входят.
+    service_endpoints: int = 0
+    service_findings: int = 0
 
 
 # --- сравнение аудитов (T-017, D-021) -------------------------------------------------------------
@@ -379,6 +387,9 @@ class AuditRefOut(BaseModel):
     engine_version: str | None
     scenario_version: str | None
     normalization_version: str | None
+    # Только веб-аудиты (T-031): состояние тестовой сессии и отзыв ревизии после аудита.
+    session_state: SessionState | None = None
+    scope_revoked: bool = False
 
 
 class EndpointMetricsOut(BaseModel):
@@ -433,6 +444,11 @@ class ComparisonOut(BaseModel):
     endpoints: EndpointMetricsOut
     findings: FindingMetricsOut
     notice: NoticeOut
+    # Веб-аудиты (T-031): пояснения и размер группы служебных действий аутентификации (вне метрик;
+    # строки — `?service=true`).
+    notices: list[NoticeOut] = []
+    service_endpoints: int = 0
+    service_findings: int = 0
 
 
 class ComparisonListItem(BaseModel):

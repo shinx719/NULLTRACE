@@ -1,18 +1,19 @@
 import { Pencil, Plus, Power } from "lucide-react";
 import { useState, type FormEvent } from "react";
 import { Link } from "react-router";
-import { api } from "../api/endpoints";
+import { api, type TargetCreate } from "../api/endpoints";
 import { ModeBadge } from "../components/Badges";
 import { Callout, Empty, ErrorBox, Loading } from "../components/Feedback";
 import { PageHeader, Panel } from "../components/Layout";
 import { Pagination } from "../components/Pagination";
+import { ScopeFields } from "../components/ScopeFields";
 import { useApiQuery, type QueryState } from "../hooks/useApiQuery";
 import { useSyncGuard } from "../hooks/useSyncGuard";
 import { CreateUnknownNotice, SyncNotice } from "../components/SyncNotice";
 import { useMutation } from "../hooks/useMutation";
 import { useSearchState } from "../hooks/useSearchState";
 import { t } from "../i18n";
-import type { LabProfile, Page, Target } from "../types/api";
+import type { LabProfile, Page, Target, WebStand } from "../types/api";
 import { formatDate } from "../utils/format";
 
 const PAGE = 25;
@@ -31,6 +32,7 @@ export function TargetsPage() {
   const { getOffset, update } = useSearchState();
   const offset = getOffset();
   const profiles = useApiQuery("lab-profiles", (s) => api.labProfiles(s));
+  const stands = useApiQuery("web-stands", (s) => api.webStands(s));
   const targets = useApiQuery(`targets?o=${offset}`, (s) => api.targets(PAGE, offset, s));
 
   return (
@@ -50,8 +52,9 @@ export function TargetsPage() {
             </ul>
           )}
         </Panel>
-        <CreateTarget profiles={profiles.data ?? []} query={targets} />
+        <CreateTarget profiles={profiles.data ?? []} stands={stands.data ?? []} query={targets} />
       </div>
+      {stands.error && <ErrorBox error={stands.error} onRetry={stands.reload} />}
       <Panel title={t.targets.list} testId="targets-list">
         {targets.loading && <Loading />}
         {targets.error && <ErrorBox error={targets.error} onRetry={targets.reload} />}
@@ -62,7 +65,7 @@ export function TargetsPage() {
               <thead>
                 <tr>
                   <th>{t.targets.name}</th>
-                  <th>{t.targets.profile}</th>
+                  <th>{t.targets.source}</th>
                   <th>{t.targets.state}</th>
                   <th>{t.targets.createdAt}</th>
                   <th className="text-right">{t.targets.audits}</th>
@@ -120,28 +123,52 @@ function ProfileCard({ profile }: { profile: LabProfile }) {
 
 type TargetsQuery = QueryState<Page<Target>>;
 
-function CreateTarget({ profiles, query }: { profiles: LabProfile[]; query: TargetsQuery }) {
+function CreateTarget({
+  profiles,
+  stands,
+  query,
+}: {
+  profiles: LabProfile[];
+  stands: WebStand[];
+  query: TargetsQuery;
+}) {
   const guard = useSyncGuard(query);
   const available = profiles.filter((p) => p.available);
   const [name, setName] = useState("");
   const [profileId, setProfileId] = useState("");
   const [created, setCreated] = useState<string | null>(null);
-  const create = useMutation((body: { name: string; lab_profile_id: string }) =>
-    api.createTarget(body),
-  );
+  const [web, setWeb] = useState(false);
+  const [standId, setStandId] = useState("");
+  const [routes, setRoutes] = useState<string[]>([]);
+  const [declared, setDeclared] = useState(false);
+  const create = useMutation((body: TargetCreate) => api.createTarget(body));
   const chosen = profileId || available[0]?.id || "";
+  const stand = stands.find((x) => x.stand_id === standId) ?? stands[0];
   const nameOk = validName(name);
+  const ready = web ? stand !== undefined && routes.length > 0 && declared : chosen !== "";
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
-    if (!nameOk || !chosen) return;
+    if (!nameOk || !ready) return;
     setCreated(null);
-    const result = await create.run({ name: name.trim(), lab_profile_id: chosen });
+    const result = await create.run(
+      web && stand
+        ? {
+            name: name.trim(),
+            target_type: "WEB_APPLICATION",
+            stand_id: stand.stand_id,
+            route_ids: routes,
+            declaration: true,
+          }
+        : { name: name.trim(), lab_profile_id: chosen },
+    );
     // Ушли со страницы — побочных эффектов нет; цель (если создана) видна в списке (H2).
     if (result === null || !result.current) return;
     if (result.ok) {
       setCreated(result.value.data.name);
       setName("");
+      setRoutes([]);
+      setDeclared(false);
       query.reload();
     } else if (result.error.ambiguous) {
       // Исход неизвестен: без автоматического повтора; повтор — после проверки списка (H1).
@@ -169,29 +196,79 @@ function CreateTarget({ profiles, query }: { profiles: LabProfile[]; query: Targ
             <p className="mt-1 text-xs text-rose-300">{t.targets.nameInvalid}</p>
           )}
         </div>
-        <div>
-          <label htmlFor="target-profile" className="label">
-            {t.targets.profile}
-          </label>
-          <select
-            id="target-profile"
-            className="input"
-            value={chosen}
-            onChange={(e) => setProfileId(e.target.value)}
-            disabled={available.length === 0}
-          >
-            {available.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name} ({p.id})
-              </option>
-            ))}
-          </select>
-        </div>
-        <p className="text-xs text-slate-400">{t.targets.noArbitraryTarget}</p>
+        {stands.length > 0 && (
+          <div>
+            <label htmlFor="target-type" className="label">
+              {t.targets.type}
+            </label>
+            <select
+              id="target-type"
+              className="input"
+              value={web ? "web" : "lab"}
+              onChange={(e) => setWeb(e.target.value === "web")}
+            >
+              <option value="lab">{t.targets.typeLab}</option>
+              <option value="web">{t.targets.typeWeb}</option>
+            </select>
+          </div>
+        )}
+        {web && stand ? (
+          <>
+            <div>
+              <label htmlFor="target-stand" className="label">
+                {t.targets.stand}
+              </label>
+              <select
+                id="target-stand"
+                className="input"
+                value={stand.stand_id}
+                onChange={(e) => {
+                  setStandId(e.target.value);
+                  setRoutes([]);
+                }}
+              >
+                {stands.map((x) => (
+                  <option key={x.stand_id} value={x.stand_id}>
+                    {x.display_name} ({x.stand_id})
+                  </option>
+                ))}
+              </select>
+            </div>
+            <ScopeFields
+              stand={stand}
+              selected={routes}
+              onSelect={setRoutes}
+              declared={declared}
+              onDeclare={setDeclared}
+            />
+          </>
+        ) : (
+          <div>
+            <label htmlFor="target-profile" className="label">
+              {t.targets.profile}
+            </label>
+            <select
+              id="target-profile"
+              className="input"
+              value={chosen}
+              onChange={(e) => setProfileId(e.target.value)}
+              disabled={available.length === 0}
+            >
+              {available.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name} ({p.id})
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
+        <p className="text-xs text-slate-400">
+          {web ? t.targets.webNote : t.targets.noArbitraryTarget}
+        </p>
         <button
           type="submit"
           className="btn btn-primary"
-          disabled={!nameOk || !chosen || create.pending || guard.unknownOutcome}
+          disabled={!nameOk || !ready || create.pending || guard.unknownOutcome}
         >
           <Plus className="size-4" aria-hidden />
           {create.pending ? t.common.sending : t.targets.createSubmit}
@@ -288,7 +365,14 @@ function TargetRow({ target, query }: { target: Target; query: TargetsQuery }) {
           <SyncNotice guard={guard} />
         </div>
       </td>
-      <td className="mono">{target.lab_profile_id}</td>
+      <td>
+        <span className="mono">{target.lab_profile_id ?? target.stand_id}</span>
+        {target.target_type === "WEB_APPLICATION" && (
+          <Link className="link ml-3" to={`/targets/${target.id}`}>
+            {t.targets.scope}
+          </Link>
+        )}
+      </td>
       <td>
         <div className="flex items-center gap-2">
           <span

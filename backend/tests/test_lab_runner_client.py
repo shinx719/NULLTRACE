@@ -30,7 +30,7 @@ from nulltrace.lab.runner_client import (
     UnixSocketTransport,
     validate_reply,
 )
-from tests.api_helpers import BASE_URL, build_app, new_audit, new_target
+from tests.api_helpers import BASE_URL, build_app, new_audit, new_target, wait_for
 
 ENGINE = "lab-runner/0.1.0+scenario-only"
 STEPS = {"BLACK_BOX": 8, "GRAY_BOX": 12}  # обязательные шаги сценария training-lab-v1/scenario-1
@@ -454,7 +454,10 @@ def test_api_connection_loss_keeps_slot_and_no_false_final_state(
     target_id = new_target(client)["id"]
     audit_id = new_audit(client, target_id)["id"]
     other_id = new_audit(client, target_id)["id"]
+    runner.auto_finish = False
     client.post(f"/v1/audits/{audit_id}/start")
+    # Обрыв — только после приёма задания исполнителем: до submit запуска не было, слот свободен.
+    assert wait_for(lambda: audit_id in runner.jobs)
     runner.down = True
     client.post(f"/v1/audits/{audit_id}/cancel")
     assert not _runner_of(client).wait_idle(0.3)

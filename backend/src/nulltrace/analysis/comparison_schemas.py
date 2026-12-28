@@ -15,12 +15,29 @@ from nulltrace.analysis.deduplication import CONFIDENCE_RANK, SEVERITY_RANK
 from nulltrace.analysis.metrics import SetMetrics, relative_change
 from nulltrace.analysis.schemas import ResponseClass, classify_status
 from nulltrace.audits.executor import ObservedEndpoint
-from nulltrace.db.models import AuditMode, AuditStatus, Confidence, HttpMethod, Severity
+from nulltrace.db.models import (
+    AuditMode,
+    AuditStatus,
+    Confidence,
+    HttpMethod,
+    SessionState,
+    Severity,
+    TargetType,
+)
 
-# Версия алгоритма сравнения; сохраняется в `Comparison.algorithm_version`.
+# Версия алгоритма сравнения; сохраняется в `Comparison.algorithm_version`. Веб-цели — `diff/2`
+# (T-031, архитектура v0.2.0 §10): метрики по шагам ROUTE, шаги AUTH_* — отдельной группой.
 ALGORITHM_VERSION = "nulltrace-diff/1"
+ALGORITHM_VERSION_WEB = "nulltrace-diff/2"
+ALGORITHM_BY_TYPE = {
+    TargetType.TRAINING_LAB: ALGORITHM_VERSION,
+    TargetType.WEB_APPLICATION: ALGORITHM_VERSION_WEB,
+}
 # Версии нормализации, результаты которых алгоритм умеет сравнивать (D-021).
-SUPPORTED_NORMALIZATION_VERSIONS = frozenset({"nulltrace-norm/1"})
+SUPPORTED_NORMALIZATION_VERSIONS = {
+    TargetType.TRAINING_LAB: frozenset({"nulltrace-norm/1"}),
+    TargetType.WEB_APPLICATION: frozenset({"nulltrace-norm/2"}),
+}
 
 # Обязательное предупреждение интерпретации сравнения (REQ-027): API (T-017), UI (T-018),
 # отчёты (T-019).
@@ -31,6 +48,25 @@ ABSENCE_NOTICE_MESSAGE = (
     "Сравнение характеризует наблюдаемую поверхность и результаты конкретных сценариев, а не "  # noqa: RUF001 - русский текст (кириллица намеренно)
     "полную безопасность приложения."
 )
+
+# Пояснения к сравнению веб-аудитов (T-031): код → текст.
+ACCESS_LEVEL_DIFFERENCE = "ACCESS_LEVEL_DIFFERENCE"
+SCOPE_REVOKED_AFTER_AUDIT = "SCOPE_REVOKED_AFTER_AUDIT"
+SESSION_NOT_TERMINATED = "SESSION_NOT_TERMINATED"
+WEB_NOTICES = {
+    ACCESS_LEVEL_DIFFERENCE: (
+        "Аудиты выполнены с разным уровнем доступа. Маршрут, доступный в GRAY_BOX и закрытый в "  # noqa: RUF001 - русский текст (кириллица намеренно)
+        "BLACK_BOX, — следствие аутентификации, а не нарушение контроля доступа."  # noqa: RUF001 - русский текст (кириллица намеренно)
+    ),
+    SCOPE_REVOKED_AFTER_AUDIT: (
+        "Область аудита отозвана после его завершения. Сохранённые результаты действительны для "  # noqa: RUF001 - русский текст (кириллица намеренно)
+        "момента аудита; новые запуски по этой ревизии невозможны."
+    ),
+    SESSION_NOT_TERMINATED: (
+        "Завершение тестовой сессии стенда не доказано: контрольный запрос после выхода не "
+        "подтвердил отказ в доступе."
+    ),
+}
 
 
 class DiffGroup(enum.StrEnum):
@@ -51,6 +87,29 @@ class IncompatibilityReason(enum.StrEnum):
     ENGINE_VERSION_MISMATCH = "ENGINE_VERSION_MISMATCH"
     NORMALIZATION_VERSION_MISMATCH = "NORMALIZATION_VERSION_MISMATCH"
     NORMALIZATION_VERSION_UNSUPPORTED = "NORMALIZATION_VERSION_UNSUPPORTED"  # в т. ч. NULL
+    # Веб-цели (T-031): манифест, набор маршрутов или политика различаются; контекст аутентификации
+    # двух GRAY_BOX различается.
+    TARGET_TYPE_MISMATCH = "TARGET_TYPE_MISMATCH"
+    COVERAGE_MISMATCH = "COVERAGE_MISMATCH"
+    AUTH_CONTEXT_MISMATCH = "AUTH_CONTEXT_MISMATCH"
+
+
+@dataclass(frozen=True, slots=True)
+class WebScope:
+    """Контекст веб-аудита из сохранённого плана и текущего состояния его ревизии (T-031)."""
+
+    revision_no: int
+    manifest_digest: str
+    policy_version: str
+    route_set_digest: str
+    plan_digest: str
+    auth_context_digest: str | None  # None — BLACK_BOX
+    # Ревизия отозвана (после завершения аудита: отзыв раньше итога дал бы SCOPE_REVOKED).
+    revoked: bool
+
+    @property
+    def coverage(self) -> tuple[str, str, str]:
+        return (self.manifest_digest, self.route_set_digest, self.policy_version)
 
 
 @dataclass(frozen=True, slots=True)
@@ -62,6 +121,22 @@ class AuditMeta:
     engine_version: str | None
     scenario_version: str | None
     normalization_version: str | None
+    target_type: TargetType = TargetType.TRAINING_LAB
+    web: WebScope | None = None  # только WEB_APPLICATION
+    session_state: SessionState | None = None
+
+
+def web_notices(*audits: AuditMeta) -> tuple[str, ...]:
+    """Коды пояснений `WEB_NOTICES`, применимые к аудитам (для учебных аудитов — пусто)."""
+    out: list[str] = []
+    web = [a for a in audits if a.web is not None]
+    if len({a.mode for a in web}) > 1:
+        out.append(ACCESS_LEVEL_DIFFERENCE)
+    if any(a.web is not None and a.web.revoked for a in web):
+        out.append(SCOPE_REVOKED_AFTER_AUDIT)
+    if any(a.session_state is SessionState.NOT_TERMINATED for a in web):
+        out.append(SESSION_NOT_TERMINATED)
+    return tuple(out)
 
 
 @dataclass(frozen=True, slots=True)
@@ -289,3 +364,6 @@ class ComparisonResult:
     endpoint_metrics: EndpointMetrics
     finding_metrics: FindingMetrics
     algorithm_version: str = ALGORITHM_VERSION
+    # diff/2: служебные действия аутентификации (шаги AUTH_*); в метрики не входят.
+    service_endpoints: tuple[EndpointDiff, ...] = ()
+    service_findings: tuple[FindingDiff, ...] = ()

@@ -1,0 +1,93 @@
+{
+  "schema": 1,
+  "case": "empty_findings",
+  "description": "Находок нет.",
+  "plan": [
+    {
+      "ordinal": 1,
+      "role": "ROUTE",
+      "route_id": "home",
+      "method": "GET",
+      "path_template": "/",
+      "expected_status": null
+    },
+    {
+      "ordinal": 2,
+      "role": "ROUTE",
+      "route_id": "product",
+      "method": "GET",
+      "path_template": "/products/{id:int}",
+      "expected_status": null
+    },
+    {
+      "ordinal": 3,
+      "role": "ROUTE",
+      "route_id": "product-head",
+      "method": "HEAD",
+      "path_template": "/products/{id:int}",
+      "expected_status": null
+    }
+  ],
+  "input": {
+    "steps": [
+      [
+        1,
+        "GET",
+        "/",
+        200,
+        null
+      ],
+      [
+        2,
+        "GET",
+        "/products/{id:int}",
+        200,
+        null
+      ],
+      [
+        3,
+        "HEAD",
+        "/products/{id:int}",
+        200,
+        null
+      ]
+    ],
+    "findings": []
+  },
+  "expected": {
+    "version": "nulltrace-norm/2",
+    "steps": [
+      [
+        1,
+        "ROUTE",
+        "GET",
+        "/",
+        200,
+        null
+      ],
+      [
+        2,
+        "ROUTE",
+        "GET",
+        "/products/{id:int}",
+        200,
+        null
+      ],
+      [
+        3,
+        "ROUTE",
+        "HEAD",
+        "/products/{id:int}",
+        200,
+        null
+      ]
+    ],
+    "findings": [],
+    "route_metrics": {
+      "http_observations": 3,
+      "unique_endpoints": 3,
+      "findings": 0,
+      "by_severity": {}
+    }
+  }
+}

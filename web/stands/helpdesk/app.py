@@ -42,6 +42,8 @@ CREDENTIALS = load_credentials()
 SESSIONS: set[str] = set()
 LOCK = threading.Lock()
 LOGIN_ATTEMPTS = [0]
+# Только испытания: стенд отклоняет любой вход (web/areas/negative/login-denied.yaml).
+DENY_LOGIN = os.environ.get("STAND_LOGIN") == "deny"
 
 
 def page(title: str, body: str) -> bytes:
@@ -69,9 +71,13 @@ class Handler(BaseHTTPRequestHandler):
         for k, v in (extra or {}).items():
             self.send_header(k, v)
         self.end_headers()
-        if self.command != "HEAD":
+        # Пустое тело не пишется: клиент вправе закрыть соединение сразу после заголовков, запись в
+        # закрытый сокет сорвала бы строку журнала (T-030).
+        if self.command != "HEAD" and body:
             self.wfile.write(body)
-        print(f"request {self.command} {template} {status}", file=sys.stderr, flush=True)
+        # Источник — для точного исключения штатного healthcheck из независимого счёта (GATE-I02).
+        src = self.client_address[0]
+        print(f"request {self.command} {template} {status} src={src}", file=sys.stderr, flush=True)
 
     def _session(self) -> str | None:
         for part in (self.headers.get("Cookie") or "").split(";"):
@@ -135,6 +141,7 @@ class Handler(BaseHTTPRequestHandler):
             ok = hmac.compare_digest(user, CREDENTIALS[0]) & hmac.compare_digest(
                 password, CREDENTIALS[1]
             )
+            ok = ok and not DENY_LOGIN
             print(
                 f"login-attempt {attempts} {'ok' if ok else 'denied'}", file=sys.stderr, flush=True
             )

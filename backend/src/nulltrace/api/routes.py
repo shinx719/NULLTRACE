@@ -174,9 +174,14 @@ def cancel_audit(audit_id: uuid.UUID, service: Service, response: Response) -> A
 
 @router.get("/audits/{audit_id}/endpoints", response_model=EndpointResultPage, tags=["results"])
 def get_audit_endpoints(
-    audit_id: uuid.UUID, results: Results, limit: Limit = DEFAULT_LIMIT, offset: Offset = 0
+    audit_id: uuid.UUID,
+    results: Results,
+    limit: Limit = DEFAULT_LIMIT,
+    offset: Offset = 0,
+    service: bool = False,
 ) -> EndpointResultPage:
-    page, observations = results.endpoints(audit_id, limit, offset)
+    """`service=true` — служебные действия аутентификации веб-аудита вместо маршрутов (T-031)."""
+    page, observations = results.endpoints(audit_id, limit, offset, service)
     return EndpointResultPage(
         items=[
             EndpointResultOut(
@@ -205,6 +210,7 @@ def get_audit_findings(
     offset: Offset = 0,
     severity: Annotated[list[Severity] | None, Query(max_length=5)] = None,
     confidence: Annotated[list[Confidence] | None, Query(max_length=5)] = None,
+    service: bool = False,
 ) -> FindingPage:
     page = results.findings(
         audit_id,
@@ -212,6 +218,7 @@ def get_audit_findings(
         offset,
         frozenset(severity) if severity else None,
         frozenset(confidence) if confidence else None,
+        service,
     )
     return FindingPage(
         items=[
@@ -249,6 +256,7 @@ def get_audit_summary(audit_id: uuid.UUID, results: Results) -> ResultSummaryOut
         engine_version=audit.engine_version,
         scenario_version=audit.scenario_version,
         normalization_version=audit.normalization_version,
+        session_state=audit.session_state,
         http_observations=summary.http_observations,
         unique_endpoints=summary.unique_endpoints,
         observations_by_class=summary.observations_by_class,
@@ -257,4 +265,6 @@ def get_audit_summary(audit_id: uuid.UUID, results: Results) -> ResultSummaryOut
         findings_by_severity=summary.findings_by_severity,
         findings_by_confidence=summary.findings_by_confidence,
         unique_rules=summary.unique_rules,
+        service_endpoints=summary.service_endpoints,
+        service_findings=summary.service_findings,
     )

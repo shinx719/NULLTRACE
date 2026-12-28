@@ -1,0 +1,7 @@
+# Ослабление для area-check selftest (T-028 AG-06): executor подключён к stand-net — путь executor → стенд в обход
+# web-zap и gate. Ожидается отказ структурной проверки (членство сетей — точно по §28.7.1).
+services:
+  executor:
+    networks:
+      stand-net:
+        ipv4_address: 10.231.40.20

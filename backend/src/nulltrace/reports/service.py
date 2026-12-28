@@ -21,6 +21,8 @@
   документ, но не ограничивает пиковую память генерации (её ограничивают предварительные лимиты
   и `MAX_CONCURRENT`);
 - `MAX_CONCURRENT` — одновременные генерации; при превышении — 429 `REPORT_BUSY`.
+Веб-аудиты (T-031) — `nulltrace-report/2`: метрики и основные списки — по маршрутам области, шаги
+`AUTH_*` — отдельной группой; рендереры и лимиты общие.
 При превышении лимита отчёт не выдаётся (ни повреждённым, ни усечённым): `REPORT_TOO_LARGE`.
 Ошибка экспорта не меняет статус аудита: сервис только читает.
 """
@@ -39,31 +41,38 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from nulltrace import __version__
 from nulltrace.analysis.comparison_schemas import (
+    WEB_NOTICES,
     AuditMeta,
     EndpointDiff,
     FindingDiff,
     FindingSnapshot,
     Variant,
+    WebScope,
     variant_order,
+    web_notices,
 )
 from nulltrace.analysis.deduplication import SEVERITY_RANK
 from nulltrace.analysis.metrics import SetMetrics, to_float
 from nulltrace.analysis.normalization import aggregate_endpoints
-from nulltrace.analysis.results import select_findings, summarize
-from nulltrace.analysis.schemas import ResponseClass
-from nulltrace.audits.results import ResultsService
-from nulltrace.comparisons.service import ComparisonService
+from nulltrace.analysis.results import is_service, select_findings, summarize
+from nulltrace.analysis.schemas import FindingView, ResponseClass
+from nulltrace.audits.executor import StepEndpoint
+from nulltrace.audits.results import AuditResults, ResultsService, read_web_scope
+from nulltrace.comparisons.service import ComparisonService, audit_meta
 from nulltrace.core.errors import AppError, ErrorCode
 from nulltrace.db.engine import session_scope
-from nulltrace.db.models import Audit, Finding, Severity, Target
+from nulltrace.db.models import Audit, AuditPlanStep, Finding, Severity, Target
 from nulltrace.reports import texts
 from nulltrace.reports.report_schemas import (
     AuditInfo,
     AuditReport,
+    AuditReportCore,
     AuditSummary,
     ComparisonInfo,
     ComparisonReport,
+    ComparisonReportCore,
     ConfidenceCount,
+    CoverageItem,
     EndpointDiffItem,
     EndpointItem,
     EndpointMetricsItem,
@@ -71,7 +80,9 @@ from nulltrace.reports.report_schemas import (
     FindingItem,
     FindingMetricsItem,
     FindingSideItem,
+    Notice,
     Recommendation,
+    ScopeInfo,
     SetMetricsItem,
     SeverityBucketItem,
     SeverityChangeItem,
@@ -79,6 +90,10 @@ from nulltrace.reports.report_schemas import (
     TargetInfo,
     VariantItem,
     Versions,
+    WebAuditInfo,
+    WebAuditReport,
+    WebComparisonReport,
+    WebTargetInfo,
 )
 
 MAX_ROWS = 30_000  # 2 × (5 000 находок + 10 000 endpoints)
@@ -123,24 +138,54 @@ def _statuses_text(values: Iterable[int] | None) -> str:
     return ", ".join(map(str, values or ()))
 
 
-def pdf_units(kind: str, report: AuditReport | ComparisonReport) -> int:
+def _diffs(report: ComparisonReportCore) -> tuple[list[FindingDiffItem], list[EndpointDiffItem]]:
+    """Все выводимые строки сравнения, включая группу служебных действий."""
+    if isinstance(report, WebComparisonReport):
+        return (
+            [*report.findings, *report.service_findings],
+            [*report.endpoints, *report.service_endpoints],
+        )
+    return report.findings, report.endpoints
+
+
+def _audit_findings(report: AuditReportCore) -> list[FindingItem]:
+    if isinstance(report, WebAuditReport):
+        return [*report.findings, *report.service_findings]
+    return report.findings
+
+
+def report_rows(report: AuditReportCore | ComparisonReportCore) -> int:
+    """Строки HTML и JSON: находки, endpoints и шаги покрытия плана."""
+    if isinstance(report, ComparisonReportCore):
+        findings, endpoints = _diffs(report)
+        return len(findings) + len(endpoints)
+    coverage = len(report.coverage) if isinstance(report, WebAuditReport) else 0
+    return len(_audit_findings(report)) + len(report.endpoints) + coverage
+
+
+def pdf_units(kind: str, report: AuditReportCore | ComparisonReportCore) -> int:
     """Расчётная стоимость PDF (ревью PR #12, I1): находки, все выводимые строки вариантов,
     endpoints и объём длинного текста. Значения — в D-023 п. 8."""
-    units = PDF_FINDING_UNITS[kind] * len(report.findings)
-    if isinstance(report, AuditReport):
-        for f in report.findings:
+    if isinstance(report, AuditReportCore):
+        findings = _audit_findings(report)
+        units = PDF_FINDING_UNITS[kind] * len(findings)
+        for f in findings:
             units += PDF_VARIANT_UNITS * len(f.variants)
             units += _text_units(f.path, _statuses_text(f.observed_statuses))
         for e in report.endpoints:
             units += 1 + _text_units(e.path, _statuses_text(e.statuses))
+        if isinstance(report, WebAuditReport):
+            units += sum(1 + _text_units(x.path) for x in report.coverage)
         return units
-    for d in report.findings:
+    diffs, endpoints = _diffs(report)
+    units = PDF_FINDING_UNITS[kind] * len(diffs)
+    for d in diffs:
         sides = [s for s in (d.baseline, d.candidate) if s is not None]
         rows = sum(len(s.variants) for s in sides)
         rows += len(d.appeared_variants) + len(d.disappeared_variants)
         units += PDF_VARIANT_UNITS * rows
         units += _text_units(d.path, *(_statuses_text(s.observed_statuses) for s in sides))
-    for x in report.endpoints:
+    for x in endpoints:
         row = 1 + _text_units(
             x.path, _statuses_text(x.baseline_statuses), _statuses_text(x.candidate_statuses)
         )
@@ -173,10 +218,55 @@ def _audit_info(a: Audit) -> AuditInfo:
 
 
 def _target_info(t: Target) -> TargetInfo:
-    # Отчёты v1 — только для целей TRAINING_LAB; отчёты по веб-аудитам — nulltrace-report/2 (T-029).
-    if t.lab_profile_id is None:
+    if t.lab_profile_id is None:  # pragma: no cover - CHECK схемы: учебная цель имеет профиль
         raise AppError(ErrorCode.INTERNAL_ERROR)
     return TargetInfo(id=t.id, name=t.name, lab_profile_id=t.lab_profile_id)
+
+
+def _web_target_info(t: Target) -> WebTargetInfo:
+    if t.stand_id is None:  # pragma: no cover - CHECK схемы: веб-цель имеет стенд
+        raise AppError(ErrorCode.INTERNAL_ERROR)
+    return WebTargetInfo(id=t.id, name=t.name, target_type=t.target_type, stand_id=t.stand_id)
+
+
+def _web_audit_info(a: Audit, scope: WebScope) -> WebAuditInfo:
+    return WebAuditInfo(
+        **_audit_info(a).model_dump(),
+        session_state=a.session_state,
+        scope=ScopeInfo(
+            revision_no=scope.revision_no,
+            manifest_digest=scope.manifest_digest,
+            policy_version=scope.policy_version,
+            route_set_digest=scope.route_set_digest,
+            plan_digest=scope.plan_digest,
+            auth_context_digest=scope.auth_context_digest,
+            revoked=scope.revoked,
+        ),
+    )
+
+
+def _web_notices(*audits: AuditMeta) -> list[Notice]:
+    return [Notice(code=code, message=WEB_NOTICES[code]) for code in web_notices(*audits)]
+
+
+def _finding_item(f: FindingView, variants: Iterable[Variant]) -> FindingItem:
+    return FindingItem(
+        fingerprint=f.fingerprint,
+        engine=f.engine,
+        rule_id=f.rule_id,
+        title=f.title,
+        severity=f.severity,
+        confidence=f.confidence,
+        cwe_id=f.cwe_id,
+        method=f.endpoint.method,
+        path=f.endpoint.path,
+        status_code=f.endpoint.status,
+        observed_statuses=list(f.observed_statuses),
+        occurrences=f.occurrences,
+        attributes_consistent=f.attributes_consistent,
+        variants=[_variant(v) for v in variants],
+        remediation=f.remediation,
+    )
 
 
 def _recommendations(
@@ -286,31 +376,22 @@ class ReportService:
 
     # --- модель отчёта -------------------------------------------------------------------------
 
-    def audit_report(self, audit_id: uuid.UUID) -> AuditReport:
+    def audit_report(self, audit_id: uuid.UUID) -> AuditReport | WebAuditReport:
         results = self._results.load(audit_id)  # 404 / 409 RESULTS_NOT_AVAILABLE
+        with session_scope(self._factory) as s:
+            scope = read_web_scope(s, audit_id)
+            plan_steps = {
+                ordinal: (route_id, expected)
+                for ordinal, route_id, expected in s.execute(
+                    select(
+                        AuditPlanStep.ordinal, AuditPlanStep.route_id, AuditPlanStep.expected_status
+                    ).where(AuditPlanStep.audit_id == audit_id)
+                )
+            }
         audit = _audit_info(results.audit)
         summary = summarize(results.endpoints, results.findings)
         limited = audit.normalization_version is None
-        findings = [
-            FindingItem(
-                fingerprint=f.fingerprint,
-                engine=f.engine,
-                rule_id=f.rule_id,
-                title=f.title,
-                severity=f.severity,
-                confidence=f.confidence,
-                cwe_id=f.cwe_id,
-                method=f.endpoint.method,
-                path=f.endpoint.path,
-                status_code=f.endpoint.status,
-                observed_statuses=list(f.observed_statuses),
-                occurrences=f.occurrences,
-                attributes_consistent=f.attributes_consistent,
-                variants=[_variant(v) for v in results.variants.get(f.id, ())],
-                remediation=f.remediation,
-            )
-            for f in select_findings(results.findings)
-        ]
+        findings = self._finding_items(results, service=False)
         endpoints = [
             EndpointItem(
                 method=e.method,
@@ -320,47 +401,88 @@ class ReportService:
                 redirect=e.redirect,
                 access_denied=e.access_denied,
             )
-            for e in aggregate_endpoints(results.endpoints)
+            for e in aggregate_endpoints(e for e in results.endpoints if not is_service(e))
         ]
         by_class = summary.unique_endpoints_by_class
-        notices = [texts.PASSIVE_NOTICE]
+        notices = [texts.PASSIVE_NOTICE if scope is None else texts.WEB_PASSIVE_NOTICE]
         if limited:
             notices.append(texts.HISTORICAL_NOTICE)
         if not findings:
             notices.append(texts.NO_FINDINGS_NOTICE)
-        return AuditReport(
+        report_summary = AuditSummary(
+            http_observations=summary.http_observations,
+            unique_endpoints=summary.unique_endpoints,
+            endpoints_success=by_class[ResponseClass.SUCCESS],
+            endpoints_redirect=by_class[ResponseClass.REDIRECT],
+            endpoints_access_denied=by_class[ResponseClass.ACCESS_DENIED],
+            endpoints_other=by_class[ResponseClass.OTHER],
+            findings=summary.findings,
+            unique_rules=summary.unique_rules,
+            by_severity=[
+                SeverityCount(severity=s, count=n) for s, n in summary.findings_by_severity.items()
+            ],
+            by_confidence=[
+                ConfidenceCount(confidence=c, count=n)
+                for c, n in summary.findings_by_confidence.items()
+            ],
+        )
+        recommendations = _recommendations(
+            (f.engine, f.rule_id, f.title, f.severity, f.remediation) for f in findings
+        )
+        if scope is None:
+            return AuditReport(
+                generated_at=_now(),
+                versions=_versions(audit),
+                target=_target_info(results.target),
+                audit=audit,
+                limited_data=limited,
+                summary=report_summary,
+                findings=findings,
+                endpoints=endpoints,
+                recommendations=recommendations,
+                notices=notices,
+            )
+        info = _web_audit_info(results.audit, scope)
+        notices += _web_notices(audit_meta(results.audit, results.target, scope))
+        return WebAuditReport(
             generated_at=_now(),
             versions=_versions(audit),
-            target=_target_info(results.target),
-            audit=audit,
+            target=_web_target_info(results.target),
+            audit=info,
             limited_data=limited,
-            summary=AuditSummary(
-                http_observations=summary.http_observations,
-                unique_endpoints=summary.unique_endpoints,
-                endpoints_success=by_class[ResponseClass.SUCCESS],
-                endpoints_redirect=by_class[ResponseClass.REDIRECT],
-                endpoints_access_denied=by_class[ResponseClass.ACCESS_DENIED],
-                endpoints_other=by_class[ResponseClass.OTHER],
-                findings=summary.findings,
-                unique_rules=summary.unique_rules,
-                by_severity=[
-                    SeverityCount(severity=s, count=n)
-                    for s, n in summary.findings_by_severity.items()
-                ],
-                by_confidence=[
-                    ConfidenceCount(confidence=c, count=n)
-                    for c, n in summary.findings_by_confidence.items()
-                ],
-            ),
+            summary=report_summary,
             findings=findings,
             endpoints=endpoints,
-            recommendations=_recommendations(
-                (f.engine, f.rule_id, f.title, f.severity, f.remediation) for f in findings
-            ),
+            recommendations=recommendations,
             notices=notices,
+            coverage=[
+                CoverageItem(
+                    ordinal=e.ordinal,
+                    role=e.role,
+                    route_id=plan_steps[e.ordinal][0],
+                    method=e.method,
+                    path=e.path,
+                    expected_status=plan_steps[e.ordinal][1],
+                    status=e.status,
+                    redirect=e.redirect,
+                )
+                for e in sorted(
+                    (x for x in results.endpoints if isinstance(x, StepEndpoint)),
+                    key=lambda x: x.ordinal,
+                )
+            ],
+            service_findings=self._finding_items(results, service=True),
         )
 
-    def comparison_report(self, comparison_id: uuid.UUID) -> ComparisonReport:
+    @staticmethod
+    def _finding_items(results: AuditResults, service: bool) -> list[FindingItem]:
+        return [
+            _finding_item(f, results.variants.get(f.id, ()))
+            for f in select_findings(results.findings)
+            if is_service(f.endpoint) is service
+        ]
+
+    def comparison_report(self, comparison_id: uuid.UUID) -> ComparisonReport | WebComparisonReport:
         # 404, 409 COMPARISON_VERSION_UNSUPPORTED, RESULTS_NOT_AVAILABLE, AUDITS_INCOMPATIBLE —
         # проверки T-017; результат — текущий алгоритм на сохранённых данных.
         record, result = self._comparisons.get(comparison_id)
@@ -378,8 +500,16 @@ class ReportService:
                     )
                 )
             }
-            target_info = _target_info(target)
             baseline_info, candidate_info = _audit_info(baseline), _audit_info(candidate)
+            b_scope, c_scope = record.baseline.web, record.candidate.web
+            web = None
+            if b_scope is not None and c_scope is not None:
+                web = (
+                    _web_target_info(target),
+                    _web_audit_info(baseline, b_scope),
+                    _web_audit_info(candidate, c_scope),
+                )
+            lab = _target_info(target) if web is None else None
 
         def remediation_of(d: FindingDiff) -> str:
             key = (
@@ -393,69 +523,101 @@ class ReportService:
 
         findings = [_finding_diff(d, remediation_of(d)) for d in result.findings]
         em, fm = result.endpoint_metrics, result.finding_metrics
+        versions = _versions(baseline_info, record.algorithm_version)
+        comparison = ComparisonInfo(
+            id=record.id,
+            algorithm_version=record.algorithm_version,
+            created_at=record.created_at,
+        )
+        endpoint_metrics = EndpointMetricsItem(
+            unique=_set(em.unique),
+            success=_set(em.success),
+            access_denied=_set(em.access_denied),
+            baseline_observations=em.baseline_observations,
+            candidate_observations=em.candidate_observations,
+            common_statuses_changed=em.common_statuses_changed,
+        )
+        finding_metrics = FindingMetricsItem(
+            findings=_set(fm.findings),
+            by_severity=[
+                SeverityBucketItem(
+                    severity=b.severity,
+                    baseline=b.baseline,
+                    candidate=b.candidate,
+                    baseline_only=b.baseline_only,
+                    candidate_only=b.candidate_only,
+                    common_unchanged=b.common_unchanged,
+                    changed_from=b.changed_from,
+                    changed_to=b.changed_to,
+                    relative_change=(
+                        None
+                        if b.relative_change_exact is None
+                        else to_float(b.relative_change_exact)
+                    ),
+                )
+                for b in fm.by_severity
+            ],
+            severity_changes=[
+                SeverityChangeItem(
+                    from_severity=c.from_severity, to_severity=c.to_severity, count=c.count
+                )
+                for c in fm.severity_changes
+            ],
+            common_changed=fm.common_changed,
+            unique_rules=_set(fm.unique_rules),
+        )
+        endpoints = [_endpoint_diff(d) for d in result.endpoints]
+        recommendations = _recommendations(
+            (
+                f.engine,
+                f.rule_id,
+                f.title,
+                max(
+                    (side.severity for side in (f.baseline, f.candidate) if side is not None),
+                    key=lambda sev: SEVERITY_RANK[sev],
+                ),
+                f.remediation,
+            )
+            for f in findings
+        )
+        if web is not None:
+            return WebComparisonReport(
+                generated_at=_now(),
+                versions=versions,
+                comparison=comparison,
+                target=web[0],
+                baseline=web[1],
+                candidate=web[2],
+                endpoint_metrics=endpoint_metrics,
+                finding_metrics=finding_metrics,
+                endpoints=endpoints,
+                findings=findings,
+                recommendations=recommendations,
+                notices=[
+                    texts.ABSENCE_NOTICE,
+                    *_web_notices(record.baseline, record.candidate),
+                    texts.METRICS_NOTICE,
+                    texts.WEB_PASSIVE_NOTICE,
+                ],
+                service_endpoints=[_endpoint_diff(d) for d in result.service_endpoints],
+                service_findings=[
+                    _finding_diff(d, remediation_of(d)) for d in result.service_findings
+                ],
+            )
+        if lab is None:  # pragma: no cover - ровно один из двух видов цели
+            raise AppError(ErrorCode.INTERNAL_ERROR)
         return ComparisonReport(
             generated_at=_now(),
-            versions=_versions(baseline_info, record.algorithm_version),
-            comparison=ComparisonInfo(
-                id=record.id,
-                algorithm_version=record.algorithm_version,
-                created_at=record.created_at,
-            ),
-            target=target_info,
+            versions=versions,
+            comparison=comparison,
+            target=lab,
             baseline=baseline_info,
             candidate=candidate_info,
-            endpoint_metrics=EndpointMetricsItem(
-                unique=_set(em.unique),
-                success=_set(em.success),
-                access_denied=_set(em.access_denied),
-                baseline_observations=em.baseline_observations,
-                candidate_observations=em.candidate_observations,
-                common_statuses_changed=em.common_statuses_changed,
-            ),
-            finding_metrics=FindingMetricsItem(
-                findings=_set(fm.findings),
-                by_severity=[
-                    SeverityBucketItem(
-                        severity=b.severity,
-                        baseline=b.baseline,
-                        candidate=b.candidate,
-                        baseline_only=b.baseline_only,
-                        candidate_only=b.candidate_only,
-                        common_unchanged=b.common_unchanged,
-                        changed_from=b.changed_from,
-                        changed_to=b.changed_to,
-                        relative_change=(
-                            None
-                            if b.relative_change_exact is None
-                            else to_float(b.relative_change_exact)
-                        ),
-                    )
-                    for b in fm.by_severity
-                ],
-                severity_changes=[
-                    SeverityChangeItem(
-                        from_severity=c.from_severity, to_severity=c.to_severity, count=c.count
-                    )
-                    for c in fm.severity_changes
-                ],
-                common_changed=fm.common_changed,
-                unique_rules=_set(fm.unique_rules),
-            ),
-            endpoints=[_endpoint_diff(d) for d in result.endpoints],
+            endpoint_metrics=endpoint_metrics,
+            finding_metrics=finding_metrics,
+            endpoints=endpoints,
             findings=findings,
-            recommendations=_recommendations(
-                (
-                    f.engine,
-                    f.rule_id,
-                    f.title,
-                    max(
-                        (side.severity for side in (f.baseline, f.candidate) if side is not None),
-                        key=lambda sev: SEVERITY_RANK[sev],
-                    ),
-                    f.remediation,
-                )
-                for f in findings
-            ),
+            recommendations=recommendations,
             notices=[texts.ABSENCE_NOTICE, texts.METRICS_NOTICE, texts.PASSIVE_NOTICE],
         )
 
@@ -482,7 +644,7 @@ class ReportService:
         if (
             pdf_units(kind, report) > MAX_PDF_UNITS
             if fmt is ReportFormat.PDF
-            else (len(report.findings) + len(report.endpoints) > MAX_ROWS)
+            else report_rows(report) > MAX_ROWS
         ):
             raise AppError(ErrorCode.REPORT_TOO_LARGE)
         if fmt is ReportFormat.HTML:
