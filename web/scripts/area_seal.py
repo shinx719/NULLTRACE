@@ -4,8 +4,9 @@
 arm` (не служба): он читает один поток `docker events` с момента до проверок `arm`. История
 `docker events --since` для этого непригодна: буфер демона ограничен. Поток не возобновляется: его
 конец (перезапуск демона, сбой), сигнал или предельный срок — строка `lost`; убитый процесс виден по
-`/proc`. Полнота чтения — барьер: `docker exec … true nt-barrier-<nonce>` в участнике области
-порождает событие, и всё, что было раньше него, наблюдатель уже записал.
+`/proc`. Сигнал и срок ждёт отдельный поток (`sigwait`): чтение пустого потока их не задерживает.
+Полнота чтения — барьер: `docker exec … true nt-barrier-<nonce>` в участнике области порождает
+событие, и всё, что было раньше него, наблюдатель уже записал.
 
     python3 area_seal.py watch ПОДТВЕРЖДЕНИЕ ЖУРНАЛ СРОК_С
         наблюдать участников и сети из подтверждения; журнал — строки JSON
@@ -22,14 +23,15 @@ arm` (не служба): он читает один поток `docker events` 
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import signal
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
-from types import FrameType
 from typing import Any
 
 HERE = Path(__file__).resolve().parent
@@ -54,6 +56,7 @@ from nulltrace_webcore.ticket import (  # noqa: E402
 
 BARRIER = "exec_create: true nt-barrier-"
 MAX_ATTEST_BYTES = 64 * 1024
+REAP_S = 5.0  # предел ожидания потомка после SIGKILL
 
 
 def proc_start(pid: int) -> str | None:
@@ -72,42 +75,67 @@ def watch(attest: str, log: str, max_s: int) -> int:
     nets = {n["id"] for n in fp["networks"].values()}
     fd = os.open(log, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_APPEND, 0o600)
 
-    def put(**doc: Any) -> None:
-        os.write(fd, json.dumps(doc).encode() + b"\n")
+    stops = {signal.SIGTERM, signal.SIGALRM}
+    signal.pthread_sigmask(signal.SIG_BLOCK, stops)  # до записи start; маску наследуют все потоки
+    lock, closed = threading.Lock(), False
 
-    def end(signum: int, _frame: FrameType | None) -> None:
-        put(ev="lost", why="expired" if signum == signal.SIGALRM else "terminated")
+    def put(*, last: bool = False, **doc: Any) -> None:
+        nonlocal closed
+        with lock:
+            if closed:  # lost — последняя строка журнала
+                return
+            closed = last
+            os.write(fd, json.dumps(doc).encode() + b"\n")
+
+    def reap() -> None:
         proc.kill()
-        os._exit(1)
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            proc.wait(REAP_S)
+
+    def on_signal() -> None:
+        # Обработчик signal.signal непригоден: его код выполняет только основной поток, а тот может
+        # уже войти в read() — тогда сигнал ждал бы следующего события.
+        try:
+            why = "expired" if signal.sigwait(stops) == signal.SIGALRM else "terminated"
+            put(last=True, ev="lost", why=why)
+            reap()
+        finally:
+            os._exit(1)  # и при ошибке записи: завершившийся наблюдатель — потеря наблюдения
 
     since = time.time()
     put(ev="start", ms=int(since * 1000), pid=os.getpid(), pidstart=proc_start(os.getpid()))
+    signal.alarm(max_s)
     cmd = ["docker", "events", "--format", "{{json .}}", "--since", f"{since:.6f}"]
     cmd += ["--filter", "type=container", "--filter", "type=network"]
     proc = subprocess.Popen(  # noqa: S603
-        cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL
+        cmd,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        # Потомок маску не наследует. Других потоков ещё нет — preexec_fn безопасен.
+        preexec_fn=lambda: signal.pthread_sigmask(signal.SIG_UNBLOCK, stops),
     )
-    signal.signal(signal.SIGTERM, end)
-    signal.signal(signal.SIGALRM, end)
-    signal.alarm(max_s)
-    assert proc.stdout is not None  # noqa: S101
-    for line in proc.stdout:
-        try:
-            ev = json.loads(line)
-            action = str(ev["Action"])
-            if action.startswith(BARRIER) and ev["Actor"]["ID"] in ids:
-                nonce = action[len(BARRIER) :].strip()
-                put(ev="barrier", nonce=nonce, ms=int(ev["timeNano"]) // 10**6)
-                continue
-            change = event_change(ev, nets, ids)
-        except (ValueError, KeyError, TypeError, AttributeError):
-            put(ev="lost", why="format")
-            proc.kill()
-            return 1
-        if change is not None:
-            put(ev="change", what=change)
-    put(ev="lost", why="stream-ended")
-    return 1
+    try:
+        threading.Thread(target=on_signal, daemon=True).start()
+        assert proc.stdout is not None  # noqa: S101
+        for line in proc.stdout:
+            try:
+                ev = json.loads(line)
+                action = str(ev["Action"])
+                if action.startswith(BARRIER) and ev["Actor"]["ID"] in ids:
+                    nonce = action[len(BARRIER) :].strip()
+                    put(ev="barrier", nonce=nonce, ms=int(ev["timeNano"]) // 10**6)
+                    continue
+                change = event_change(ev, nets, ids)
+            except (ValueError, KeyError, TypeError, AttributeError):
+                put(last=True, ev="lost", why="format")
+                return 1
+            if change is not None:
+                put(ev="change", what=change)
+        put(last=True, ev="lost", why="stream-ended")
+        return 1
+    finally:
+        reap()
 
 
 def status(log: str, nonce: str) -> tuple[int, str]:
