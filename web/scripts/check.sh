@@ -107,7 +107,8 @@ fast_scripts() {
   py() { uv run --no-sync --project backend python "$@"; }
   py web/tools/test_stand_manifest.py && py web/probe/test_probe.py \
     && py web/scripts/test_area_inspect.py && py web/scripts/test_area_seal.py \
-    && py web/stands/negative/test_app.py && py web/scripts/test_marker_scan.py
+    && py web/stands/negative/test_app.py && py web/scripts/test_marker_scan.py \
+    && py web/scripts/test_gray_boundary.py
 }
 fast() {  # проекты независимы — параллельно
   local p names=() pids=() i rc t0="${SECONDS}" list

@@ -12,6 +12,8 @@
     end RUN BOOT                             # run/end и подтверждение quiesced (≤ 8 с)
     ledger RUN BOOT                          # учёт: критерии 1–9 и счётчики допусков
     events                                   # учёт последнего прогона полностью (T-030)
+    held SECONDS                             # учёт открытого прогона, когда стенду отправлен запрос
+                                            # без ответа (стенд удержан); нет такого — отказ
     permit RUN STEP METHOD PATH              # разрешение без запроса (истечение, квоты)
     cycle N PREFIX TARGET BOOT MAC           # до N пар run/begin + run/end — до первого отказа
                                             # (заполнение квоты прогонов gate)
@@ -207,6 +209,19 @@ def main(argv: list[str]) -> int:
             t0 = time.monotonic()
             ok = gr.end()
             return _out({"quiesced": ok, "seconds": round(time.monotonic() - t0, 2)})
+        if cmd == "held" and len(args) == 1:
+            client, end = _client(), time.monotonic() + float(args[0])
+            while time.monotonic() < end:
+                st = client.state()
+                if st["active"] == 1:
+                    gr = egress.GateRun(
+                        client, boot=st["boot"], target="-", stand_mac="-", run_id=st["run_id"]
+                    )
+                    events = gr.ledger()[0].events
+                    if events and events[-1].get("ev") == "upstream-request-sent":
+                        return _out({"events": events})
+                time.sleep(0.05)
+            return _out({"error": "no-exchange"}, 2)
         if cmd == "events" and not args:
             st = _client().state()
             boot, run = str(st["boot"]), str(st["run_id"])
