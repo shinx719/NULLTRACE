@@ -9,8 +9,8 @@ W="$(mktemp -d)"; trap 'rm -rf "${W}"' EXIT
 R="${W}/repo"; BAD=0; PIDS=()
 unset CHECK_BASE CHECK_PROJECTS CHECK_RESULTS GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
 export GIT_CONFIG_GLOBAL="${W}/gitconfig" GIT_CONFIG_NOSYSTEM=1
-git config --global user.name test; git config --global user.email test@example.invalid
-git config --global core.autocrlf false; git config --global init.defaultBranch main
+printf '[user]\nname = test\nemail = test@example.invalid\n[core]\nautocrlf = false\n[init]\ndefaultBranch = main\n' \
+  >"${GIT_CONFIG_GLOBAL}"
 
 # --- подмены и репозиторий -------------------------------------------------------------------------------------------
 mkdir -p "${W}/bin" "${R}/web/scripts"
@@ -109,4 +109,4 @@ full_steps() (  # состав шагов нового охвата — как �
 full_steps || BAD=1
 for p in "${PIDS[@]}"; do wait "${p}" || BAD=1; done
 if [ "${BAD}" -ne 0 ]; then echo "TEST-CHECK-FAST: ПРОВАЛ"; exit 1; fi
-echo "TEST-CHECK-FAST: ПРОЙДЕН (${#PIDS[@]} случаев и состав шагов)"
+echo "TEST-CHECK-FAST: ПРОЙДЕН (случаев: ${#PIDS[@]}, и состав шагов)"
