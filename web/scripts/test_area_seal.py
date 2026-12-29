@@ -98,12 +98,15 @@ class WatchTest(unittest.TestCase):
         while not (self.log.exists() and self.log.read_bytes()) and time.monotonic() < end:
             time.sleep(0.01)  # события сценария — только после начала наблюдения
 
-    def restart(self, mode: str, sig: int, events: str = "") -> None:
+    def restart(self, mode: str, sig: int, events: str = "", fake: str = FAKE) -> None:
+        if self.proc.poll() is None:  # дождаться потомка: иначе он получит новый сценарий
+            self.assertEqual(self.barrier("ready").split()[0], "OK")
         self.proc.kill()
         self.proc.wait()
         subprocess.run(["pkill", "-f", str(self.events)])
         self.log.unlink()
         self.events.write_text(events)
+        (self.dir / "docker").write_text(fake)
         env = {**os.environ, "PATH": f"{self.dir}:{os.environ['PATH']}"}
         env["NT_EVENTS"] = str(self.events)
         cmd = [sys.executable, "-c", HARNESS, str(HERE), mode, str(int(sig))]
@@ -232,8 +235,7 @@ class WatchTest(unittest.TestCase):
         for why, sig, events, close in cases:
             for mode in ("read", "write"):
                 with self.subTest(why=why, mode=mode):
-                    (self.dir / "docker").write_text(SILENT + close + "\n")
-                    self.restart(mode, sig, events)
+                    self.restart(mode, sig, events, SILENT + close + "\n")
                     self.assertEqual(self.proc.wait(10), 1)
                     child = int(Path(f"{self.events}.pid").read_text())
                     alive = Path(f"/proc/{child}").exists()  # до очистки самим тестом
