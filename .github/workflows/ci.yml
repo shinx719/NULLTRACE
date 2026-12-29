@@ -8,9 +8,11 @@ on:
 permissions:
   contents: read
 
+# Новый прогон отменяет устаревший только в PR. У main группа — на SHA: послемержевая проверка каждого коммита
+# доходит до конца, а ожидающую не вытесняет следующий merge.
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   secrets-scan:
@@ -260,6 +262,7 @@ jobs:
           python3 docs/research/evidence/T-028-zexp/test_gatecore.py
           python3 docs/research/evidence/T-028-zexp/test_gate.py
           for m in web/stands/*/manifest.json; do python3 -I web/tools/stand_manifest.py check "$m"; done
+          bash web/scripts/test-check-fast.sh
       # Отрицательные интеграционные тесты обёрток (временные синтетические ресурсы) и сквозной положительный
       # сценарий проекта nulltrace-v02dev: сборка, запуск на 127.0.0.1:28000/28080, резервная копия и откат.
       - name: v02dev wrappers — negative integration tests + e2e (dc.sh, db-backup/restore)
