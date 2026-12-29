@@ -12,6 +12,7 @@ check() { if [ "$1" = "$2" ]; then ok "$3 (${1})"; else fail "$3: ожидало
 call() {  # метод, путь, [тело JSON] → код HTTP; тело ответа — ${TMPD}/body
   local args=(-sS -o "${TMPD}/body" -w '%{http_code}' -X "$1" -H 'Content-Type: application/json')
   [ $# -lt 3 ] || args+=(-d "$3")
+  [ -z "${CALL_MAX_S:-}" ] || args+=(--max-time "${CALL_MAX_S}")
   curl "${args[@]}" "${API}$2"
 }
 field() { python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); print(eval(sys.argv[2], {"d": d}))' "${TMPD}/body" "$1"; }
