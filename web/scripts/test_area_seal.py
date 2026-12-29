@@ -29,10 +29,15 @@ FAKE = """#!/bin/sh
 [ "$1" = events ] || exit 9
 exec tail -n +1 -f "$NT_EVENTS"
 """
+# Потомок, который сам не завершится: закрытия канала не заметит. Один ответ и молчание.
+SILENT = """#!/bin/sh
+echo $$ > "$NT_EVENTS.pid"
+cat "$NT_EVENTS"
+exec sleep 60"""
 # Наблюдатель с сигналом в заданный момент (без ptrace и особых прав). `read`: kill(2) вызывает
 # цепочка итераторов на C между разбором барьера и чтением пустого потока — байткода между ними нет,
 # обработчик Python выполниться не успевает. `spawn`: сразу после запуска потомка. `write`: как
-# `read`, но строку lost записать нельзя.
+# `read`, но строку lost записать нельзя. Сигнал 0 — без сигнала.
 HARNESS = """
 import ctypes, itertools, os, subprocess, sys
 sys.path.insert(0, sys.argv[1])
@@ -93,12 +98,12 @@ class WatchTest(unittest.TestCase):
         while not (self.log.exists() and self.log.read_bytes()) and time.monotonic() < end:
             time.sleep(0.01)  # события сценария — только после начала наблюдения
 
-    def restart(self, mode: str, sig: signal.Signals) -> None:
+    def restart(self, mode: str, sig: int, events: str = "") -> None:
         self.proc.kill()
         self.proc.wait()
         subprocess.run(["pkill", "-f", str(self.events)])
         self.log.unlink()
-        self.events.write_text("")
+        self.events.write_text(events)
         env = {**os.environ, "PATH": f"{self.dir}:{os.environ['PATH']}"}
         env["NT_EVENTS"] = str(self.events)
         cmd = [sys.executable, "-c", HARNESS, str(HERE), mode, str(int(sig))]
@@ -215,6 +220,29 @@ class WatchTest(unittest.TestCase):
         self.assertEqual(self.proc.wait(10), 1)
         self.assertEqual(self.journal(), [("start", None), ("barrier", "n1")])
         self.assertEqual(a.status(str(self.log), "n1"), (1, "observation-lost"))
+
+    def test_silent_child_is_reaped_even_if_lost_is_unwritable(self) -> None:
+        barrier, bad = event("container", "exec_create: true nt-barrier-n1", CID), "not json\n"
+        cases = (
+            ("terminated", signal.SIGTERM, barrier, ""),
+            ("expired", signal.SIGALRM, barrier, ""),
+            ("format", 0, barrier + bad, ""),
+            ("stream-ended", 0, barrier, " >&-"),  # поток закрыт, процесс жив
+        )
+        for why, sig, events, close in cases:
+            for mode in ("read", "write"):
+                with self.subTest(why=why, mode=mode):
+                    (self.dir / "docker").write_text(SILENT + close + "\n")
+                    self.restart(mode, sig, events)
+                    self.assertEqual(self.proc.wait(10), 1)
+                    child = int(Path(f"{self.events}.pid").read_text())
+                    alive = Path(f"/proc/{child}").exists()  # до очистки самим тестом
+                    if alive:
+                        os.kill(child, signal.SIGKILL)
+                    self.assertFalse(alive, "потомок пережил наблюдателя")
+                    lost = [("lost", why)] if mode == "read" else []
+                    self.assertEqual(self.journal(), [("start", None), ("barrier", "n1"), *lost])
+                    self.assertEqual(a.status(str(self.log), "n1"), (1, "observation-lost"))
 
     def test_killed_watcher_child_is_cleaned_by_host(self) -> None:
         self.assertEqual(self.barrier().split()[0], "OK")

@@ -56,7 +56,7 @@ from nulltrace_webcore.ticket import (  # noqa: E402
 
 BARRIER = "exec_create: true nt-barrier-"
 MAX_ATTEST_BYTES = 64 * 1024
-REAP_S = 5.0  # предел ожидания потомка после SIGKILL
+REAP_S = 2.0  # предел ожидания потомка после SIGKILL; меньше 3 с до SIGKILL от watch_stop
 
 
 def proc_start(pid: int) -> str | None:
@@ -98,9 +98,11 @@ def watch(attest: str, log: str, max_s: int) -> int:
         try:
             why = "expired" if signal.sigwait(stops) == signal.SIGALRM else "terminated"
             put(last=True, ev="lost", why=why)
-            reap()
-        finally:
-            os._exit(1)  # и при ошибке записи: завершившийся наблюдатель — потеря наблюдения
+        finally:  # и при ошибке записи: потомок убран, а выход наблюдателя — потеря наблюдения
+            try:
+                reap()
+            finally:
+                os._exit(1)
 
     since = time.time()
     put(ev="start", ms=int(since * 1000), pid=os.getpid(), pidstart=proc_start(os.getpid()))
