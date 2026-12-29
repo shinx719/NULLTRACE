@@ -1,6 +1,7 @@
 # T-033, эксперимент A: временные сертификаты и ключи (удаляются), ZAP и синтетический узел в internal-сети. Аргумент - каталог сценариев.
-set -u; W=$(mktemp -d); P=nt-t033a; H="$1"
-trap 'docker rm -f $P-zap $P-lab >/dev/null 2>&1; docker network rm $P >/dev/null 2>&1; rm -rf "$W"' EXIT
+# Имена уникальны; удаляется только созданное этим запуском (по ID).
+set -u; W=$(mktemp -d); P=nt-t033a-$(openssl rand -hex 4); H="$1"; Z=""; L=""; NET=""
+trap 'for c in $Z $L; do docker rm -f "$c" >/dev/null 2>&1; done; [ -n "$NET" ] && docker network rm "$NET" >/dev/null 2>&1; rm -rf "$W"' EXIT
 cd "$W"; mkdir c; cd c
 ca(){ openssl req -x509 -newkey rsa:2048 -nodes -keyout $1.key -out $1.crt -subj "/CN=$1" -days 2 -addext keyUsage=critical,keyCertSign,cRLSign 2>/dev/null; }
 leaf(){ openssl req -newkey rsa:2048 -nodes -keyout $1.key -out $1.csr -subj "/CN=$2" 2>/dev/null
@@ -12,6 +13,7 @@ printf '[ca]\ndefault_ca=d\n[d]\ndatabase=idx\nserial=ser\nnew_certs_dir=.\ndefa
 rm expired.crt; openssl ca -batch -config ca.cnf -cert realca.crt -keyfile realca.key -in expired.csr -out expired.crt -startdate 20200101000000Z -enddate 20200102000000Z -notext 2>&1 | grep -i error
 [ -s expired.crt ] || echo "expired.crt не создан"
 chmod 644 *; cd ..; K=$(openssl rand -hex 24); printf %s "$K" > key; chmod 644 key; chmod 755 "$W" c
-docker network create --internal --subnet 10.239.33.0/28 $P >/dev/null
-docker run -d --name $P-zap --network $P --memory 1500m --cpus 2 --cap-drop ALL --security-opt no-new-privileges -e ZAP_HEAP=768m -v "$W/key:/run/secrets/zap_api_key:ro" nulltrace-zap:v02dev >/dev/null
-docker run --name $P-lab --network $P --memory 256m --cap-drop ALL -v "$W/c:/certs:ro" -v "$H/tls_lab.py:/x.py:ro" python:3.12-slim python -I /x.py $P-zap "$K" 2>&1
+NET=$(docker network create --internal --subnet 10.239.33.0/28 $P) || exit 1
+Z=$(docker run -d --name $P-zap --network $P --memory 1500m --cpus 2 --cap-drop ALL --security-opt no-new-privileges -e ZAP_HEAP=768m -v "$W/key:/run/secrets/zap_api_key:ro" nulltrace-zap:v02dev) || exit 1
+L=$(docker create --name $P-lab --network $P --memory 256m --cap-drop ALL -v "$W/c:/certs:ro" -v "$H/tls_lab.py:/x.py:ro" python:3.12-slim python -I /x.py $P-zap "$K") || exit 1
+docker start -a "$L" 2>&1
