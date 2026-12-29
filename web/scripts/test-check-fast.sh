@@ -50,6 +50,7 @@ run_case() (  # описание, код, проекты, образец выв�
   if [ "${got_rc}" != "${rc}" ] || [ "${got}" != "${want}" ] || ! grep -qE -- "${text}" "${CASE}/out"; then
     echo "FAIL: ${name}: код ${got_rc} (ожидался ${rc}), проекты «${got}» (ожидались «${want}»), образец «${text}»"; exit 1
   fi
+  if [[ "${vars}" == NOT=* ]] && tr ' ' _ <"${CASE}/out" | grep -qF -- "${vars#NOT=}"; then echo "FAIL: ${name}: лишняя отметка"; exit 1; fi
   if [ "${rc}" != 2 ] && ! grep -q "^scripts	" "${CASE}/r.tsv"; then echo "FAIL: ${name}: scripts не выполнены"; exit 1; fi
   echo "OK:   ${name} (код ${got_rc}: ${got:-—})"
 )
@@ -61,7 +62,7 @@ case_ "только web/gate" 0 "web-gate" "" "" put web/gate/f.txt
 case_ "только web/executor" 0 "web-executor" "" "" put web/executor/f.txt
 case_ "web/core — все зависимые" 0 "backend web-core web-executor web-gate" "" "" put web/core/f.txt
 case_ "только frontend" 0 "frontend" "" "" put frontend/f.txt
-case_ "lab/runner и сверка сценариев backend" 0 "backend lab-runner" "" "" put lab/runner/f.txt
+case_ "lab/runner — и сверки backend, web/executor" 0 "backend lab-runner web-executor" "" "" put lab/runner/f.txt
 case_ "только lab/training-app" 0 "lab-training-app" "" "" put lab/training-app/f.txt
 case_ "Dockerfile проекта — и backend (digest образов)" 0 "backend lab-training-app" "" "" put lab/training-app/Dockerfile
 case_ "только docs/*.md" 0 "" "проекты не затронуты" "" put docs/QA.md
@@ -81,6 +82,20 @@ case_ "перенос web/core → backend: обе стороны" 0 "backend we
 case_ "перенос web/gate → docs: обе стороны" 0 "web-gate" "" "" move web/gate/f.txt docs/m.md
 committed() { put web/gate/f.txt; git commit -qam c; put frontend/f.txt; git add -A; }
 case_ "commit ветки и индекс" 0 "frontend web-gate" "" "" committed
+staged() { put "$1"; git add -- "$1"; }
+staged_undone() { staged web/core/f.txt; git show HEAD:web/core/f.txt >web/core/f.txt; }
+staged_mixed() { staged web/gate/f.txt; seq 5 >web/gate/f.txt; put frontend/f.txt; }
+staged_new_gone() { staged web/executor/new.txt; rm web/executor/new.txt; }
+staged_move_back() { move web/core/f.txt web/gate/m.txt; mv web/gate/m.txt web/core/f.txt; }
+INDEX="НЕ ПРОВЕРЕНО содержимое индекса"
+case_ "индекс изменён, рабочее дерево возвращено к базе" 0 "backend web-core web-executor web-gate" "${INDEX}" "" staged_undone
+case_ "разные изменения в индексе и рабочем дереве" 0 "frontend web-gate" "${INDEX}" "" staged_mixed
+case_ "новый файл в индексе удалён в рабочем дереве" 0 "web-executor" "${INDEX}" "" staged_new_gone
+case_ "перенос в индексе отменён в рабочем дереве" 0 "backend web-core web-executor web-gate" "${INDEX}" "" staged_move_back
+only_index() { staged web/gate/f.txt; }
+case_ "индекс совпадает с рабочим деревом — без отметки" 0 "web-gate" "" "NOT=${INDEX// /_}" only_index
+newline() { mkdir -p $'docs/x\nweb/core'; put $'web/gate/a\nb.txt' $'docs/x\nweb/core/y.md'; }
+[ "$(uname -s)" != Linux ] || case_ "перевод строки в имени: границы имён сохранены" 0 "web-gate" "" "" newline
 
 case_ "неверная база" 2 "" "база сравнения не найдена: no-such" "CHECK_BASE=no-such" put backend/f.txt
 case_ "отказ git diff" 2 "" "ошибка git" "" broken_git diff
@@ -88,8 +103,14 @@ case_ "отказ git ls-files" 2 "" "ошибка git" "" broken_git ls-files
 
 case_ "CHECK_PROJECTS — ограниченный запуск" 0 "frontend" "НЕ ПОЛНЫЙ FAST" "CHECK_PROJECTS=frontend" put backend/f.txt
 case_ "CHECK_PROJECTS: неизвестное имя" 2 "" "неизвестный проект: web/none" "CHECK_PROJECTS=web/none" true
+projects() { export CHECK_PROJECTS="$1"; }
+case_ "CHECK_PROJECTS: два проекта" 0 "backend frontend" "НЕ ПОЛНЫЙ FAST" "" projects "frontend backend"
+case_ "CHECK_PROJECTS: повтор" 2 "" "проект повторён: frontend" "" projects "frontend backend frontend"
+case_ "CHECK_PROJECTS: пустое значение" 2 "" "список пуст" "" projects ""
+case_ "CHECK_PROJECTS: пробелы" 2 "" "список пуст" "" projects "  	 "
+case_ "CHECK_PROJECTS: шаблон не раскрывается" 2 "" "неизвестный проект: \*" "" projects "*"
 
-case_ "отказ mypy в новом охвате" 1 "backend lab-runner" "CHECK: ПРОВАЛ" "STUB_FAIL=lab/runner.*mypy" put lab/runner/f.txt
+case_ "отказ mypy в новом охвате" 1 "backend lab-runner web-executor" "CHECK: ПРОВАЛ" "STUB_FAIL=lab/runner.*mypy" put lab/runner/f.txt
 case_ "отказ сборки frontend" 1 "frontend" "CHECK: ПРОВАЛ" "STUB_FAIL=frontend.npm.run.build" put frontend/f.txt
 case_ "отказ проверки scripts" 1 "" "CHECK: ПРОВАЛ" "STUB_FAIL=uv.*web/ruff.toml" put docs/QA.md
 [ "$(uname -s)" = Linux ] || case_ "Linux-only тесты: пропуск виден в выводе" 0 "web-gate" "^web-gate: ПРОПУЩЕНО.*только Linux" "" put web/gate/f.txt

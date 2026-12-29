@@ -72,13 +72,22 @@ run_checks() {  # имена — последовательно, с длител
 
 # --- fast ------------------------------------------------------------------------------------------------------------
 PROJECTS=(web/core web/gate web/executor backend lab/runner lab/training-app frontend)
-changed_files() {  # имена относительно базы сравнения (рабочее дерево и новые файлы), по строке; коды: 3 — нет базы, 4 — git
+changed_files() {  # имена: база ↔ индекс, индекс ↔ рабочее дерево, новые файлы; по строке; коды: 3 — нет базы, 4 — git
   local base; base="$(git merge-base HEAD "${CHECK_BASE:-origin/main}")" || return 3
-  # --no-renames: перенос — удаление и добавление, видны обе стороны; -z — имена без экранирования
-  { git diff --name-only --no-renames -z "${base}" && git ls-files --others --exclude-standard -z; } | tr '\0' '\n' || return 4
+  # --no-renames: перенос — удаление и добавление, видны обе стороны; перевод строки в имени — \001, границы сохранены
+  { git diff --cached --name-only --no-renames -z "${base}" && git diff --name-only --no-renames -z \
+    && git ls-files --others --exclude-standard -z; } | tr '\n\0' '\001\n' || return 4
+}
+index_note() {  # проверяется рабочее дерево: иное содержимое индекса отмечается; код 4 — git
+  local staged rest
+  staged="$(git diff --cached --name-only HEAD)" || return 4
+  rest="$(git diff --name-only && git ls-files --others --exclude-standard)" || return 4
+  [ -z "${staged}" ] || [ -z "${rest}" ] \
+    || echo "НЕ ПРОВЕРЕНО содержимое индекса: оно отличается от рабочего дерева, а проверяется рабочее дерево"
 }
 projects_of() {  # имена файлов → проекты; общий или неизвестный путь — все проекты. Связи — по входам тестов проектов:
-  # backend читает docs/ENVIRONMENT.md (digest всех Dockerfile*) и сценарии lab/runner; web/core — зависимость трёх проектов
+  # backend читает docs/ENVIRONMENT.md (digest всех Dockerfile*), backend и web/executor — код lab/runner; web/core —
+  # зависимость трёх проектов
   local f sel="" p
   while IFS= read -r f; do
     [ -n "${f}" ] || continue
@@ -87,7 +96,7 @@ projects_of() {  # имена файлов → проекты; общий или
       web/gate/*) sel+=" web/gate " ;;
       web/executor/*) sel+=" web/executor " ;;
       backend/*|docs/ENVIRONMENT.md) sel+=" backend " ;;
-      lab/runner/*) sel+=" lab/runner backend " ;;
+      lab/runner/*) sel+=" lab/runner backend web/executor " ;;
       lab/training-app/*) sel+=" lab/training-app " ;;
       frontend/*) sel+=" frontend " ;;
       docs/*.md) ;;
@@ -97,12 +106,16 @@ projects_of() {  # имена файлов → проекты; общий или
   done
   for p in "${PROJECTS[@]}"; do [[ "${sel}" != *" ${p} "* ]] || echo "${p}"; done
 }
-select_projects() {  # → LIST; коды 3 и 4 — changed_files, 5 — неизвестное имя в CHECK_PROJECTS
-  local p files
-  if [ -n "${CHECK_PROJECTS:-}" ]; then
-    LIST="${CHECK_PROJECTS}"
-    for p in ${LIST}; do
+select_projects() {  # → LIST, NOTE; коды 3 и 4 — git (выше), 5 — неверный CHECK_PROJECTS
+  local p files names=()
+  NOTE="$(index_note)" || return
+  if [ -n "${CHECK_PROJECTS+x}" ]; then
+    read -r -d '' -a names <<<"${CHECK_PROJECTS}" || true  # по пробелам и строкам, без раскрытия шаблонов
+    [ "${#names[@]}" -gt 0 ] || { echo "CHECK_PROJECTS: список пуст" >&2; return 5; }
+    for p in "${names[@]}"; do
       [[ " ${PROJECTS[*]} " == *" ${p} "* ]] || { echo "неизвестный проект: ${p} (есть: ${PROJECTS[*]})" >&2; return 5; }
+      [[ " ${LIST} " != *" ${p} "* ]] || { echo "CHECK_PROJECTS: проект повторён: ${p}" >&2; return 5; }
+      LIST+=" ${p}"
     done
     return 0
   fi
@@ -153,7 +166,7 @@ fast_scripts() {
     && bash web/scripts/test-check-fast.sh
 }
 fast() {  # проекты независимы — параллельно
-  local p names=() pids=() i rc=0 t0="${SECONDS}" LIST=""
+  local p names=() pids=() i rc=0 t0="${SECONDS}" LIST="" NOTE=""
   select_projects || rc=$?
   case "${rc}" in
     0) ;;
@@ -176,6 +189,7 @@ fast() {  # проекты независимы — параллельно
     grep -E '^ПРОПУЩЕНО|^[0-9]+ passed.* skipped' "${RESULTS%.tsv}.${names[$i]}.log" | sed "s|^|${names[$i]}: |"
     [ "${rc}" = 0 ] || { echo "--- ${names[$i]}"; tail -n 25 "${RESULTS%.tsv}.${names[$i]}.log"; }
   done
+  [ -z "${NOTE}" ] || echo "${NOTE}"
   [ -z "${CHECK_PROJECTS:-}" ] || echo "НЕ ПОЛНЫЙ FAST: проекты заданы вручную (CHECK_PROJECTS=${CHECK_PROJECTS})"
   echo "всего $((SECONDS - t0)) с"; finish
 }
