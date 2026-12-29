@@ -1,0 +1,25 @@
+A1 проверка TLS шлюзом: {'верный': 'ok', 'чужое имя': "cert:Hostname mismatch, certificate is not valid for 'site.test'.", 'истёкший': 'cert:certificate has expired', 'недоверенный': 'cert:unable to get local issuer certificate'}
+ZAP {'version': '2.17.1'}
+{'Result': 'OK'} {'Result': 'OK'} {'Result': 'OK'}
+
+B1 http:// через ZAP, TLS только шлюз
+  клиент: HTTP/1.1 200 OK
+  шлюз видит: [('proxy', 'GET http://site.test:80/ HTTP/1.1')]
+  источник: ['ok']
+  сообщения ZAP: ['GET http://site.test/ HTTP/1.1', 'GET http://site.test HTTP/1.1']
+  правила: [('10020', 'Missing Anti-clickjacking Header'), ('10021', 'X-Content-Type-Options Header Missing'), ('10038', 'Content Security Policy (CSP) Header Not Set')]
+
+B2 CONNECT, TLS завершают ZAP и шлюз
+  клиент: HTTP/1.1 200 OK
+  шлюз видит: [('proxy', 'CONNECT site.test:443 HTTP/1.1'), ('tls', 'GET / HTTP/1.1')]
+  источник: ['ok']
+  сообщения ZAP: ['GET https://site.test/ HTTP/1.1', 'GET https://site.test HTTP/1.1']
+  правила: [('10011', 'Cookie Without Secure Flag'), ('10015', 'Re-examine Cache-control Directives'), ('10020', 'Missing Anti-clickjacking Header'), ('10021', 'X-Content-Type-Options Header Missing'), ('10035', 'Strict-Transport-Security Header Not Set'), ('10038', 'Content Security Policy (CSP) Header Not Set')]
+
+B3 https:// без CONNECT к ZAP
+  клиент: HTTP/1.1 200 OK
+  шлюз видит: [('proxy', 'CONNECT site.test:443 HTTP/1.1'), ('tls', 'GET / HTTP/1.1')]
+  источник: ['ok']
+  сообщения ZAP: ['GET https://site.test/ HTTP/1.1', 'GET https://site.test HTTP/1.1']
+  правила: [('10011', 'Cookie Without Secure Flag'), ('10015', 'Re-examine Cache-control Directives'), ('10020', 'Missing Anti-clickjacking Header'), ('10021', 'X-Content-Type-Options Header Missing'), ('10035', 'Strict-Transport-Security Header Not Set'), ('10038', 'Content Security Policy (CSP) Header Not Set')]
+код 0
