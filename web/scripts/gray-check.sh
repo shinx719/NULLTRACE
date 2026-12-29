@@ -16,8 +16,9 @@
 # контроля этого же аудита, при удержанном стенде (docker pause) и доказанном учётом gate начатом обмене; новые запросы
 # после этой границы — провал (gray_boundary.py). Нет условий — штатной остановки нет, только аварийная, сценарий — провал.
 # Отзыв всегда проверяется с искусственно запаздывающим наблюдателем (REVOKE_LAG_S) — регрессия гонки CI 52234145576.
-# Самопроверки, ожидаемый код — 1: GRAY_FAULT=no-control — наблюдатель ничего не находит; GRAY_FAULT=late-request — после
-# снимка границы начинается ещё один запрос.
+# Неподтверждённое снятие паузы, аварийная остановка или очистка — прекращение проверки (fatal), а не следующий прогон.
+# Самопроверки, ожидаемый код — 1: GRAY_FAULT=no-control — наблюдатель ничего не находит; late-request — после снимка
+# границы начинается ещё один запрос; stuck-pause — пауза стенда не снимается ни одним способом.
 # Значения секретов не печатаются. Коды: 0 — пройдено; 1 — провал.
 set -uo pipefail
 cd "$(dirname "$0")/../.."
@@ -29,6 +30,7 @@ OUT=web/.check-results/gray
 FAILS=0
 WATCH_DEADLINE_S=90  # наблюдатель ZAP: предел timeout внутри контейнера, снаружи — на 10 с больше
 HOLD_S=2             # ожидание контроля при одном удержании
+CONTROL_MAX_MS=40000 # получение контроля целиком, все удержания
 HOLD_FRESH_MS=1000   # снимок и остановка — только в начале удержания
 HOLD_MAX_MS=4000     # предел удержания запроса, снимает сторож: меньше срока запроса исполнителя (5 с) и обмена gate (6 с)
 REVOKE_LAG_S=4
@@ -36,17 +38,35 @@ export CALL_MAX_S=30
 TMPD="$(mktemp -d)"  # 0700; общий umask не меняется: каталог подтверждений читает исполнитель
 be=nulltrace-v02dev-backend-1
 source web/scripts/web-mode-lib.sh
+source web/scripts/stand-hold-lib.sh
 
-cleanup() {
-  release_stand; stop_watch
-  V02DEV_WEB="${STAND}" timeout -k 5 180 "${DC[@]}" down --remove-orphans >/dev/null 2>&1
-  timeout -k 5 180 "${AC[@]}" down catalog >/dev/null 2>&1; timeout -k 5 180 "${AC[@]}" down helpdesk >/dev/null 2>&1
-  rm -rf "${TMPD}"
+# Разбор области и стека с подтверждением: код 0 — команды успешны и контейнеров не осталось.
+teardown() {
+  local rc=0 s left
+  V02DEV_WEB="${STAND}" timeout -k 5 180 "${DC[@]}" down --remove-orphans >/dev/null 2>&1 || rc=1
+  for s in "$@"; do timeout -k 5 180 "${AC[@]}" down "${s}" >/dev/null 2>&1 || rc=1; done
+  left="$(docker ps -a --filter name=nulltrace-v02dev --format '{{.Names}}')" || rc=1
+  [ "${rc}" = 0 ] && [ -z "${left}" ] && return 0
+  echo "DIAG: очистка: код ${rc}, осталось: ${left:-нет}"; return 1
 }
-trap cleanup EXIT
+fatal() { fail "$* — проверка прекращена"; exit 1; }
+cleanup() {  # код завершения; отказ очистки — код 1
+  local rc="$1"; trap - EXIT; trap '' TERM INT HUP
+  # Снятие паузы не подтверждено — стенд удаляется принудительно: контейнер создан этой проверкой.
+  if ! release_stand && [ -n "${HELD}" ]; then docker rm -f "${HELD}" >/dev/null 2>&1; echo "DIAG: стенд на паузе удалён: $(stand_state "${HELD}")"; fi
+  stop_watch
+  teardown catalog helpdesk || { echo "FAIL: очистка не подтверждена"; rc=1; }
+  rm -rf "${TMPD}"
+  exit "${rc}"
+}
+trap 'cleanup $?' EXIT; trap 'exit 143' TERM; trap 'exit 130' INT HUP
 
 # Каждый вызов клиента docker ограничен по времени; при удержанном стенде — DOCKER_MAX_S=2.
 docker() { timeout -k 2 "${DOCKER_MAX_S:-120}" docker "$@"; }
+if [ "${GRAY_FAULT:-}" = stuck-pause ]; then
+  engine() { [ "$2" != unpause ] && curl -sf --max-time 2 --unix-socket /var/run/docker.sock -X POST "http://docker/containers/$1/$2" >/dev/null; }
+  docker() { [ "$1" != unpause ] && timeout -k 2 "${DOCKER_MAX_S:-120}" docker "$@"; }
+fi
 role_id() { docker ps -q --filter "label=org.nulltrace.area=${STAND}" --filter "label=org.nulltrace.area.role=$1" | head -n 1; }
 manifest() { python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); print(eval(sys.argv[2], {"d": d}))' "web/stands/${STAND}/manifest.json" "$1"; }
 session_of() { call GET "/v1/audits/$1" >/dev/null; field 'd["session_state"]'; }
@@ -80,24 +100,6 @@ done' >"${TMPD}/before" 2>/dev/null & WATCH=$!
 }
 # Завершение наблюдателя: timeout снимает клиента docker не позже 2 с после сигнала; процесс в контейнере — по своему пределу.
 stop_watch() { [ -z "${WATCH:-}" ] || { kill "${WATCH}" 2>/dev/null; wait "${WATCH}" 2>/dev/null; WATCH=""; }; }
-now_ms() { local u; read -r u _ </proc/uptime; echo $(( 10#${u/./} * 10 )); }  # монотонные часы
-# Пауза стенда — вызовом локального Docker API: запуск клиента docker занимает до секунды, и между «отпустить» и
-# «остановить» успевали пройти несколько шагов.
-engine() { curl -sf --max-time 2 --unix-socket /var/run/docker.sock -X POST "http://docker/containers/$1/$2" >/dev/null; }
-hold_stand() {  # контейнер стенда; независимый сторож снимает паузу через HOLD_MAX_MS, что бы ни делал тест
-  HELD="$1"; HELD_AT="$(now_ms)"; rm -f "${TMPD}/hold-expired"
-  engine "${HELD}" pause || { release_stand; return 1; }
-  ( trap - EXIT
-    while [ $(( $(now_ms) - HELD_AT )) -lt "${HOLD_MAX_MS}" ]; do sleep 0.1; done
-    : >"${TMPD}/hold-expired"; engine "${HELD}" unpause || engine "${HELD}" unpause ) >/dev/null 2>&1 & GUARD=$!
-}
-release_stand() {  # код 1 — удержание превысило предел (снял сторож)
-  local id="${HELD:-}" guard="${GUARD:-}"; HELD=""; GUARD=""
-  [ -z "${guard}" ] || { kill "${guard}" 2>/dev/null; wait "${guard}" 2>/dev/null; }
-  [ -z "${id}" ] || engine "${id}" unpause || DOCKER_MAX_S=10 docker unpause "${id}" >/dev/null 2>&1
-  [ ! -e "${TMPD}/hold-expired" ]
-}
-held_ms() { echo $(( $(now_ms) - HELD_AT )); }
 wait_control() {  # предел, с — контроль получен
   local end=$(( $(now_ms) + $1 * 1000 ))
   until [ -s "${TMPD}/before" ]; do [ "$(now_ms)" -lt "${end}" ] || return 1; sleep 0.05; done
@@ -105,51 +107,64 @@ wait_control() {  # предел, с — контроль получен
 next_request() {  # отдать ровно удержанный запрос: ответ — миллисекунды, следующий шаг — не раньше чем через 0,25 с
   local id="${HELD}"; release_stand || return 1; sleep 0.1; hold_stand "${id}"
 }
+let_go() {  # прогон — снять удержание: не подтверждено — прекращение проверки, просрочка — провал сценария
+  release_stand && return 0
+  [ -z "${HELD}" ] || fatal "$1: снятие паузы стенда не подтверждено"
+  fail "$1: запрос удержан ${HELD_FOR} мс, предел ${HOLD_MAX_MS}"; return 1
+}
+probe_held() { DOCKER_MAX_S=2 docker exec -i -e "GATE_CTL=$2" "$1" python3 - held 1.5 <web/scripts/gate_probe.py; }
 # Удержать прогон, пока наблюдатель не получит контроль; последний маршрут не отдаётся. Успех — стенд удержан не дольше
 # HOLD_FRESH_MS, вход и проверка сессии выполнены, контроль есть.
-hold_for_control() {  # число запросов до аудита, число маршрутов
-  local h prev=-1 id; id="$(role_id stand)"
-  wait_hits "${STAND}" "$(( $1 + 1 ))" || return 1  # вход: cookie уже в файлах ZAP
-  hold_stand "${id}" || return 1
+hold_for_control() {  # число запросов до аудита, число маршрутов; причина отказа — WHY
+  local h id end; id="$(role_id stand)"; end=$(( $(now_ms) + CONTROL_MAX_MS ))
+  WHY="вход не дошёл до стенда"; wait_hits "${STAND}" "$(( $1 + 1 ))" || return 1  # вход: cookie уже в файлах ZAP
+  WHY="пауза стенда не подтверждена"; hold_stand "${id}" || return 1
   while :; do
-    h="$(DOCKER_MAX_S=2 hits "${STAND}")"
-    [ "${h}" -gt "${prev}" ] && [ "$(( h - $1 ))" -le "$2" ] || return 1  # вход + проверка + маршруты без последнего
-    prev="${h}"
-    if [ -s "${TMPD}/before" ] && [ "$(( h - $1 ))" -ge 2 ] && [ "$(held_ms)" -le "${HOLD_FRESH_MS}" ]; then return 0; fi
+    h="$(( $(DOCKER_MAX_S=2 hits "${STAND}") - $1 ))"
+    WHY="наблюдатель не успел до последнего маршрута (${h})"; [ "${h}" -le "$2" ] || return 1  # вход, проверка, маршруты без последнего
+    WHY="срок ожидания ${CONTROL_MAX_MS} мс (запросов ${h})"; [ "$(now_ms)" -lt "${end}" ] || return 1
+    if [ -s "${TMPD}/before" ] && [ "${h}" -ge 2 ] && [ "$(held_ms)" -le "${HOLD_FRESH_MS}" ]; then return 0; fi
+    # Строка журнала стенда может появиться позже ответа: счёт без прироста — не отказ, пределы — маршруты и срок.
     wait_control "${HOLD_S}"
-    next_request || return 1
+    WHY="удержание ${HELD_FOR} мс или пауза не подтверждены"; next_request || return 1
   done
 }
-# Аварийная остановка: условий для штатной нет. Сценарий уже провален; цель — завершить прогон и не оставить процессов.
+# Аварийная остановка: условий для штатной нет, сценарий уже провален. Прогон должен закончиться доказанно — иначе
+# следующий аудит недопустим.
 abort_run() {  # прогон, аудит
-  release_stand; stop_watch; call POST "/v1/audits/$2/cancel" >/dev/null
-  echo "DIAG: $1: аварийная остановка, сценарий не засчитан: $(wait_final "$2" 40)"
+  local code final
+  let_go "$1"; stop_watch
+  code="$(call POST "/v1/audits/$2/cancel")"; final="$(wait_final "$2" 40)"
+  echo "DIAG: $1: аварийная остановка, сценарий не засчитан: cancel ${code}, итог ${final}"
+  [[ "${code}" =~ ^(202|409)$ ]] || fatal "$1: аварийная отмена не принята (${code})"
+  [[ "${final}" =~ ^(CANCELLED|FAILED|COMPLETED)\  ]] || fatal "$1: прогон не завершён (${final})"
 }
 # Штатная остановка после входа: контроль → начатый обмен по учёту gate → аудит RUNNING → запрос остановки → исполнитель
 # её получил → стенд продолжает. Любой отказ — провал и аварийная остановка. STOP_AT — число запросов стенда до остановки.
 stop_held() {  # прогон, аудит, запросов до аудита, маршрутов, код, строка журнала исполнителя, путь API → 0 — засчитано
-  local name="$1" id="$2" why="" got before="${SURF}/ledger/${7##*/}-before.json" f0="${FAILS}" code="" ex ctl
+  local name="$1" id="$2" why="" got before="${SURF}/ledger/${7##*/}-before.json" f0="${FAILS}" code ex ctl
   ex="$(role_id executor)"; ctl="$(gate_ctl "$(role_id gate)")"
-  hold_for_control "$3" "$4" || { fail "${name}: положительный контроль до остановки не получен"; abort_run "${name}" "${id}"; return 1; }
+  hold_for_control "$3" "$4" || { fail "${name}: положительный контроль до остановки не получен: ${WHY}"; abort_run "${name}" "${id}"; return 1; }
   add_cookie "${name}"
-  DOCKER_MAX_S=2 docker exec -i -e "GATE_CTL=${ctl}" "${ex}" python3 - held 1.5 <web/scripts/gate_probe.py >"${before}"
+  probe_held "${ex}" "${ctl}" >"${before}"
   why="$(python3 -I web/scripts/gray_boundary.py open "${before}")" || fail "${name}: начатый обмен не доказан: ${why}"
-  if [ "${GRAY_FAULT:-}" = late-request ]; then next_request; sleep 0.6; fi
+  if [ "${GRAY_FAULT:-}" = late-request ]; then
+    next_request; probe_held "${ex}" "${ctl}" >"${TMPD}/late.json"
+    python3 -I web/scripts/gray_boundary.py open "${TMPD}/late.json" && echo "DIAG: ${name}: после снимка начат ещё один обмен"
+  fi
   STOP_AT="$(DOCKER_MAX_S=2 hits "${STAND}")"
   got="$(CALL_MAX_S=1 audit_state "${id}")"
   [ "${got}" = "RUNNING None" ] || fail "${name}: аудит до остановки не выполняется (${got})"
-  [ ! -e "${TMPD}/hold-expired" ] || fail "${name}: удержание истекло до остановки"
+  [ "$(stand_state "${HELD}")" = paused ] && [ "$(held_ms)" -lt "${HOLD_MAX_MS}" ] || fail "${name}: удержание не подтверждено до остановки"
   [ "${FAILS}" = "${f0}" ] || { abort_run "${name}" "${id}"; return 1; }
   ok "${name}: контроль получен, обмен начат, аудит выполняется — остановка отправляется"
   code="$(CALL_MAX_S=1 call POST "$7")"; got=1
-  while [ "${code}" = "$5" ] && [ "$(held_ms)" -lt "${HOLD_MAX_MS}" ]; do
-    DOCKER_MAX_S=2 docker logs "${ex}" 2>&1 | grep -qF "job ${id} $6" && { got=0; break; }; sleep 0.05
-  done
-  HELD_FOR="$(held_ms)"; release_stand || fail "${name}: удержание превысило ${HOLD_MAX_MS} мс"
+  [ "${code}" != "$5" ] || { await_stop_ack "${ex}" "job ${id} $6" && got=0; }
+  let_go "${name}"
   check "${code}" "$5" "${name}: остановка принята после входа"
   check "${got}" 0 "${name}: исполнитель получил остановку при удержанном стенде"
   [ "${FAILS}" = "${f0}" ] || { abort_run "${name}" "${id}"; return 1; }
-  ok "${name}: запрос удержан ${HELD_FOR} мс (предел ${HOLD_MAX_MS})"
+  ok "${name}: запрос удержан ${HELD_FOR} мс (предел ${HOLD_MAX_MS}), снятие паузы подтверждено"
 }
 gate_ctl() { docker inspect "$1" | python3 -I -c 'import json,sys; n=json.load(sys.stdin)[0]["NetworkSettings"]["Networks"]; print(next(v["IPAddress"] for k, v in n.items() if k.endswith("_ctl-net")))'; }
 boundary() {  # прогон, cancel|revoke, учёт (имя collect_area), выход, контроль
@@ -240,7 +255,7 @@ run_stand() {
     boundary "отмена" cancel cancel "${logout}" "${post}"
   fi
   # Пауза стенда — изменение участника области: прежнее подтверждение недействительно (arm отказывает), нужен новый check.
-  "${AC[@]}" check "${STAND}" >"${TMPD}/check" 2>&1 || fail "область после отмены: check: $(tail -n 3 "${TMPD}/check")"
+  "${AC[@]}" check "${STAND}" >"${TMPD}/check" 2>&1 || fatal "область после отмены: check: $(tail -n 3 "${TMPD}/check")"
 
   echo "## 4. Отзыв области после входа"
   n0="$(hits "${STAND}")"; l0="$(logins)"; watch_zap "${REVOKE_LAG_S}"
@@ -255,7 +270,7 @@ run_stand() {
 
   echo "## 5. Отказ входа"
   AREA_OVERRIDES="${DENIED}" "${AC[@]}" up "${STAND}" >/dev/null \
-    && AREA_OVERRIDES="${DENIED}" "${AC[@]}" check "${STAND}" >"${TMPD}/check" 2>&1 || fail "область с отказом входа: up/check"
+    && AREA_OVERRIDES="${DENIED}" "${AC[@]}" check "${STAND}" >"${TMPD}/check" 2>&1 || fatal "область с отказом входа: up/check"
   T="$(approved_target "${routes[@]}")" || fail "approve"
   n0="$(hits "${STAND}")"; A="$(start_gray "${T}")"
   check "$(wait_final "${A}") $(session_of "${A}")" "FAILED AUTH_FAILED NOT_TERMINATED" "вход отклонён"
@@ -312,13 +327,13 @@ PY
   else fail "маркерная проверка"; fi
 }
 
+bash web/scripts/test-stand-hold.sh >"${TMPD}/hold" 2>&1 || { fail "самопроверка stand-hold-lib.sh: $(grep FAIL "${TMPD}/hold")"; exit 1; }
 python3 -I web/scripts/test_gray_boundary.py >"${TMPD}/boundary" 2>&1 || { fail "самопроверка gray_boundary.py: $(tail -n 3 "${TMPD}/boundary")"; exit 1; }
 "${AC[@]}" build >/dev/null || { fail "сборка образов областей"; exit 1; }
 STANDS=("$@"); [ "${#STANDS[@]}" -gt 0 ] || STANDS=(catalog helpdesk)
 for STAND in "${STANDS[@]}"; do
   run_stand "${STAND}"
-  V02DEV_WEB="${STAND}" "${DC[@]}" down --remove-orphans >/dev/null 2>&1
-  "${AC[@]}" down "${STAND}" >/dev/null 2>&1
+  teardown "${STAND}" || fatal "${STAND}: очистка после прогона не подтверждена"
 done
 if [ "${FAILS}" -ne 0 ]; then echo "GRAY-CHECK: ПРОВАЛ (${FAILS})"; exit 1; fi
 echo "GRAY-CHECK: ПРОЙДЕН"
