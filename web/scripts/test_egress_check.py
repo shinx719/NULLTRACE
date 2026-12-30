@@ -493,11 +493,20 @@ def exchange(*times: float, port: int = 5, flows: ec.Flows | None = None) -> ec.
     return flows
 
 
+def capture() -> ec.Tap:
+    tap = ec.Tap.__new__(ec.Tap)
+    tap.pair, tap.links, tap.error = ("10.239.100.2", "203.0.113.4"), {}, ""
+    tap.lag, tap.idle, tap.lost, tap.counted, tap.read = 0.0, float("inf"), 0, 0, 0
+    tap.prefix, tap.sealed, tap.done, tap.shift = "nx", set(), False, 0.0
+    tap.is_alive, tap.join, tap.sock = lambda: not tap.done, lambda _: None, mock.Mock()
+    return tap
+
+
 class Capture(unittest.TestCase):
     """Обмен по установленному соединению доказывают подтверждения другой стороны, а не порт."""
 
     def test_exchange(self) -> None:
-        flow = exchange(8.0, 9.0, 9.9).live(10.0)
+        flow = exchange(8.0, 9.0, 9.9).live(lambda: 10.0)
         self.assertEqual((flow.up, flow.alive, flow.sent, flow.acked), (8.0, 9.9, 200, 200))
 
     def test_what_is_not_an_exchange(self) -> None:
@@ -525,38 +534,30 @@ class Capture(unittest.TestCase):
 
         for spoil in (syns, unanswered, repeated, foreign, reused):
             flows = exchange(8.0, 9.0)
-            self.assertIsNotNone(flows.live(9.1))
+            self.assertIsNotNone(flows.live(lambda: 9.1))
             with self.subTest(spoil.__name__):
                 spoil(flows)
-                self.assertIsNone(flows.live(10.0))
+                self.assertIsNone(flows.live(lambda: 10.0))
 
     def test_closed_or_ambiguous(self) -> None:
         for out, flags in ((True, ec.FIN | ec.ACK), (False, ec.RST), (True, ec.SYN)):
             flows = exchange(8.0, 9.9)
             flows.take(out, 5, ISN, 0, flags, 0, 9.95)  # последний: тот же SYN после установления
             with self.subTest(out=out, flags=flags):
-                self.assertIsNone(flows.live(10.0))
+                self.assertIsNone(flows.live(lambda: 10.0))
 
     def test_no_answer_data(self) -> None:
         flows = exchange(8.0, 9.9)
         flows.now[5].got = False
-        self.assertIsNone(flows.live(10.0))
+        self.assertIsNone(flows.live(lambda: 10.0))
 
     def test_reused_port_is_another_flow(self) -> None:
         flows = exchange(8.0, 9.0)
-        old = flows.live(9.1)
+        old = flows.live(lambda: 9.1)
         flows.take(True, 5, 1, 0, ec.SYN, 0, 9.2)
         exchange(9.3, 11.0, flows=flows)
-        self.assertIsNot(flows.live(11.1), old)
+        self.assertIsNot(flows.live(lambda: 11.1), old)
         self.assertEqual(old.alive, 9.0)  # чужой обмен прежнему соединению не засчитан
-
-    def tap(self) -> ec.Tap:
-        tap = ec.Tap.__new__(ec.Tap)
-        tap.pair, tap.links, tap.error = ("10.239.100.2", "203.0.113.4"), {}, ""
-        tap.lag, tap.idle, tap.lost = 0.0, 0.0, 0
-        tap.is_alive, tap.sock = lambda: True, mock.Mock()
-        tap.sock.getsockopt.return_value = struct.pack("II", 10, 0)
-        return tap
 
     def frame(self, tap: ec.Tap, reply: bool, seq: int, ack: int, flags: int, size: int) -> bytes:
         ends = [socket.inet_aton(x) for x in tap.pair]
@@ -565,10 +566,74 @@ class Capture(unittest.TestCase):
         ip += b"".join(reversed(ends) if reply else ends)
         return b"\0" * 12 + b"\x08\0" + ip + struct.pack("!HHIIBB", *ports, seq, ack, 0x50, flags)
 
+    def setUp(self) -> None:
+        for target, name in ((ec.time, "time"), (eh, "boottime")):
+            patch = mock.patch.object(target, name, return_value=10.0)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def test_future_exchange_does_not_count(self) -> None:
+        self.assertIsNone(exchange(8.0, 10.01).live(lambda: 10.0))
+        self.assertIsNotNone(exchange(8.0, 10.0).live(lambda: 10.0))
+
+    def test_unreliable_time_stamps(self) -> None:
+        data = self.frame(capture(), False, 10, 0, ec.SYN, 0)
+        for late in (-0.001, ec.LATE_S + 0.1, float("nan")):
+            with self.subTest(late), self.assertRaisesRegex(ec.TrialError, "недостоверна"):
+                capture().frame("nx", False, data, 10.0, late)
+        tap = capture()
+        tap.shift = 0.2  # часы перевели после начала захвата
+        with self.assertRaisesRegex(ec.TrialError, "переведены"):
+            tap.frame("nx", False, data, 10.0, 0.0)
+        capture().frame("nx", False, data, 10.0, 0.0)  # контроль
+
+    def test_queue_must_match_the_kernel_counter(self) -> None:
+        tap = capture()
+        tap.idle, tap.read = 0.0, 7
+        tap.sock.recvmsg.side_effect = BlockingIOError
+        with (
+            mock.patch.object(ec.select, "select"),
+            mock.patch.object(ec.socket, "MSG_DONTWAIT", 64, create=True),
+        ):
+            tap.sock.getsockopt.return_value = struct.pack("II", 8, 0)
+            tap.take()
+            self.assertEqual(tap.idle, 0.0)  # очередь пуста, но один кадр не прочитан
+            tap.read = 8
+            tap.sock.getsockopt.return_value = struct.pack("II", 0, 0)
+            tap.take()
+            self.assertEqual(tap.idle, 10.0)
+            tap.sock.getsockopt.return_value = struct.pack("II", 1, 1)
+            tap.take()
+        self.assertEqual(tap.lost, 1)
+
+    def test_nothing_changes_after_the_verdict(self) -> None:
+        tap = capture()
+        data = self.frame(tap, False, 10, 0, ec.SYN, 0)
+        tap.frame("nx", False, data, 10.0, 0.0)
+        with (
+            mock.patch.object(ec.os.path, "lexists", return_value=True),
+            self.assertRaisesRegex(ec.TrialError, "линк ещё есть"),
+        ):
+            tap.seal("nx")
+        with mock.patch.object(ec.os.path, "lexists", return_value=False):
+            self.assertEqual(tap.seal("nx")["n"], 1)
+            with self.assertRaisesRegex(ec.TrialError, "подведён"):
+                tap.frame("nx", False, data, 10.0, 0.0)
+            tap.finish()  # контроль
+            for spoil in ({"error": "x"}, {"lost": 1}, {"is_alive": lambda: False}):
+                tap = capture()
+                vars(tap).update(spoil)
+                with self.subTest(spoil), self.assertRaises(ec.TrialError):
+                    tap.finish()
+            tap = capture()
+            tap.join = lambda _: setattr(tap, "error", "кадр в последний миг")
+            with self.assertRaisesRegex(ec.TrialError, "не завершён"):
+                tap.finish()
+
     def test_late_reading_is_not_a_fresh_exchange(self) -> None:
         """Кадры прочитаны на секунду позже: срок считается по чтению, обмен - по метке ядра."""
         for late, fine in ((0.001, True), (1.0, False)):
-            tap = self.tap()
+            tap = capture()
             for at, reply, *rest in (
                 (8.0, False, 10, 0, ec.SYN, 0),
                 (8.0, True, 90, 11, ec.SYN | ec.ACK, 0),
@@ -581,7 +646,7 @@ class Capture(unittest.TestCase):
             link = tap.links["nx"]
             with self.subTest(late):
                 self.assertEqual((link["last"], link["n"], link["bad"]), (9.95, 3, []))
-                self.assertEqual(link["flows"].live(10.0) is not None, fine)
+                self.assertEqual(link["flows"].live(lambda: 10.0) is not None, fine)
                 self.assertEqual(tap.lag, late)
 
     def test_only_a_complete_capture_counts(self) -> None:
@@ -594,22 +659,27 @@ class Capture(unittest.TestCase):
             mock.patch.object(eh, "boottime", side_effect=lambda: now[0]),
             mock.patch.object(ec.time, "sleep", side_effect=sleep),
         ):
-            tap = self.tap()
+            tap = capture()
             tap.idle = 10.0
             tap.check()  # контроль
             tap.idle = 9.99
             with self.assertRaisesRegex(ec.TrialError, "не успевает"):
                 tap.check()
-            tap.idle, tap.error = 9.99, "x"
-            with self.assertRaisesRegex(ec.TrialError, "остановился"):
-                tap.check()
-            tap = self.tap()
+            for idle in (9.99, 99.0):  # погиб и до отметки, и после неё
+                tap.idle, tap.error = idle, "x"
+                with self.assertRaisesRegex(ec.TrialError, "остановился"):
+                    tap.check()
+                tap.error, tap.is_alive = "", lambda: False
+                with self.assertRaisesRegex(ec.TrialError, "остановился"):
+                    tap.check()
+                tap.is_alive = lambda: True
+            tap = capture()
             tap.idle = 99.0
-            tap.sock.getsockopt.return_value = struct.pack("II", 10, 1)
+            tap.lost = 1
             with self.assertRaisesRegex(ec.TrialError, "потерял"):
                 tap.check()
             with (
-                mock.patch.object(ec, "TAP", tap, create=True),
+                mock.patch.object(ec, "TAP", tap),
                 self.assertRaisesRegex(ec.TrialError, "потерял"),
             ):
                 ec.link_of("nx")
@@ -631,11 +701,13 @@ class Verdict(unittest.TestCase):
         watcher.finished.return_value = {"closed": closed}
         with (
             mock.patch.object(ec, "closing", return_value=("e", watcher, "nx", 10.0)),
-            mock.patch.object(ec, "link_of", return_value={"last": case["last"]}),
+            mock.patch.object(ec, "TAP"),
             mock.patch.object(ec, "finish"),
             mock.patch.object(ec.time, "sleep"),
         ):
-            return ec.by_event(None, expect, ours=ours)(stand)
+            timed = ec.by_event(None, expect, ours=ours)(stand)
+            self.assertEqual(timed, ec.Timed("nx", 10.0, case["removed"] + 0.05))
+            return case["last"] - timed.since
 
     def test_only_the_expected_reason(self) -> None:
         self.assertAlmostEqual(self.outcome("билет: отозван", "билет: отозван"), 0.4)
@@ -663,7 +735,6 @@ class Verdict(unittest.TestCase):
             ({"halted": True}, "сверка стенда"),
             ({"at": 9.9}, "до события"),
             ({"alive": 9.0}, "до события"),
-            ({"last": 10.6}, "после удаления"),
         ):
             with self.subTest(change), self.assertRaisesRegex(ec.TrialError, why):
                 self.outcome("билет: отозван", "билет: отозван", **change)
@@ -684,12 +755,14 @@ class Verdict(unittest.TestCase):
             with (
                 self.subTest(change=change, proc=proc, journal=journal),
                 mock.patch.object(ec, "link_of", return_value=good | change),
+                mock.patch.object(eh, "boottime", return_value=10.0),
+                mock.patch.object(ec.Flows.live, "__defaults__", (lambda: 10.0,)),
             ):
                 if fine:
-                    self.assertEqual(ec.steady(watcher, "nx", 10.0).alive, 9.95)
+                    self.assertEqual(ec.steady(watcher, "nx").alive, 9.95)
                 else:
                     with self.assertRaises(ec.TrialError):
-                        ec.steady(watcher, "nx", 10.0)
+                        ec.steady(watcher, "nx")
 
     def test_each_scenario_has_its_own_limit(self) -> None:
         lost = {n for n, (limit, _) in ec.TIMED.items() if limit == ec.LOST_S}
@@ -703,21 +776,75 @@ class Verdict(unittest.TestCase):
             },
         )
         self.assertEqual((ec.STOP_S, ec.LOST_S), (1.0, 3.0))
+        for name, (limit, _) in (ec.TIMED | ec.FROM_END).items():
+            with self.subTest(name):
+                want = 0.0 if name in ec.FROM_END else 3.0 if name in lost else 1.0
+                self.assertEqual(limit, want)
+                self.assertAlmostEqual(self.verdict(name, want), want)
+                for last in (want + 0.01, float("nan")):
+                    with self.assertRaisesRegex(ec.TrialError, "предел"):
+                        self.verdict(name, last)
+        with self.assertRaisesRegex(ec.TrialError, "измерять нечего"):
+            self.verdict("отзыв", 0.5, result=None)
+        with self.assertRaisesRegex(ec.TrialError, "измерять нечего"):
+            self.verdict("отзыв", 0.5, result=ec.Timed("other", 100.0))
+        with self.assertRaisesRegex(ec.TrialError, "после удаления"):
+            self.verdict("отзыв", 0.5, result=ec.Timed("nx", 100.0, 100.4))
+        self.assertIsNone(self.verdict("нет линка", 0.0, result=None))
+
+    def verdict(self, name: str, last: float, late: float = 0, **more: object) -> float | None:
+        """Событие - в 100.0. Испытание видело последний пакет в `last`; `late` - кадр во время
+        уборки, уже после промежуточного замера."""
+        tap = capture()
+        tap.links = {}
+
+        def action(_: object) -> object:
+            tap.links["nx"] = {**ec.EMPTY, "bad": [], "last": 100.0 + last}
+            if late:
+                tap.links["nx"]["last"] = 100.0 + late
+            return more.get("result", ec.Timed("nx", 100.0))
+
         stand = mock.Mock(expected=0)
         stand.hits.return_value = {"forbidden": 0}
         with (
-            mock.patch.object(ec, "TAP", mock.Mock(links={}), create=True),
+            mock.patch.object(ec, "TAP", tap),
+            mock.patch.object(eh, "boottime", return_value=200.0),
             mock.patch.object(ec.time, "sleep"),
+            mock.patch.object(ec.os.path, "lexists", return_value=False),
         ):
-            for name, (limit, _) in (ec.TIMED | ec.FROM_END).items():
-                with self.subTest(name):
-                    want = 0.0 if name in ec.FROM_END else 3.0 if name in lost else 1.0
-                    self.assertEqual(limit, want)
-                    self.assertEqual(ec.trial(stand, name, lambda _, v=want: v), want)
-                    for bad in (want + 0.01, float("nan"), None):
-                        with self.assertRaisesRegex(ec.TrialError, "предел"):
-                            ec.trial(stand, name, lambda _, v=bad: v)
-            self.assertIsNone(ec.trial(stand, "нет линка", lambda _: None))
+            return ec.trial(stand, name, action)
+
+    def test_packet_during_cleanup_counts(self) -> None:
+        for name in ("наблюдатель: SIGKILL", "наблюдатель: SIGSTOP"):
+            self.assertAlmostEqual(self.verdict(name, 1.4), 1.4)
+            with self.assertRaisesRegex(ec.TrialError, "предел"):
+                self.verdict(name, 1.4, late=3.7)
+        with self.assertRaisesRegex(ec.TrialError, "предел"):
+            self.verdict("конец билета при бесконечном продлении", -0.5, late=2.1)
+
+    def test_trials_do_not_measure_before_cleanup(self) -> None:
+        """Рабочие испытания возвращают, что измерить, и только после уборки."""
+        for run, since in ((ec.t_kill, 9.0), (ec.t_freeze, 9.0), (ec.t_endless, 30.0)):
+            stand, watcher = mock.Mock(), mock.Mock()
+            watcher.renewed.return_value, watcher.flow.alive = 9.0, 29.9
+            watcher.journal.return_value = [{"t_end": 30.0}]
+            watcher.proc.poll.return_value = 0
+            second = mock.Mock()
+            second.opened.return_value = False
+            second.wait.return_value = {"error": "остатки"}
+            with (
+                self.subTest(run.__name__),
+                mock.patch.object(ec, "closing", return_value=("e", watcher, "nx", 10.0)),
+                mock.patch.object(ec, "Observer", return_value=second),
+                mock.patch.object(ec, "TAP"),
+                mock.patch.object(ec, "finish") as finish,
+                mock.patch.object(ec.os.path, "exists", return_value=True),
+                mock.patch.object(ec.time, "sleep"),
+                mock.patch.object(ec.signal, "SIGCONT", 18, create=True),
+                mock.patch.object(eh, "boottime", return_value=10.0),
+            ):
+                self.assertEqual(run(stand), ec.Timed("nx", since))
+                finish.assert_called_once()
 
 
 class Halt(unittest.TestCase):

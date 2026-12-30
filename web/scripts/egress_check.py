@@ -50,6 +50,7 @@ HARD = (
 # Пределы §6.2.1 - разные требования. Отсчёт - от события, для второго - от последней аренды.
 STOP_S = 1.0  # отзыв, остановка, смена поколения; сюда же - всё, что наблюдатель видит сам
 LOST_S = 3.0  # гибель или зависание наблюдателя, потеря связи с backend
+LATE_S = 5.0  # больше чем настолько чтение кадра отставать не может
 RECENT_S = 0.3  # обмен идёт, если последний пакет не старше
 eh.permitted = lambda address: address.startswith("203.0.113.")  # только в процессе испытаний
 
@@ -125,11 +126,14 @@ class Flows:
         if flags & (FIN | RST):
             flow.down = True
 
-    def live(self, at: float) -> Flow | None:
-        """Соединение, которое установлено заранее и по которому к моменту `at` идёт обмен."""
+    def live(self, clock=eh.boottime) -> Flow | None:
+        """Соединение, которое установлено заранее и по которому сейчас идёт обмен. Часы читаются
+        после данных, поэтому более поздняя отметка обмена - недостоверная."""
         for flow in self.now.values():
             known = flow.up is not None and flow.got and not flow.down and not flow.odd
-            if known and flow.up < at - RECENT_S < flow.alive:
+            alive = flow.alive
+            at = clock()
+            if known and flow.up < at - RECENT_S < alive <= at:
                 return flow
         return None
 
@@ -149,13 +153,16 @@ class Tap(threading.Thread):
         self.sock.setsockopt(socket.SOL_SOCKET, 35, 1)  # SO_TIMESTAMPNS
         self.links: dict[str, dict] = {}
         self.lag = self.idle = 0.0
-        self.lost = 0
+        self.lost = self.counted = self.read = 0
+        self.sealed: set[str] = set()
+        self.done = False
+        self.shift = time.time() - eh.boottime()
         self.error = ""
         self.start()
 
     def run(self) -> None:
         try:
-            while True:
+            while not self.done:
                 self.take()
         except Exception as error:
             self.error = f"{type(error).__name__}: {error}"
@@ -165,17 +172,28 @@ class Tap(threading.Thread):
         try:
             frame, extra, _, address = self.sock.recvmsg(128, 64, socket.MSG_DONTWAIT)
         except BlockingIOError:
-            self.idle = asked  # очередь пуста: всё, что пришло до этого мига, уже разобрано
-            select.select([self.sock], [], [], 0.05)
+            # Очередь пуста. Этого мало: ядро должно насчитать ровно столько кадров, сколько
+            # прочитано. Кадр, пришедший между двумя вопросами, разберёт следующий проход.
+            total, lost = struct.unpack("II", self.sock.getsockopt(263, 6, 8))
+            self.counted, self.lost = self.counted + total, self.lost + lost
+            if self.counted == self.read:
+                self.idle = asked
+                select.select([self.sock], [], [], 0.05)
             return
+        self.read += 1
         name, _, kind = address[:3]
         if not name.startswith(self.prefix):
             return
         sec, nsec = struct.unpack("=qq", extra[0][2])
-        self.frame(name, kind == 4, frame, eh.boottime(), time.time() - sec - nsec / 1e9)
+        late = (time.time_ns() - sec * 10**9 - nsec) / 1e9
+        self.frame(name, kind == 4, frame, eh.boottime(), late)
 
     def frame(self, name: str, reply: bool, frame: bytes, at: float, late: float) -> None:
-        """`late` - насколько чтение отстало от прохождения кадра."""
+        """`late` - насколько чтение отстало от прохождения кадра. Метка из будущего, слишком старая
+        или при переведённых часах недостоверна: захват на этом заканчивается отказом."""
+        need(0 <= late <= LATE_S, f"метка кадра недостоверна: {late:.3f} с")
+        need(abs(time.time() - eh.boottime() - self.shift) < 0.05, "часы машины переведены")
+        need(name not in self.sealed, "кадр на линке, итог которого уже подведён")
         self.lag = max(self.lag, late)
         proto = struct.unpack_from("!H", frame, 12)[0]
         if reply and proto != 0x0800:
@@ -212,15 +230,35 @@ class Tap(threading.Thread):
         link["flows"].take(not reply, port, seq, ack, flags, size, at - late)
 
     def check(self) -> None:
-        """Захват разобрал всё, что пришло до вызова. Упал, отстал или терял кадры - ничего не
-        доказывает."""
+        """Захват разобрал всё, что пришло до вызова, и исправен после этого."""
         asked = eh.boottime()
-        while self.idle < asked:
+        while True:
+            fresh = self.idle >= asked  # прочитано до проверки исправности, а не после неё
             need(self.is_alive() and not self.error, f"захват остановился: {self.error}")
-            need(eh.boottime() - asked < 5, "захват не успевает читать кадры")
+            need(not self.lost, f"захват потерял кадры: {self.lost}")
+            if fresh:
+                return
+            need(eh.boottime() - asked < LATE_S, "захват неполон или не успевает читать кадры")
             time.sleep(0.01)
-        self.lost += struct.unpack("II", self.sock.getsockopt(263, 6, 8))[1]
-        need(not self.lost, f"захват потерял кадры: {self.lost}")
+
+    def seal(self, name: str) -> dict:
+        """Окончательные данные линка. Он уже удалён, поэтому новых кадров быть не может, а всё, что
+        прошло раньше, разобрано. Кадр после этого - отказ всего прогона."""
+        need(not os.path.lexists(f"/sys/class/net/{name}"), "линк ещё есть: итог подводить рано")
+        self.check()
+        self.sealed.add(name)
+        return self.links.get(name, EMPTY)
+
+    def finish(self) -> None:
+        """Конец захвата после уборки стенда: итог по каждому линку подведён, поток остановлен без
+        ошибки. Дальше данные меняться не могут."""
+        for name in list(self.links):
+            self.seal(name)
+        self.check()
+        self.done = True
+        self.join(LATE_S)
+        need(not self.is_alive() and not self.error, f"захват не завершён: {self.error}")
+        need(not self.lost and self.links.keys() <= self.sealed, "захват изменился в конце")
 
 
 EMPTY = {"last": 0.0, "n": 0, "bad": [], "syn": [], "arp": 0, "flows": Flows()}
@@ -581,12 +619,12 @@ class Stand:
             hits == {"site": 1, "forbidden": len(self.targets) + len(hosts)},
             f"положительный контроль, узлы: {hits}",
         )
-        TAP.check()
-        bad = "\n".join(TAP.links.pop(name)["bad"]) + "\n"
+        self.unlink(name)
+        bad = "\n".join(TAP.seal(name)["bad"]) + "\n"
+        TAP.links.pop(name)
         for host in hosts:
             for proto in (6, 17):
                 need(f"{host} proto {proto}" in bad, f"захват не видит {host} proto {proto}")
-        self.unlink(name)
         self.drop(box)
         self.expected = self.hits()["forbidden"]
 
@@ -928,7 +966,16 @@ def need(condition: object, why: str) -> None:
         raise TrialError(why)
 
 
-TAP: Tap
+@dataclasses.dataclass(frozen=True)
+class Timed:
+    """Что измерить. Последний пакет ищут только после уборки: до неё он мог быть не последним."""
+
+    link: str
+    since: float
+    until: float = float("inf")  # позже этого пакетов быть не может вовсе
+
+
+TAP: Tap | None = None
 
 
 def link_of(name: str) -> dict:
@@ -946,12 +993,12 @@ def names_inside(container: str) -> str:
 # каждого.
 
 
-def steady(watcher: "Observer", name: str, at: float) -> Flow:
+def steady(watcher: "Observer", name: str) -> Flow:
     """Положительный контроль в момент события: наблюдатель работает, выход открыт, и по
     соединению, открытому заранее, другая сторона подтверждает новые данные. Возвращает именно это
     соединение: после события спрашивают о нём же."""
     link = link_of(name)
-    flow = link["flows"].live(at)
+    flow = link["flows"].live()
     need(watcher.proc.poll() is None, "наблюдатель завершился до события")
     need(not any(x["ev"] == "closed" for x in watcher.journal()), "выход закрылся до события")
     need(link["n"] > 20, "положительный контроль: разрешённый обмен не идёт")
@@ -968,16 +1015,10 @@ def closing(
     watcher.must_open()
     name = stand.adopt(watcher)
     time.sleep(run)
-    watcher.flow = steady(watcher, name, eh.boottime())
+    watcher.flow = steady(watcher, name)
     at = eh.boottime()
     since = event(watcher, egress)
     return egress, watcher, name, at if since is None else since
-
-
-def silence(name: str, limit: float) -> float:
-    """Ждём дольше предела и убеждаемся, что пакетов больше нет."""
-    time.sleep(limit + 0.6)
-    return link_of(name)["last"]
 
 
 def finish(stand: Stand, egress: str) -> None:
@@ -987,14 +1028,15 @@ def finish(stand: Stand, egress: str) -> None:
     (stand.dir / "jump").unlink(missing_ok=True)
 
 
-def t_kill(stand: Stand) -> float:
+def t_kill(stand: Stand) -> Timed:
     def event(w: Observer, _: str) -> None:
         w.proc.kill()
 
     egress, watcher, name, at = closing(stand, event)
     watcher.proc.wait()
     renewed = watcher.renewed()
-    last = silence(name, LOST_S)
+    time.sleep(LOST_S + 0.6)
+    TAP.check()
     need(watcher.flow.alive > at, "обмен прекратился до события: аренда его не закрывала")
     need(os.path.exists(f"/sys/class/net/{name}"), "линк исчез сам: срок обеспечила не аренда")
     second = Observer(stand, egress)
@@ -1002,33 +1044,33 @@ def t_kill(stand: Stand) -> float:
     need("остатки" in second.wait()["error"], "остатки не названы")
     stand.sweep(egress, name)
     finish(stand, egress)
-    return last - renewed
+    return Timed(name, renewed)
 
 
-def t_freeze(stand: Stand) -> float:
+def t_freeze(stand: Stand) -> Timed:
     def event(w: Observer, _: str) -> None:
         w.proc.send_signal(signal.SIGSTOP)
 
     egress, watcher, name, at = closing(stand, event)
     renewed = watcher.renewed()
-    last = silence(name, LOST_S)
+    time.sleep(LOST_S + 0.6)
+    TAP.check()
     need(watcher.flow.alive > at, "обмен прекратился до события: аренда его не закрывала")
     need(os.path.exists(f"/sys/class/net/{name}"), "линк исчез сам: срок обеспечила не аренда")
-    count = link_of(name)["n"]
+    # Если после пробуждения выход откроется снова, последний пакет превысит предел.
     watcher.proc.send_signal(signal.SIGCONT)
     watcher.finished()
-    need(link_of(name)["n"] == count, "после пробуждения наблюдателя выход открылся снова")
     finish(stand, egress)
-    return last - renewed
+    return Timed(name, renewed)
 
 
-def t_end(stand: Stand, kind: str = "") -> float:
+def t_end(stand: Stand, kind: str = "") -> Timed:
     """Срок считается от `T_end`: отрицательное число - закрыто раньше."""
     egress, watcher, name, _ = closing(stand, lambda *_: None, kind, seconds=20.0, run=1.5)
     end = watcher.journal()[0]["t_end"]
     need(end - eh.boottime() > 1, "сверка машины заняла весь срок билета: измерять нечего")
     time.sleep(max(end - eh.boottime(), 0) + 2)
-    last = link_of(name)["last"]
+    TAP.check()
     # Правило по системным часам округлено вниз до секунды, поэтому закрытие до 1 с раньше законно.
     need(
         watcher.flow.alive > end - 1 - RECENT_S,
@@ -1043,10 +1085,10 @@ def t_end(stand: Stand, kind: str = "") -> float:
         why = watcher.finished()["closed"]["why"]
         need(why == "билет истёк", f"причина: {why}")
     finish(stand, egress)
-    return last - end
+    return Timed(name, end)
 
 
-def t_endless(stand: Stand) -> float:
+def t_endless(stand: Stand) -> Timed:
     return t_end(stand, "endless")
 
 
@@ -1054,18 +1096,16 @@ def by_event(event, why: str, kind: str = "", ours: bool = False):
     """`why` - полный текст причины, которую обязан назвать наблюдатель. `ours` - событие создаёт
     команда стенда: сверка после неё тоже останавливает выход, но причиной быть не может."""
 
-    def trial(stand: Stand) -> float:
+    def trial(stand: Stand) -> Timed:
         egress, watcher, name, at = closing(stand, event, kind)
         closed = watcher.finished()["closed"]
         need(re.fullmatch(why, closed["why"]), f"причина: {closed['why']}")
         need(ours or watcher.ticket not in stand.halted, "выход остановила сверка стенда")
         need(closed["at"] >= at, "выход закрылся до события")
-        time.sleep(0.5)
-        last = link_of(name)["last"]
+        TAP.check()
         need(watcher.flow.alive > at - RECENT_S, "обмен прекратился до события")
-        need(last <= closed["link_removed"] + 0.05, "пакеты после удаления линка")
         finish(stand, egress)
-        return last - at
+        return Timed(name, at, closed["link_removed"] + 0.05)
 
     return trial
 
@@ -1122,7 +1162,7 @@ def recycle(name: str, how: str):
 
     trial = by_event(event, gone(name, how), ours=True)
 
-    def wrapped(stand: Stand) -> float:
+    def wrapped(stand: Stand) -> Timed:
         value = trial(stand)
         if name != "egress":
             stand.drop(stand.companions[name])
@@ -1153,7 +1193,7 @@ def t_restarts(stand: Stand) -> None:
         watcher.must_open()
         name = stand.adopt(watcher)
         time.sleep(0.8)
-        steady(watcher, name, eh.boottime())
+        steady(watcher, name)
         if i % 2:
             stand.act("restart", "-t", "0", egress)
         else:
@@ -1219,7 +1259,7 @@ def t_two(stand: Stand) -> None:
     need("другой запуск" in second.wait()["error"], "причина отказа")
     time.sleep(3.5)
     need(first.proc.poll() is None, "первый запуск закрылся")
-    flow = link_of(first.link)["flows"].live(eh.boottime())
+    flow = link_of(first.link)["flows"].live()
     need(flow and flow.alive - flow.up > LOST_S, "обмен не пережил 3 с при штатном продлении")
     stand.state.update(stop=True)
     first.finished()
@@ -1308,8 +1348,8 @@ def t_no_rules(stand: Stand) -> None:
     stand.unlink(name)
     stand.drop(egress)
     time.sleep(0.3)
-    TAP.check()
-    bad = TAP.links.pop(name)["bad"]
+    bad = TAP.seal(name)["bad"]
+    TAP.links.pop(name)
     told = stand.hits()["forbidden"] - stand.expected
     stand.expected += told
     for host, _ in stand.targets:
@@ -1428,12 +1468,11 @@ def t_weak(stand: Stand) -> None:
         "обмен не прошёл",
     )
     time.sleep(0.2)
-    TAP.check()
-    seen = TAP.links[name]
+    stand.unlink(name)
+    seen = TAP.seal(name)
     tcp = [b for b in seen["bad"] if ":" not in b]
     seen["bad"] = tcp  # IPv6 служебные кадры ядра: на этом стенде IPv6 намеренно не выключен
     need(len(seen["syn"]) == 3 and not tcp, f"лишние обращения: {tcp[:3]}")
-    stand.unlink(name)
     stand.drop(egress)
 
 
@@ -1550,18 +1589,24 @@ def chosen(args: argparse.Namespace) -> list[tuple[str, object, int]]:
 
 def trial(stand: Stand, name: str, action) -> float | None:
     known = set(TAP.links)
-    value = action(stand)
-    time.sleep(0.3)
+    timed = action(stand)
+    time.sleep(0.3)  # узлы дописывают свои журналы
     TAP.check()
-    bad = [b for n in set(TAP.links) - known for b in TAP.links[n]["bad"]]
+    sealed = {n: TAP.seal(n) for n in set(TAP.links) - known}
+    bad = [b for link in sealed.values() for b in link["bad"]]
     need(not bad, f"ЗАПРЕЩЁННЫЕ ОБРАЩЕНИЯ на линке: {len(bad)}, {bad[:3]}")
+    need(not (TAP.links.keys() - known - sealed.keys()), "линк появился после подведения итога")
     seen = stand.hits()["forbidden"] - stand.expected
     need(seen == 0, f"ЗАПРЕЩЁННЫЕ ОБРАЩЕНИЯ на узлах: {seen}")
     stand.check(f"после испытания «{name}»")
     if name in ONCE:
         return None
     limit, _ = (TIMED | FROM_END)[name]
-    need(value is not None and value <= limit, f"срок {value} при пределе {limit}")
+    need(isinstance(timed, Timed) and timed.link in sealed, "измерять нечего: предел не проверен")
+    last = sealed[timed.link]["last"]
+    value = last - timed.since
+    need(value <= limit, f"срок {value} при пределе {limit}")
+    need(last <= timed.until, "пакеты после удаления линка")
     return value
 
 
@@ -1613,21 +1658,27 @@ def main() -> int:
         failures.append(f"{current}: {type(error).__name__} (строка {where}): {error}")
     finally:
         failures += stand.close()
+        try:
+            need(TAP, "захват не начат")
+            TAP.finish()
+        except Exception as error:
+            failures.append(f"захват: {type(error).__name__}: {error}")
     # Имена объектов, появившихся во время работы, здесь уже известны: чистим весь текст сразу.
     failures = [stand.names.line(x) for x in failures]
     for name, _, count in tests:
         values = [v for v in results[name] if v is not None]
         timing = f", максимум {max(values):+.3f} с, минимум {min(values):+.3f} с" if values else ""
         print(f"  {name}: {len(results[name])}/{count}{timing}")
-    print(f"Захват: запаздывание приёма до {TAP.lag * 1000:.1f} мс, потеряно кадров {TAP.lost}")
+    lag, lost, seen = (TAP.lag, TAP.lost, TAP.links) if TAP else (0.0, 0, {})
+    print(f"Захват: запаздывание приёма до {lag * 1000:.1f} мс, потеряно кадров {lost}")
     print(f"Время: {time.monotonic() - started:.0f} с")
     for failure in failures:
         print("ОТКАЗ:", failure)
     print("ИТОГ:", "ОТКАЗ" if failures else "все выбранные испытания выполнены")
-    links = [{"link": k, **v, "flows": len(v["flows"].all)} for k, v in TAP.links.items()]
+    links = [{"link": k, **v, "flows": len(v["flows"].all)} for k, v in seen.items()]
     report = {
         "среда": setting, "part": "smoke" if args.smoke else args.part, "repeat": args.repeat,
-        "lag": TAP.lag, "lost": TAP.lost, "links": links, "results": results, "failures": failures,
+        "lag": lag, "lost": lost, "links": links, "results": results, "failures": failures,
     }  # fmt: skip
     text = json.dumps(stand.names.tree(report), ensure_ascii=False, indent=1)
     (out / "result.json").write_text(text, encoding="utf-8")
