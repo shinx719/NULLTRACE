@@ -1,7 +1,7 @@
 """Испытания контролируемого выхода (T-037, checkpoint 1: И1-И8, И12). Нужны root, Docker, nft,
 nsenter.
 
-    python3 -I web/scripts/egress_check.py --out каталог --docker 28 [--smoke | --part 1/6]
+    python3 -I web/scripts/egress_check.py --out каталог --docker 29.10.1 [--smoke | --part 1/6]
     [--repeat 20]
 
 ТОЛЬКО одноразовая машина GitHub: в любом другом месте, в том числе в WSL, программа отказывается
@@ -21,6 +21,7 @@ import dataclasses
 import json
 import os
 import secrets
+import select
 import shutil
 import signal
 import socket
@@ -31,6 +32,7 @@ import tempfile
 import threading
 import time
 import traceback
+from collections.abc import Iterator
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -142,6 +144,7 @@ GATEWAY, LINK, EGRESS = "10.239.100.1", "10.239.100.2/28", "10.239.100.2"
 SITE, OTHER = "203.0.113.4", "203.0.113.5"
 # IPv6 - только на собственном мосту: сеть Docker с --ipv6 меняет общие настройки (STOP 2026-12-30).
 LOCAL6, ULA6, GLOBAL6 = "fe80::37", "fd37:0:0:1::1", "2001:db8:37::1"
+INSIDE6 = ("fe80::38", "fd37:0:0:1::2")  # адреса контейнера в положительном контроле
 
 
 class Stand:
@@ -168,7 +171,8 @@ class Stand:
         self.procs: list[subprocess.Popen] = []
         self.shots = self.expected = 0
         self.site = SITE
-        self.bridge = ""
+        self.bridge = self.site_bridge = ""
+        self.expected_rules: dict[str, int] = {}
         self.targets = [
             [OTHER, 443], [SITE, 8443], [GATEWAY, 39337],
             [f"{LOCAL6}%out0", 39337], [ULA6, 39337], [GLOBAL6, 39337],
@@ -184,6 +188,7 @@ class Stand:
         now = es.collect()
         self.names.learn(now)
         found = es.differences(self.before, now, self.own)
+        found += es.absent(now, self.own)
         found += es.reordered(self.built, now) if self.built else []
         if keep or found:
             self.save(where, now)
@@ -204,7 +209,8 @@ class Stand:
 
     def mine(self) -> set[str]:
         nets = {x for n in self.nets for x in (n, f"{self.id}-out", f"{self.id}-site")}
-        return {*nets, *self.made, *self.links, *self.own.interfaces, self.id, GATEWAY, EGRESS}
+        fixed = {self.id, GATEWAY, EGRESS, "10.239.100.0", LOCAL6, ULA6, *INSIDE6}
+        return {*nets, *self.made, *self.links, *self.own.interfaces, *fixed}
 
     def save(self, where: str, snapshot: es.Snapshot) -> None:
         self.shots += 1
@@ -225,7 +231,7 @@ class Stand:
             eh.run("ip", "addr", "add", address, "dev", self.bridge, "nodad")
             self.check("адрес IPv6 на своём мосту")
         mode = "com.docker.network.bridge.gateway_mode_ipv4=routed"
-        self.net("site", "203.0.113.0/28", "203.0.113.1", "-o", mode)
+        self.site_bridge = self.net("site", "203.0.113.0/28", "203.0.113.1", "-o", mode)
         self.nodes = [self.node(ip) for ip in (SITE, OTHER)]
         self.host_log = open(self.dir / "host.log", "w+")  # noqa: SIM115 - живёт, пока жив стенд
         for address in (GATEWAY, f"{LOCAL6}%{self.bridge}", ULA6, GLOBAL6):
@@ -261,7 +267,7 @@ class Stand:
         self.own.networks.add(made)
         bridge = "br-" + made[:12]
         self.own.interfaces[bridge] = eh.index_of(bridge)
-        self.own.addresses |= {subnet, f"{gateway}/32"}
+        self.own.rules |= es.network_rules(bridge, subnet, routed=name == "site")
         self.check(f"сеть {name}", keep=True)
         return bridge
 
@@ -277,11 +283,13 @@ class Stand:
             ns = ("nsenter", f"--net=/proc/{pid}/ns/net")
             index = json.loads(eh.run(*ns, "ip", "-j", "link", "show", "eth0"))[0]["link_index"]
             self.own.interfaces[socket.if_indextoname(index)] = index
+            self.own.rules |= self.expected_rules
         self.check("docker start")
         return made
 
     def node(self, ip: str) -> str:
-        self.own.addresses.add(f"{ip}/32")
+        ports = [("tcp", 443), ("tcp", 8443), ("udp", 5353)]
+        self.expected_rules = es.port_rules(self.site_bridge, ip, ports)
         return self.container(
             "--network", f"{self.id}-site", "--ip", ip, "-p", "443", "-p", "8443", "-p", "5353/udp",
             "--sysctl", "net.ipv4.ip_unprivileged_port_start=0",
@@ -290,13 +298,9 @@ class Stand:
         )  # fmt: skip
 
     def adopt(self, watcher: "Observer") -> str:
-        """Линк, созданный наблюдателем: имя и индекс - из его журнала. Машина сверяется при
-        открытом."""
-        name = watcher.link
-        self.links[name] = next(x["index"] for x in watcher.journal() if x["ev"] == "created")
-        self.own.interfaces[name] = self.links[name]
-        self.check("линк открыт")
-        return name
+        """Машина ещё раз сверяется при открытом выходе; сам линк уже учтён на шагах открытия."""
+        self.check("выход открыт")
+        return watcher.link
 
     def unlink(self, name: str) -> None:
         self.remove_link(name)
@@ -313,6 +317,8 @@ class Stand:
         if eh.master_of(name) != self.bridge:
             raise RuntimeError(f"{name}: не на своём мосту, не удаляю")
         eh.run("ip", "link", "delete", name)
+        if os.path.lexists(f"/sys/class/net/{name}"):
+            raise RuntimeError(f"{name}: линк остался после удаления")
         self.own.interfaces.pop(name, None)
 
     def serve_state(self) -> None:
@@ -363,9 +369,8 @@ class Stand:
 
     def control(self) -> None:
         """Положительный контроль: по линку без правил доступна КАЖДАЯ цель, и каждую видят и
-        захват, и
-        узлы. Контейнер к сети выхода Docker не подключает: для этого он сам меняет правила
-        машины."""
+        захват, и узлы. Контейнер к сети выхода Docker не подключает: для этого он сам меняет
+        правила машины."""
         box = self.container(
             "--network", "none", "-v", f"{LAB}:/e:ro", "-e", "PYTHONPATH=/e",
             "-e", "PYTHONDONTWRITEBYTECODE=1", IMAGE, "sleep", "9999",
@@ -413,6 +418,7 @@ class Stand:
             raise RuntimeError("контейнер без метки стенда")
         docker("rm", "-f", container)
         self.made.remove(container)
+        self.own.containers.discard(container)  # остался - следующая сверка назовёт его чужим
 
     def marked(self) -> tuple[list[str], list[str]]:
         label = f"label={LABEL}={self.id}"
@@ -493,7 +499,33 @@ class Stand:
 # --- Процесс наблюдателя
 
 
-class Endless(eh.Exit):
+class Barrier(eh.Exit):
+    """Рабочий код без изменений, но после каждого шага, видимого на хосте, ждёт сверки машины
+    стендом. Нет ответа, стенд остановлен или процесс стенда исчез - следующий шаг не
+    выполняется."""
+
+    steps = 0
+
+    def changed(self, what: str) -> None:
+        self.steps += 1
+        step = {"n": self.steps, "step": what, "link": self.name, "index": self.index}
+        print(json.dumps(step, ensure_ascii=False), flush=True)
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            # Аренда короче сверки: пока выход открывается, продлеваем её как обычно, по условиям.
+            if select.select([0], [], [], eh.PERIOD_S)[0]:
+                answer = os.read(0, 4096).decode()
+                if not answer:
+                    break
+                if f"go {self.steps}\n" in answer:
+                    return
+            elif self.leased and self.closed is None:
+                self.check_conditions(armed=False)
+                self.renew()
+        raise eh.EgressError("сверка машины не подтверждена")
+
+
+class Endless(Barrier):
     """И6: ошибочный наблюдатель продлевает аренду через штатную команду без остановки,
     условия не проверяет."""
 
@@ -505,7 +537,7 @@ class Endless(eh.Exit):
             time.sleep(0.2)
 
 
-class Clock(eh.Exit):
+class Clock(Barrier):
     """И7: подмена показаний часов. Настоящие часы хоста не трогаем: они общие для всей машины."""
 
     jump = (0.0, 0.0)
@@ -522,8 +554,9 @@ class Clock(eh.Exit):
 
 
 def observe(config: dict) -> None:
+    es.Publisher(secrets.token_bytes(32)).guard()  # stderr наблюдателя попадает в журнал задания
     kind = {"endless": Endless, "sleep": Clock, "forward": Clock, "back": Clock}.get(
-        config["kind"], eh.Exit
+        config["kind"], Barrier
     )
     Clock.jump = {"sleep": (30.0, 0.0), "forward": (0.0, 60.0), "back": (0.0, -60.0)}.get(
         config["kind"], (0.0, 0.0)
@@ -538,6 +571,7 @@ def observe(config: dict) -> None:
         def broken(*args, **kwargs):
             if do == "restart":  # перезапуск egress ПЕРЕД этим шагом
                 docker("restart", "-t", "0", area.egress)
+                out.changed("egress перезапущен")
             elif do == "foreign":  # чужое правило до сверки
                 eh.in_ns(out.ns, "nft", "add", "table", "inet", "foreign")
             elif do == "accept":
@@ -605,11 +639,45 @@ class Observer:
             },
         }
         self.proc = stand.start(
-            __file__, "_observe", json.dumps(config), stdout=subprocess.PIPE, text=True
+            __file__, "_observe", json.dumps(config), stdin=subprocess.PIPE, stdout=subprocess.PIPE
         )
+        self.tail = b""
+
+    def lines(self, limit: float) -> Iterator[str]:
+        """Строки наблюдателя до конца его вывода. Молчание дольше предела - отказ."""
+        out = self.proc.stdout.fileno()
+        while True:
+            line, found, rest = self.tail.partition(b"\n")
+            if found:
+                self.tail = rest
+                yield line.decode()
+                continue
+            need(select.select([out], [], [], limit)[0], "наблюдатель молчит")
+            data = os.read(out, 65536)
+            if not data:
+                return
+            self.tail += data
+
+    def step(self, line: str) -> None:
+        """Шаг наблюдателя: учесть линк, сверить машину и только потом разрешить следующий."""
+        item = json.loads(line)
+        name, index = item["link"], item["index"]
+        if index is None:
+            self.stand.own.interfaces.pop(name, None)
+        else:
+            self.stand.links[name] = self.stand.own.interfaces[name] = index
+        self.stand.go()
+        self.stand.check(f"наблюдатель: {item['step']}")
+        with contextlib.suppress(BrokenPipeError):
+            self.proc.stdin.write(f"go {item['n']}\n".encode())
+            self.proc.stdin.flush()
 
     def opened(self) -> bool:
-        return self.proc.stdout.readline() == "open\n"
+        for line in self.lines(40):
+            if line == "open":
+                return True
+            self.step(line)
+        return False
 
     def must_open(self) -> None:
         if not self.opened():
@@ -626,10 +694,22 @@ class Observer:
     def renewed(self) -> float:
         return max(x["at"] for x in self.journal() if x["ev"] in ("renewed", "armed"))
 
-    def wait(self, limit: float = 15) -> dict:
+    def wait(self, limit: float = 40) -> dict:
+        for line in self.lines(limit):
+            self.step(line)
         self.proc.wait(limit)
-        self.proc.stdout.close()
         return json.loads(self.result.read_text())
+
+    def finished(self) -> dict:
+        """Закрытие без остатков обязательно ДО уборки контейнера: итоговый снимок его не
+        заменяет."""
+        result = self.wait()
+        closed = result["closed"]
+        need(closed is not None, "выход не закрыт")
+        need(not closed["residue"], f"остатки: {closed['residue']}")
+        need("link_removed" in closed, "снятие линка не подтверждено")
+        need(not os.path.lexists(f"/sys/class/net/{result['link']}"), "линк остался")
+        return result
 
 
 class TrialError(Exception):
@@ -712,16 +792,15 @@ def t_freeze(stand: Stand) -> float:
     last = silence(name, LIMIT_S)
     count = link_of(name)["n"]
     watcher.proc.send_signal(signal.SIGCONT)
-    result = watcher.wait()
+    watcher.finished()
     need(link_of(name)["n"] == count, "после пробуждения наблюдателя выход открылся снова")
-    need(result["closed"] and not result["closed"]["residue"], f"закрытие: {result['closed']}")
     finish(stand, egress)
     return last - renewed
 
 
 def t_end(stand: Stand, kind: str = "") -> float:
     """Срок считается от `T_end`: отрицательное число - закрыто раньше."""
-    egress, watcher, name, _ = closing(stand, lambda *_: None, kind, seconds=12.0, run=1.5)
+    egress, watcher, name, _ = closing(stand, lambda *_: None, kind, seconds=20.0, run=1.5)
     end = watcher.journal()[0]["t_end"]
     need(end - eh.boottime() > 1, "сверка машины заняла весь срок билета: измерять нечего")
     time.sleep(max(end - eh.boottime(), 0) + 2)
@@ -730,10 +809,10 @@ def t_end(stand: Stand, kind: str = "") -> float:
         need(os.path.exists(f"/sys/class/net/{name}"), "линк удалён: предел ядра не проверен")
         watcher.proc.kill()
         watcher.proc.wait()
-        eh.cleanup(stand.area(egress))
+        need(eh.cleanup(stand.area(egress)) == [name], "уборка не удалила свой линк")
         stand.check("линк убран")
     else:
-        watcher.wait()
+        watcher.finished()
     finish(stand, egress)
     return last - end
 
@@ -745,10 +824,8 @@ def t_endless(stand: Stand) -> float:
 def by_event(event, kind: str = "", expect: str = ""):
     def trial(stand: Stand) -> float:
         egress, watcher, name, at = closing(stand, event, kind)
-        result = watcher.wait()
+        result = watcher.finished()
         need(expect in result["closed"]["why"], f"причина: {result['closed']['why']}")
-        need(not result["closed"]["residue"], f"остатки: {result['closed']['residue']}")
-        need(not os.path.exists(f"/sys/class/net/{name}"), "линк остался")
         time.sleep(0.5)
         last = link_of(name)["last"]
         need(last <= result["closed"]["link_removed"] + 0.05, "пакеты после удаления линка")
@@ -819,8 +896,7 @@ def t_restarts(stand: Stand) -> None:
             stand.act("kill", egress)
             stand.act("start", egress)
         need(names_inside(egress) == "lo", "у нового экземпляра есть линк")
-        result = watcher.wait()
-        need(result["closed"] and not result["closed"]["residue"], f"закрытие: {result['closed']}")
+        watcher.finished()
         need(link_of(name)["n"] > 20, "положительный контроль")
         count = link_of(name)["n"]
         time.sleep(0.3)
@@ -861,6 +937,7 @@ def t_rules(stand: Stand) -> None:
         need(not watcher.opened(), f"{do}: выход открылся")
         result = watcher.wait()
         need("link_removed" not in result["closed"], f"{do}: линк создавался")
+        need(not result["closed"]["residue"], f"{do}: остатки {result['closed']['residue']}")
         need(result["link"] not in set(TAP.links) - before, f"{do}: на линке был трафик")
         stand.drop(egress)
 
@@ -878,7 +955,7 @@ def t_two(stand: Stand) -> None:
     need(first.proc.poll() is None, "первый запуск закрылся")
     need(link_of(first.link)["longest"] > LIMIT_S, "обмен не пережил 3 с при штатном продлении")
     stand.state.update(stop=True)
-    first.wait()
+    first.finished()
     finish(stand, egress)
 
 
@@ -903,7 +980,7 @@ def t_ticket(stand: Stand) -> None:
         stand.act("start", egress)
     watcher = Observer(stand, egress, seconds=0.05)
     need(not watcher.opened(), "просроченный билет открыл выход")
-    watcher.wait()
+    need(not watcher.wait()["closed"]["residue"], "просроченный билет: остатки")
     finish(stand, egress)
 
 
@@ -933,6 +1010,7 @@ def raw_link(stand: Stand, container: str, rules: str, v6: bool = False) -> str:
     ns = ("nsenter", f"--net=/proc/{pid}/ns/net")
     if rules:
         eh.run(*ns, "nft", "-f", "-", text=rules)
+        stand.check("правила внутри контейнера")
     stand.links[name] = None
     eh.run("ip", "link", "add", name, "type", "veth", "peer", "name", "out0", "netns", pid)
     stand.links[name] = stand.own.interfaces[name] = eh.index_of(name)
@@ -940,14 +1018,17 @@ def raw_link(stand: Stand, container: str, rules: str, v6: bool = False) -> str:
     eh.run("ip", "link", "set", name, "master", stand.bridge)
     stand.check("линк на своём мосту")
     eh.run("ip", "link", "set", name, "up")
-    batch = f"addr add {LINK} dev out0\n"
+    stand.check("линк включён")
+    steps = [f"addr add {LINK} dev out0"]
     if v6:  # link-local, ULA и глобальный адрес через маршрут по умолчанию
         eh.run(*ns, "sysctl", "-qw", "net.ipv6.conf.out0.disable_ipv6=0")
-        batch += "addr add fe80::38/64 dev out0 nodad\naddr add fd37:0:0:1::2/64 dev out0 nodad\n"
-    batch += f"link set out0 up\nroute add default via {GATEWAY}\n"
-    batch += f"route add default via {ULA6} dev out0\n" if v6 else ""
-    eh.run(*ns, "ip", "-batch", "-", text=batch)
-    stand.check("линк включён")
+        stand.check("IPv6 внутри контейнера")
+        steps += [f"addr add {address}/64 dev out0 nodad" for address in INSIDE6]
+    steps += ["link set out0 up", f"route add default via {GATEWAY}"]
+    steps += [f"-6 route add default via {ULA6} dev out0"] if v6 else []
+    for step in steps:  # по одному: между изменением и сверкой машины других изменений нет
+        eh.run(*ns, "ip", *step.split())
+        stand.check("настройка внутри контейнера")
     return name
 
 
@@ -1025,7 +1106,7 @@ def t_relay(stand: Stand) -> None:
         need(gate(stand, *args).startswith(b"no "), f"принято: {args}")
     time.sleep(0.3)
     stand.state.update(stop=True)
-    result = watcher.wait()
+    result = watcher.finished()
     journal = result["closed"]["egress_journal"]
     ports = [x["port"] for x in journal if x["ev"] == "connect"]
     need(not result["problems"], f"свидетельство: {result['problems']}")
@@ -1131,7 +1212,7 @@ SMOKE = (
 # --- Ход
 
 
-def refusal(major: str) -> list[str]:
+def refusal(version: str) -> list[str]:
     """Почему здесь нельзя начинать. Отсутствие чужих контейнеров одноразовость НЕ доказывает."""
     found = []
     if os.geteuid():
@@ -1151,11 +1232,25 @@ def refusal(major: str) -> list[str]:
         found.append("Docker CLI перенаправлен")
     if docker("info", "--format", "{{.ID}}") != eh.docker("GET", "/info", 5)["ID"]:
         found.append("CLI и API отвечают из разных демонов")
-    if docker("version", "--format", "{{.Server.Version}}").split(".")[0] != major:
-        found.append(f"Docker не {major}")
+    if docker("version", "--format", "{{.Server.Version}}") != version:
+        found.append(f"Docker не {version}")
     if docker("ps", "-aq") or len(docker("network", "ls", "-q").splitlines()) != 3:
         found.append("есть чужие контейнеры или сети")
     return found
+
+
+def environment() -> dict[str, str]:
+    """Точная среда прогона. Программы называют только свою версию."""
+    image = ("ImageOS", "ImageVersion")  # имена задаёт GitHub
+    return {
+        "ядро": os.uname().release,
+        "docker": docker("version", "--format", "{{.Server.Version}}"),
+        "nft": eh.run("nft", "--version").strip(),
+        "iptables": eh.run("iptables", "--version").strip(),
+        "ip": eh.run("ip", "-V").strip(),
+        "python": sys.version.split()[0],
+        "образ машины": f"{os.environ.get(image[0])} {os.environ.get(image[1])}",
+    }
 
 
 def chosen(args: argparse.Namespace) -> list[tuple[str, object, int]]:
@@ -1186,11 +1281,12 @@ def main() -> int:
     global TAP
     parser = argparse.ArgumentParser()
     parser.add_argument("--out", required=True)
-    parser.add_argument("--docker", required=True, choices=("28", "29"))
+    parser.add_argument("--docker", required=True, choices=("29.10.1",))  # список правил - для неё
     parser.add_argument("--repeat", type=int, default=20)
     parser.add_argument("--part", default="1/1")
     parser.add_argument("--smoke", action="store_true")
     args = parser.parse_args()
+    es.Publisher(secrets.token_bytes(32)).guard()  # до стенда: любая ошибка только через словарь
     if why := refusal(args.docker):
         print("ОТКАЗ НАЧИНАТЬ:", "; ".join(why), file=sys.stderr)
         return 2
@@ -1202,14 +1298,10 @@ def main() -> int:
     tests = chosen(args)
     results: dict[str, list] = {n: [] for n, *_ in tests}
     failures: list[str] = []
-    try:
-        before = es.collect()
-        time.sleep(3)
-        moving = es.differences(before, es.collect(), es.Own())
-    except Exception as error:
-        text = es.Publisher(secrets.token_bytes(32)).words(f"{type(error).__name__}: {error}")
-        print("ОТКАЗ НАЧИНАТЬ: снимок не получен:", text, file=sys.stderr)
-        return 2
+    setting = environment()
+    before = es.collect()
+    time.sleep(3)
+    moving = es.differences(before, es.collect(), es.Own())
     if moving:
         print(
             "ОТКАЗ НАЧИНАТЬ: машина ещё меняется, исходный снимок недействителен", file=sys.stderr
@@ -1217,6 +1309,7 @@ def main() -> int:
         return 2
     started = time.monotonic()
     stand = Stand(before, out)
+    stand.names.guard()
     current = "сборка"
     try:
         TAP = Tap(stand.prefix, EGRESS, SITE)
@@ -1233,7 +1326,7 @@ def main() -> int:
     finally:
         failures += stand.close()
     # Имена объектов, появившихся во время работы, здесь уже известны: чистим весь текст сразу.
-    failures = [stand.names.words(x) for x in failures]
+    failures = [stand.names.line(x) for x in failures]
     for name, _, count in tests:
         values = [v for v in results[name] if v is not None]
         timing = f", максимум {max(values):+.3f} с, минимум {min(values):+.3f} с" if values else ""
@@ -1243,14 +1336,13 @@ def main() -> int:
     for failure in failures:
         print("ОТКАЗ:", failure)
     print("ИТОГ:", "ОТКАЗ" if failures else "все выбранные испытания выполнены")
+    links = [{"link": k, **v, "ports": len(v["ports"])} for k, v in TAP.links.items()]
     report = {
-        "docker": docker("version", "--format", "{{.Server.Version}}"), "ядро": os.uname().release,
-        "part": "smoke" if args.smoke else args.part, "repeat": args.repeat, "lag": TAP.lag,
-        "lost": TAP.lost, "links": TAP.links, "results": results, "failures": failures,
+        "среда": setting, "part": "smoke" if args.smoke else args.part, "repeat": args.repeat,
+        "lag": TAP.lag, "lost": TAP.lost, "links": links, "results": results, "failures": failures,
     }  # fmt: skip
-    (out / "result.json").write_text(
-        json.dumps(report, ensure_ascii=False, indent=1), encoding="utf-8"
-    )
+    text = json.dumps(stand.names.tree(report), ensure_ascii=False, indent=1)
+    (out / "result.json").write_text(text, encoding="utf-8")
     return bool(failures)
 
 

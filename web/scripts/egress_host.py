@@ -332,7 +332,9 @@ class Exit:
         self.closed: dict[str, Any] | None = None
         self.renewals: list[float] = []  # время ПЕРЕД командой продления
         self.leased = self.linked = False
-        self.index: int | None = None  # ifindex линка: вместе с именем доказывает, что он свой
+        self.index: int | None = None  # ifindex линка: вместе с именем и мостом - доказательство
+        self.bridge = ""
+        self.attached: bool | None = False  # None - команда началась, исход неизвестен
         self.loaded = ""  # правила и билет: то, что обязано быть в ядре, кроме аренды
         self.path = area.run_dir / f"{ticket.id}.jsonl"
 
@@ -351,6 +353,10 @@ class Exit:
             return os.stat(self.path, follow_symlinks=False).st_size == self.size
         except OSError:
             return False
+
+    def changed(self, what: str) -> None:
+        """Вызывается сразу после каждого изменения, видимого на хосте, до следующего действия.
+        Исключение отсюда прекращает открытие. Стенд подставляет сюда сверку всей машины."""
 
     def open(self) -> None:
         """Порядок §6.2. Сбой на любом шаге закрывает всё, что уже сделано; линк - последний."""
@@ -430,6 +436,7 @@ class Exit:
         element = f"add element inet {TABLE} ticket {{ {self.target} timeout {left}ms }}\n"
         self.loaded = rules + element
         in_ns(self.ns, "nft", "-f", "-", text=self.loaded)
+        self.changed("правила внутри egress")
         self.verify()
         with inside(self.ns):
             self.flows = egress_flows.FlowLog()
@@ -471,7 +478,7 @@ class Exit:
         правил не выполняется."""
         if not getattr(self, "verified", False):
             raise EgressError("правила не сверены: линк не создаётся")
-        bridge = bridge_of(self.area.network)
+        self.bridge = bridge_of(self.area.network)
         peer = f"/proc/self/fd/{self.ns}"
         ip = ("ip", "link")
         self.linked = True  # до команды: оборванная команда могла успеть создать интерфейс
@@ -490,18 +497,25 @@ class Exit:
         )
         self.index = index_of(self.name)
         self.note("created", index=self.index)
-        run(*ip, "set", self.name, "master", bridge)
-        mac = Path(f"/sys/class/net/{bridge}/address").read_text().strip()
+        self.changed("линк создан")
+        self.attached = None
+        run(*ip, "set", self.name, "master", self.bridge)
+        self.attached = True
+        self.note("attached")
+        self.changed("линк на мосту")
+        mac = Path(f"/sys/class/net/{self.bridge}/address").read_text().strip()
         batch = (
             f"addr add {self.area.link} dev out0\nlink set out0 up\n"
             f"neigh replace {self.area.gateway} lladdr {mac} dev out0 nud permanent\n"
             f"route add default via {self.area.gateway}\n"
         )
         in_ns(self.ns, "ip", "-batch", "-", text=batch)
+        self.changed("адрес и маршрут внутри egress")
         self.check_conditions(armed=False)
         self.renew()
         self.note("link")
         run(*ip, "set", self.name, "up")
+        self.changed("линк включён")
 
     def probe(self) -> None:
         """Изнутри: запрет действует на деле, а не только в тексте правил."""
@@ -612,7 +626,6 @@ class Exit:
 
         if self.linked:
             step("линк", self.remove_link)
-            self.closed["link_removed"] = boottime()
         if self.flows is not None:
             self.closed["counters"] = step("счётчики", self.counters)
             self.closed["egress_journal"] = step(
@@ -624,11 +637,14 @@ class Exit:
             )
             self.closed["lost"] = self.flows.lost
             self.flows.close()
+        if "link_removed" in self.closed:
+            step("сверка", lambda: self.changed("линк снят"))
         if self.pidfd >= 0 and self.ns < 0:
             os.close(self.pidfd)
         if self.ns >= 0:
             step("остановка egress", self.stop_egress)
             os.close(self.ns)
+            step("сверка", lambda: self.changed("egress остановлен"))
             step("пространство", self.check_released)
         if os.path.lexists(f"/sys/class/net/{self.name}"):
             residue.append(f"остался линк {self.name}")
@@ -637,15 +653,25 @@ class Exit:
         os.close(self.lock)
 
     def remove_link(self) -> None:
-        if not os.path.lexists(f"/sys/class/net/{self.name}"):
-            return  # исчез вместе с пространством остановленного контейнера
-        if self.index is None or index_of(self.name) != self.index:
-            raise EgressError(f"{self.name}: не доказано, что линк создан этим билетом")
-        try:
-            run("ip", "link", "delete", self.name)
-        except EgressError:
-            if os.path.lexists(f"/sys/class/net/{self.name}"):
-                raise
+        """`link_removed` записывается, только когда линка действительно нет. Удаляется лишь
+        доказанно свой: имя и индекс совпали, а мост - тот, который полагается в этом состоянии
+        создания."""
+        path = f"/sys/class/net/{self.name}"
+        if os.path.lexists(path):  # иначе исчез вместе с пространством остановленного контейнера
+            master = self.bridge if self.attached else None
+            known = self.index is not None and self.attached is not None
+            if not known or index_of(self.name) != self.index or master_of(self.name) != master:
+                raise EgressError(f"{self.name}: не доказано, что линк создан этим билетом")
+            try:
+                run("ip", "link", "delete", self.name)
+            except EgressError:
+                if os.path.lexists(path):
+                    raise
+            if os.path.lexists(path):
+                raise EgressError(f"{self.name}: линк остался после удаления")
+        self.index = None
+        if self.closed is not None:
+            self.closed["link_removed"] = boottime()
 
     def stop_egress(self) -> None:
         """Сигнал получает только процесс, проверенный при открытии: дескриптор не переходит ни к

@@ -1,6 +1,9 @@
 # ПРОЕКТ. Не запускается: файл лежит вне .github/workflows. Запуск - только после отдельного решения архитектора.
 #
 # Ровно одна новая машина GitHub, одна версия Docker, один прогон. Полного набора здесь нет.
+# - при активации файл называется .github/workflows/t037-smoke.yml; кроме LAB_SHA в нём ничего не меняется;
+# - решение архитектора называет два SHA: код (LAB_SHA) и коммит ветки с этим файлом (github.sha);
+# - второй прогон невозможен и после удаления ветки: её имя уже есть в истории прогонов;
 # - запускает его только СОЗДАНИЕ ветки lab/T-037-smoke-1; следующий push в неё ничего не запускает;
 # - проверяется код принятого SHA из LAB_SHA, а не содержимое ветки; «Re-run» отклоняется.
 # Внешних целей нет: сайт и канарейки свои, на этой же машине.
@@ -10,6 +13,7 @@ on:
     branches: [lab/T-037-smoke-1]
 permissions:
   contents: read
+  actions: read   # только чтобы сосчитать прежние прогоны
 env:
   LAB_SHA: "0000000000000000000000000000000000000000"   # полный SHA из решения архитектора; с нулями не начинается
   POOL: https://download.docker.com/linux/ubuntu/dists/noble/pool/stable/amd64
@@ -20,6 +24,14 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
+      - name: Прогон единственный за всю историю ветки
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          runs="repos/$GITHUB_REPOSITORY/actions/workflows/t037-smoke.yml/runs"
+          test "$(gh api "$runs" --jq .total_count)" = 1
+          echo "Коммит активации: $GITHUB_SHA; код: $LAB_SHA"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.LAB_SHA }}
@@ -43,8 +55,8 @@ jobs:
       - name: Smoke - сборка, положительный контроль, 4 испытания по одному разу
         run: |
           set -euo pipefail
-          sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT /usr/bin/python3 -I \
-            web/scripts/egress_check.py --docker 29 --smoke --repeat 1 --out "$RUNNER_TEMP/out"
+          sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT,ImageOS,ImageVersion /usr/bin/python3 -I \
+            web/scripts/egress_check.py --docker 29.10.1 --smoke --repeat 1 --out "$RUNNER_TEMP/out"
       - name: Доступ к результатам для загрузки
         if: always()
         run: if [ -d "$RUNNER_TEMP/out" ]; then sudo chmod -R a+rX "$RUNNER_TEMP/out"; fi

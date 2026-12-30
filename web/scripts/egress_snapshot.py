@@ -22,9 +22,9 @@ import json
 import os
 import re
 import secrets
-import shlex
 import subprocess
 import sys
+import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -37,7 +37,6 @@ VOLATILE = {"netfilter/nf_conntrack_count"}
 SECRET = ("/stable_secret", "/tcp_fastopen_key")  # ключи ядра: не читаем вовсе
 # Модули, которые ядро загружает само для правила `log group` и для veth. Настройками не являются.
 MODULES = {"nft_log", "nfnetlink_log", "veth"}
-IPTABLES_TABLES = {"filter", "nat", "raw", "mangle", "security"}
 
 
 @dataclass
@@ -48,7 +47,7 @@ class Own:
     networks: set[str] = field(default_factory=set)  # полные ID
     containers: set[str] = field(default_factory=set)  # полные ID
     interfaces: dict[str, int] = field(default_factory=dict)  # имя -> ifindex
-    addresses: set[str] = field(default_factory=set)  # адреса и подсети, как их печатает iptables
+    rules: dict[str, int] = field(default_factory=dict)  # строка iptables-save -> место в цепочке
 
 
 def _run(*args: str) -> str:
@@ -180,39 +179,166 @@ def _addresses() -> list[str]:
 # --- Сверка: чистые функции
 
 
-def _own_rule(line: str, own: Own) -> bool:
-    """Правило iptables: КАЖДЫЙ названный в нём интерфейс и адрес - свой, и хотя бы один назван."""
-    body = line.partition(": ")[2]
-    if not body.startswith("-A "):
-        return False
-    words, named = shlex.split(body), []
-    for word, value in itertools.pairwise(words):
-        if word in ("-i", "-o", "--in-interface", "--out-interface"):
-            named.append(value in own.interfaces)
-        elif word in ("-s", "-d", "--to-destination", "--to-source"):
-            named.append(value in own.addresses)
-    return bool(named) and all(named)
+def network_rules(bridge: str, subnet: str, routed: bool) -> dict[str, int]:
+    """ВСЕ правила, которые Docker 29.10.1 создаёт для сети IPv4: moby docker-v29.10.1,
+    daemon/libnetwork/drivers/bridge/internal/iptabler/network.go. Строка сравнивается целиком,
+    поэтому другая цепочка, отрицание, лишнее условие или другое действие - уже чужое правило.
+    Число задаёт порядок правил одной сети внутри цепочки. Другая версия Docker требует своего
+    списка."""
+    rules = {
+        f"filter: -A DOCKER ! -i {bridge} -o {bridge} -j DROP": 2,
+        f"filter: -A DOCKER-BRIDGE -o {bridge} -j DOCKER": 0,
+        f"filter: -A DOCKER-CT -o {bridge} -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT": 0,
+        f"filter: -A DOCKER-FORWARD -i {bridge} -j ACCEPT": 0,
+    }
+    if routed:
+        rules[f"filter: -A DOCKER -o {bridge} -p icmp -j ACCEPT"] = 1
+    else:
+        rules[f"nat: -A POSTROUTING -s {subnet} ! -o {bridge} -j MASQUERADE"] = 0
+    return rules
 
 
-def _own_nft(line: str, own: Own) -> bool:
-    """То же для правила nft: каждый названный интерфейс и адрес - свой, и хотя бы один назван."""
-    kind, _, text = line.partition(" ")
-    body = json.loads(text)
-    known = body.get("family") in ("ip", "ip6") and body.get("table") in IPTABLES_TABLES
-    if kind != "rule" or not known:
-        return False
-    named = []
-    for item in body["expr"]:
-        match = item.get("match", {})
-        left, right = match.get("left", {}), match.get("right")
-        if not isinstance(left, dict):
+def port_rules(bridge: str, ip: str, ports: list[tuple[str, int]]) -> dict[str, int]:
+    """Опубликованные порты в режиме routed (port.go той же версии): они вставляются перед DROP."""
+    return {
+        f"filter: -A DOCKER -d {ip}/32 ! -i {bridge} -o {bridge} "
+        f"-p {proto} -m {proto} --dport {port} -j ACCEPT": 0
+        for proto, port in ports
+    }
+
+
+def _misplaced(lines: list[str], own: Own) -> bool:
+    """DROP сети раньше её разрешений: набор тот же, смысл другой."""
+    last: dict[tuple[str, str], int] = {}
+    for line in lines:
+        if line in own.rules:
+            words = line.split()
+            place = (words[0] + words[2], words[words.index("-o" if "-o" in words else "-i") + 1])
+            if own.rules[line] < last.get(place, 0):
+                return True
+            last[place] = own.rules[line]
+    return False
+
+
+VERDICTS = {"ACCEPT": "accept", "DROP": "drop"}
+
+
+def _conditions(line: str) -> tuple[list[tuple], set[str], str]:
+    """Условия строки iptables, имена её модулей и действие."""
+    words, found, modules = line.split()[3:], [], set()
+    proto, negated = "", False
+    while words:
+        word = words.pop(0)
+        if word == "!":
+            negated = True
+            continue
+        value, sign = words.pop(0), "!=" if negated else "=="
+        negated = False
+        if word == "-j":
+            return found, modules, value
+        if word == "-m":
+            modules.add(value)
+        elif word == "-p":
+            proto = value
+            found.append(("proto", sign, value))
+        elif word == "--ctstate":
+            found.append(("ct", sign, tuple(sorted(value.lower().split(",")))))
+        elif word == "--dport":
+            found.append((f"{proto} dport", sign, int(value)))
+        else:
+            key = {"-i": "iifname", "-o": "oifname", "-s": "saddr", "-d": "daddr"}[word]
+            found.append((key, sign, value.removesuffix("/32")))
+    raise ValueError("правило без действия")
+
+
+def _native(match: dict) -> tuple:
+    """Одно выражение nft в том же виде. Незнакомая форма - исключение, то есть чужое правило."""
+    ((kind, left),) = match["left"].items()
+    sign, right = match["op"], match["right"]
+    if kind == "meta" and left == {"key": left["key"]}:
+        key = {"iifname": "iifname", "oifname": "oifname", "l4proto": "proto"}[left["key"]]
+    elif kind == "payload" and set(left) == {"protocol", "field"}:
+        name = (left["protocol"], left["field"])
+        if name in (("tcp", "dport"), ("udp", "dport")):
+            key = " ".join(name)
+        else:
+            key = {("ip", "saddr"): "saddr", ("ip", "daddr"): "daddr", ("ip", "protocol"): "proto"}[
+                name
+            ]
+    elif kind == "ct" and left == {"key": "state"}:
+        key, sign, right = "ct", {"in": "=="}.get(sign, sign), tuple(sorted(right))
+    else:
+        raise ValueError(kind)
+    if isinstance(right, dict):
+        prefix = right["prefix"]
+        right = f"{prefix['addr']}/{prefix['len']}"
+    if sign not in ("==", "!=") or not isinstance(right, str | int | tuple):
+        raise ValueError(sign)
+    return key, sign, right
+
+
+def same_rule(line: str, text: str) -> bool:
+    """Правило nft - то же самое, что строка iptables-save: таблица, цепочка, каждое условие
+    вместе с отрицанием, действие. Модуль iptables, который nft не раскрывает, допустим, только
+    если он назван в строке; ничего сверх строки быть не может."""
+    try:
+        body = json.loads(text.removeprefix("rule "))
+        if set(body) != {"family", "table", "chain", "expr"} or not text.startswith("rule "):
             return False
-        if left.get("meta", {}).get("key") in ("iif", "oif", "iifname", "oifname"):
-            named.append(isinstance(right, str) and right in own.interfaces)
-        elif left.get("payload", {}).get("field") in ("saddr", "daddr"):
-            net = right.get("prefix", {}) if isinstance(right, dict) else {"addr": right, "len": 32}
-            named.append(f"{net.get('addr')}/{net.get('len')}" in own.addresses)
-    return bool(named) and all(named)
+        words = line.split()
+        if (body["family"], body["table"] + ":", body["chain"]) != ("ip", words[0], words[2]):
+            return False
+        wanted, modules, target = _conditions(line)
+        native, opaque, verdict = [], set(), None
+        for item in body["expr"]:
+            ((kind, value),) = item.items()
+            if verdict is not None:
+                return False  # после действия ничего быть не может
+            if kind == "match":
+                native.append(_native(value))
+            elif kind == "xt" and value.get("type") == "match":
+                opaque.add(value["name"])
+            elif kind == "xt" and value.get("type") == "target":
+                verdict = value["name"] == target
+            elif kind in ("accept", "drop"):
+                verdict = VERDICTS.get(target) == kind
+            elif kind == "masquerade":
+                verdict = value is None and target == "MASQUERADE"
+            elif kind == "jump":
+                verdict = value == {"target": target}
+            elif kind != "counter":
+                return False
+    except (KeyError, ValueError, TypeError, AttributeError, IndexError):
+        return False
+    covered = {"conntrack": "ct", "tcp": "tcp dport", "udp": "udp dport"}
+    hidden = {covered.get(x) for x in opaque}
+    ports = {x[0].split()[0] for x in native if isinstance(x[0], str) and x[0].endswith(" dport")}
+    missing = [
+        x
+        for x in wanted
+        if x not in native and x[0] not in hidden and not (x[0] == "proto" and x[2] in ports)
+    ]
+    extra = [x for x in native if x not in wanted]
+    return bool(verdict) and not missing and not extra and opaque <= modules
+
+
+def _unpaired(now: Snapshot, extra: list[str], own: Own) -> list[str]:
+    """Добавленные правила nft обязаны один к одному, цепочка за цепочкой, повторять добавленные
+    правила iptables. Так видно и правило, вписанное в таблицу iptables в обход iptables."""
+    lines: dict[str, list[str]] = {}
+    for line in now["iptables"]:
+        if line in own.rules:
+            words = line.split()
+            lines.setdefault(words[0] + words[2], []).append(line)
+    wrong = []
+    for text in extra:
+        body = json.loads(text.partition(" ")[2])
+        queue = lines.get(f"{body.get('table')}:{body.get('chain')}", [])
+        if queue and same_rule(queue[0], text):
+            queue.pop(0)
+        else:
+            wrong.append(text)
+    return wrong + [f"нет в nft: {x}" for rest in lines.values() for x in rest]
 
 
 def _own_route(line: str, own: Own) -> bool:
@@ -234,10 +360,8 @@ def _own_sysctl(line: str, own: Own) -> bool:
 
 
 def _allowed(section: str, line: str, own: Own) -> bool:
-    if section in ("iptables", "ip6tables"):
-        return _own_rule(line, own)
-    if section == "nft: правила":
-        return _own_nft(line, own)
+    if section == "iptables":
+        return line in own.rules
     if section in ("маршруты IPv4", "маршруты IPv6"):
         return _own_route(line, own)
     if section == "интерфейсы":
@@ -253,6 +377,18 @@ def _allowed(section: str, line: str, own: Own) -> bool:
     return section == "модули" and line in MODULES
 
 
+def _take(left: collections.Counter, line: str) -> bool:
+    if left[line] <= 0:
+        return False
+    left[line] -= 1
+    return True
+
+
+def _added(lines: list[str], extra: collections.Counter) -> list[str]:
+    left = collections.Counter(extra)
+    return [x for x in lines if _take(left, x)]
+
+
 # Здесь порядок строк меняет смысл: первое подошедшее правило решает.
 ORDERED = ("iptables", "ip6tables", "nft: правила", "правила маршрутизации")
 
@@ -266,20 +402,30 @@ def differences(before: Snapshot, now: Snapshot, own: Own) -> list[str]:
         old, new = collections.Counter(before[section]), collections.Counter(now[section])
         extra = new - old
         wrong = [f"{section}: исчезло: {x}" for x in (old - new).elements()]
-        wrong += [
-            f"{section}: появилось: {x}" for x in extra.elements() if not _allowed(section, x, own)
-        ]
+        if section == "nft: правила":
+            added = _added(now[section], extra)
+            wrong += [f"{section}: появилось: {x}" for x in _unpaired(now, added, own)]
+        else:
+            wrong += [
+                f"{section}: появилось: {x}"
+                for x, count in extra.items()
+                if not _allowed(section, x, own) or (section == "iptables" and count > 1)
+            ]
+        if section == "iptables" and _misplaced(now[section], own):
+            wrong.append(f"{section}: собственные правила не в том порядке")
         if section in ORDERED and not wrong:
-            rest = []
-            for line in now[section]:
-                if extra[line] > 0:
-                    extra[line] -= 1
-                else:
-                    rest.append(line)
+            left = collections.Counter(extra)
+            rest = [x for x in now[section] if not _take(left, x)]
             if rest != before[section]:
                 wrong = [f"{section}: порядок правил изменился"]
         found += wrong
     return found
+
+
+def absent(now: Snapshot, own: Own) -> list[str]:
+    """Ожидаемые правила Docker, которых нет: список версии неверен, и сверке по нему верить
+    нельзя."""
+    return [f"нет ожидаемого правила: {x}" for x in own.rules if x not in now["iptables"]]
 
 
 def reordered(built: Snapshot, now: Snapshot) -> list[str]:
@@ -290,51 +436,60 @@ def reordered(built: Snapshot, now: Snapshot) -> list[str]:
 # --- Публикация
 
 
-KNOWN_NAMES = {"lo", "eth0", "docker0", "bridge", "host", "none"}
-# Имена таблиц и цепочек, которые создают ядро, iptables и Docker; остальные считаются чужими.
-STANDARD = re.compile(
-    r"filter|nat|raw|mangle|security|INPUT|OUTPUT|FORWARD|PREROUTING|POSTROUTING|DOCKER[A-Z0-9-]*"
-)
-# Слова, которые остаются в тексте ошибок. Прочее латиницей заменяется: это может быть чужое имя.
-WORDS = {
-    "docker", "network", "container", "create", "start", "stop", "restart", "kill", "pause",
-    "rm", "inspect", "ps", "ls", "info", "version", "logs", "exec", "connect", "wait", "daemon",
-    "error", "response", "from", "the", "a", "an", "is", "in", "to", "of", "not", "no", "such",
-    "file", "or", "directory", "found", "exist", "exists", "does", "already", "use", "running",
-    "device", "busy", "operation", "permitted", "permission", "denied", "invalid", "argument",
-    "syntax", "unexpected", "could", "cannot", "failed", "failure", "timeout", "expired",
-    "process", "rule", "table", "chain", "set", "element", "link", "address", "route", "ip",
-    "nft", "nsenter", "unshare", "sh", "sysctl", "iptables-save", "ip6tables-save", "netlink",
-    "rtnetlink", "answers", "refused", "connection", "reset", "resource", "unavailable",
-    "temporarily", "overlaps", "with", "other", "one", "on", "this", "pool", "space", "tcp",
-    "udp", "proto", "ethertype", "port", "opening", "created", "armed", "renewed", "closed",
-    "cleanup", "gate", "executor", "zap", "egress", "ACTIVE", "CLOSED", "SPENT", "SIGKILL",
-    "SIGSTOP", "IPv4", "IPv6", "Docker", "API", "CLI", "Error", "OSError", "ValueError",
-    "KeyError", "RuntimeError", "TrialError", "EgressError", "EvidenceError",
-    "HostChangedError", "FileNotFoundError", "PermissionError", "TimeoutExpired",
-    "TimeoutError", "StopIteration", "IndexError", "True", "False", "None", "site", "forbidden",
-}  # fmt: skip
+# Словарь публикации закрыт: слова исходников стенда и выхода (они и так опубликованы) и этот
+# список.
+# Любое другое слово, в том числе не латиницей, может быть чужим именем и заменяется псевдонимом.
+SYNTAX = """
+Error response from the a an is in to of not no such file or directory found exist exists does
+already use running exited created device busy operation permitted permission denied invalid
+argument syntax unexpected could cannot failed failure timeout expired element refused connection
+reset resource unavailable temporarily overlaps with other one on this pool space daemon API CLI
+bridge host null local default via dev proto kernel scope link src metric table main broadcast
+anycast multicast unreachable prohibit blackhole pref medium low high dhcp ra static linkdown
+onlink error mtu global from all lookup lo eth0 docker0 veth dummy tun ipv4 ipv6 ip ip6 inet arp
+netdev filter nat raw mangle security INPUT OUTPUT FORWARD PREROUTING POSTROUTING DOCKER USER
+BRIDGE CT INTERNAL ISOLATION STAGE INGRESS ACCEPT DROP REJECT RETURN MASQUERADE DNAT SNAT LOG
+MARK RELATED ESTABLISHED NEW INVALID LOCAL tcp udp icmp icmpv6 dport sport conntrack ctstate
+ctorigdst addrtype dst type limit mark comment family chain hook prio policy accept drop expr
+match left right op payload protocol field saddr daddr iifname oifname l4proto state prefix addr
+len xt target jump goto return masquerade handle position input output forward prerouting
+postrouting set map flags timeout interval elem rule counter verdict cubic reno bbr fq_codel
+pfifo_fast fq noqueue NONE none azure generic microsoft standard WSL2 v0 utility iproute2 libbpf
+nf_tables legacy ubuntu24 """
+KINDS = "сеть|контейнер|образ|интерфейс|boot_id|демон|id|mac|ip|ip6|текст|слово|модуль|число"
+MODULE = re.compile(r"(?:nf|nft|xt|ip|ip6|ipt|br|veth|bridge|overlay|tun|tap|llc|stp)[a-z0-9_]*")
+ADDRESS = r"(?<![\w.])[0-9a-fA-F:.]*[0-9a-fA-F:](?!\w)"
+
+
+def vocabulary() -> set[str]:
+    here = Path(__file__).resolve().parent
+    names = ("egress_check", "egress_host", "egress_flows", "egress_snapshot")
+    text = "".join((here / f"{n}.py").read_text(encoding="utf-8") for n in names)
+    return {x.lower() for x in re.findall(r"\w+", text)}
 
 
 class Publisher:
     """Замена посторонних имён, идентификаторов и адресов псевдонимами. Значения настроек остаются.
 
-    Имена накапливаются из ВСЕХ увиденных снимков: объект, появившийся после исходного, тоже чужой.
-    `keep` - собственные имена стенда. Соль псевдонимов нигде не публикуется."""
+    Публикуется только то, что проходит через `line`, `tree` или `publish`. Имена накапливаются
+    из ВСЕХ снимков; имя, которого не было ни в одном, скроет закрытый словарь. `keep` -
+    собственные имена стенда. Соль псевдонимов нигде не публикуется."""
 
     def __init__(self, salt: bytes, keep: Callable[[], set[str]] = set) -> None:
         self.salt, self.keep = salt, keep
         self.names: dict[str, str] = {}
+        self.known = vocabulary()
 
     def alias(self, kind: str, value: str) -> str:
         if value in self.keep():
             return value
-        return f"<{kind}-{hashlib.sha256(self.salt + value.encode()).hexdigest()[:8]}>"
+        digest = hashlib.sha256(self.salt + value.encode("utf-8", "surrogatepass")).hexdigest()
+        return f"<{kind}-{digest[:8]}>"
 
     def learn(self, snapshot: Snapshot) -> None:
         def add(kind: str, *values: str) -> None:
             for value in values:
-                if value not in KNOWN_NAMES:
+                if value not in ("lo", "eth0", "docker0", "bridge", "host", "none"):
                     self.names[value] = kind
 
         for line in snapshot["сети Docker"]:
@@ -349,42 +504,60 @@ class Publisher:
             kind, _, value = line.partition(" ")
             if kind in ("boot_id", "демон"):
                 add(kind, value)
-        for line in snapshot["iptables"] + snapshot["ip6tables"]:
-            if found := re.match(r"\w+: :(\S+)", line):
-                self._chain(found[1])
-        for line in snapshot["nft: таблицы и цепочки"]:
-            body = json.loads(line.partition(" ")[2])
-            for key in ("name", "table"):
-                self._chain(body.get(key, "filter"))
 
-    def _chain(self, name: str) -> None:
-        if not STANDARD.fullmatch(name):
-            self.names[name] = "цепочка"
-
-    def clean(self, line: str) -> str:
+    def line(self, text: str) -> str:
+        """Одна строка любого происхождения, в том числе вывод чужой программы."""
         keep = self.keep()
-        known = sorted((n for n in self.names if n not in keep), key=len, reverse=True)
-        if known:
-            whole = "|".join(re.escape(n) for n in known)
-            line = re.sub(
+        names = sorted((n for n in self.names if n not in keep), key=len, reverse=True)
+        if names:
+            whole = "|".join(re.escape(n) for n in names)
+            text = re.sub(
                 rf"(?<![\w.-])(?:{whole})(?![\w-])",
                 lambda m: self.alias(self.names[m[0]], m[0]),
-                line,
+                text,
             )
-        # Комментарий к правилу пишет его автор: чужой текст.
-        line = re.sub(
-            r'(--comment )("(?:[^"\\]|\\.)*"|\S+)', lambda m: m[1] + self.alias("текст", m[2]), line
-        )
-        line = re.sub(
-            r'("comment": )("(?:[^"\\]|\\.)*")',
-            lambda m: f'{m[1]}"{self.alias("текст", m[2])}"',
-            line,
-        )
+        # Комментарий к правилу пишет его автор: чужой текст целиком.
+        note = r'(--comment )("(?:[^"\\]|\\.)*"|\S+)'
+        text = re.sub(note, lambda m: m[1] + self.alias("текст", m[2]), text)
         hexes = r"(?<![\w-])(?:[0-9a-f]{12,}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})(?!\w)"
-        line = re.sub(hexes, lambda m: self.alias("id", m[0]), line)
+        text = re.sub(hexes, lambda m: self.alias("id", m[0]), text)
         mac = r"(?<![\w:])[0-9a-fA-F]{2}(?::[0-9a-fA-F]{2}){5}(?![\w:])"
-        line = re.sub(mac, lambda m: self.alias("mac", m[0]), line)
-        return re.sub(r"(?<![\w.])[0-9a-fA-F:.]*[0-9a-fA-F:](?!\w)", self._address, line)
+        text = re.sub(mac, lambda m: self.alias("mac", m[0]), text)
+        text = re.sub(ADDRESS, self._address, text)
+        own = "|".join(re.escape(x) for x in sorted(keep, key=len, reverse=True)) or r"(?!)"
+        # Готовые псевдонимы, свои имена и открытые адреса - как есть; остальное - по словарю.
+        parts = re.compile(
+            rf"(?P<done><(?:{KINDS})-[0-9a-f]{{8}}>|(?<![\w-])(?:{own})(?![\w-]))"
+            rf"|(?P<address>{ADDRESS})|(?P<word>\w+)|(?P<odd>[^\x20-\x7e«»–—…])"
+        )
+        return parts.sub(self._part, text)
+
+    def _part(self, match: re.Match[str]) -> str:
+        value = match[0]
+        if match["done"]:
+            return value
+        if match["odd"]:
+            return "?"
+        if match["address"]:
+            try:
+                ipaddress.ip_address(value)
+            except ValueError:
+                return re.sub(r"\w+", self._word, value)
+            return value
+        return self._word(match)
+
+    def _word(self, match: re.Match[str]) -> str:
+        value = match[0]
+        if re.fullmatch(r"[0-9]+", value):
+            return (
+                value
+                if len(value) < 7 or re.fullmatch(r"20[0-9]{6}", value)
+                else self.alias("число", value)
+            )
+        plain = value.lower() in self.known or re.fullmatch(
+            r"[0-9]+(?:ms|s)|0x[0-9a-f]{1,8}", value
+        )
+        return value if plain else self.alias("слово", value)
 
     def _address(self, match: re.Match[str]) -> str:
         """Адрес распознаёт `ipaddress`, а не образец: любая законная запись, в том числе сжатая."""
@@ -403,34 +576,65 @@ class Publisher:
         value = body if _public_constant(address) else self.alias(kind, str(address))
         return head + value + tail
 
+    def _setting(self, line: str) -> str:
+        """sysctl: имя ключа задаёт ядро, кроме имени интерфейса внутри него."""
+        key, _, value = line.partition(" = ")
+        parts = key.split("/")
+        for i, part in enumerate(parts):
+            named = i == 2 and parts[1] in ("conf", "neigh") and part not in ("all", "default")
+            if named or not re.fullmatch(r"[a-z0-9_-]+", part):
+                parts[i] = self.alias("интерфейс", part) if part not in KERNEL_LINKS else part
+        plain = re.fullmatch(r"[0-9 .-]*", value)
+        return "/".join(parts) + " = " + (value if plain else self.line(value))
+
     def publish(self, snapshot: Snapshot) -> Snapshot:
         self.learn(snapshot)
-        return {s: [self.clean(x) for x in lines] for s, lines in snapshot.items()}
+        out: Snapshot = {}
+        for section, lines in snapshot.items():
+            if section == "sysctl":
+                out[section] = [self._setting(x) for x in lines]
+            elif section == "модули":
+                out[section] = [
+                    x if MODULE.fullmatch(x) else self.alias("модуль", x) for x in lines
+                ]
+            elif section == "интерфейсы":
+                out[section] = [self._json(x) for x in lines]
+            elif section.startswith("nft"):
+                out[section] = [
+                    self.line(kind) + " " + self._json(body)
+                    for kind, _, body in (x.partition(" ") for x in lines)
+                ]
+            else:
+                out[section] = [self.line(x) for x in lines]
+        return out
 
-    def words(self, text: str) -> str:
-        """Текст ошибки: вывод чужих программ. Незнакомое слово латиницей может быть именем."""
-        keep = self.keep()
+    def _json(self, text: str) -> str:
+        return json.dumps(self.tree(json.loads(text)), ensure_ascii=False)
 
-        def word(match: re.Match[str]) -> str:
-            value = match[0]
-            fine = value in keep or value in WORDS or value.lower() in WORDS
-            return value if fine else self.alias("слово", value)
-
-        parts = re.split(r"(<[а-яa-z0-9_]+-[0-9a-f]{8}>)", self.clean(text))
-        return "".join(
-            x if i % 2 else re.sub(r"[A-Za-z][A-Za-z0-9_./@-]*", word, x)
-            for i, x in enumerate(parts)
-        )
-
-    def tree(self, value: object) -> object:
-        """Строки внутри JSON; ключи - из собственного кода."""
+    def tree(self, value: object, key: str = "") -> object:
+        """Строки и ключи внутри JSON. Комментарий правила - чужой текст, даже из знакомых слов."""
         if isinstance(value, dict):
-            return {k: self.tree(v) for k, v in value.items()}
-        if isinstance(value, list):
-            return [self.tree(v) for v in value]
-        return self.words(value) if isinstance(value, str) else value
+            return {self.line(str(k)): self.tree(v, str(k)) for k, v in value.items()}
+        if isinstance(value, list | tuple):
+            return [self.tree(v, key) for v in value]
+        if isinstance(value, str):
+            return self.alias("текст", value) if key == "comment" else self.line(value)
+        return value
+
+    def guard(self) -> None:
+        """Необработанная ошибка в любом потоке печатается без трассировки и только через
+        словарь."""
+
+        def show(kind: type[BaseException] | None, error: BaseException | None) -> None:
+            name = kind.__name__ if kind else "?"
+            print("ОШИБКА:", self.line(f"{name}: {error}"), file=sys.stderr, flush=True)
+
+        sys.excepthook = lambda kind, error, _: show(kind, error)
+        threading.excepthook = lambda args: show(args.exc_type, args.exc_value)
+        sys.unraisablehook = lambda args: show(args.exc_type, args.exc_value)
 
 
+KERNEL_LINKS = ("lo", "eth0", "docker0")
 OPEN_NETS = [
     ipaddress.ip_network(x)
     for x in ("127.0.0.0/8", "0.0.0.0/32", "224.0.0.0/4", "255.0.0.0/8", "203.0.113.0/24")
@@ -453,14 +657,11 @@ def main() -> int:
         with open(os.open(salt, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as file:
             file.write(secrets.token_bytes(32))
     names = Publisher(salt.read_bytes())
+    names.guard()
     out.mkdir(mode=0o700, parents=True, exist_ok=False)
-    try:
-        first = collect()
-        time.sleep(3)
-        second = collect()
-    except Exception as error:
-        print("снимок не получен:", names.words(f"{type(error).__name__}: {error}"))
-        return 2
+    first = collect()
+    time.sleep(3)
+    second = collect()
     changed = differences(first, second, Own())
     save = {"снят": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), **names.publish(second)}
     text = json.dumps(save, ensure_ascii=False, indent=1)
