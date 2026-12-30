@@ -1,0 +1,38 @@
+T-035: проверка чтения и время. База 149a978, Windows 11, Python 3.12, локальная SQLite, только синтетические данные.
+Код разных версий брался из `git archive` и подключался через PYTHONPATH (src, web/core/src, каталог backend с тестами).
+
+1. Чтение копий: каждая БД скопирована, прежний и новый код читают свою копию (readall.py), ответы сравниваются
+   (cmpjson.py): результаты, служебная группа, сравнения, отчёты HTML и JSON. Время формирования не сравнивается.
+   v0.1.0 (создана кодом тега v0.1.0; 4 аудита, один приведён к виду до T-016), миграция до текущей схемы:
+     v0.1.0 -> новый: 37 ответов 200; в прежних полях отличается только versions.platform (0.1.0 -> 0.2.0)
+     база   -> новый: 37 из 37 совпали
+   v0.2.0 (создана кодом тега v0.2.0; 12 веб-аудитов, 9 сравнений): v0.2.0 -> новый: 149 из 149 совпали
+   Копия БД стенда разработки v0.2.0 с настоящими прогонами веб-исполнителя и ZAP на синтетических стендах
+     (28 BLACK_BOX и 24 GRAY_BOX, 2 сравнения): база -> новый: 384 из 384 совпали. Сама копия в Git не хранится.
+
+2. Порча из матрицы теста (served.py): сколько случаев отдавали пути результатов и отчёт аудита.
+   Случай считается выданным, если ответ 200.
+     допустимая для БД (внешние ключи и CHECK включены), 67: база — 53 всеми путями, 1 частью; новый код — 0
+     в обход ограничений схемы, 16:                          база — 7 всеми путями, 3 частью; новый код — 0
+
+     допустимая для БД: всего 67; выдавалась всеми путями 53, частью 1, отклонялась 13
+       выдавалась: endpoint-status, endpoint-path, endpoint-method, endpoint-service-status, step-swap-other-path, step-swap-same-path-other-role, step-redirect-lost, step-redirect-changed, step-redirect-invented, finding-title, finding-remediation, finding-engine, finding-rule, finding-fingerprint, finding-severity, finding-confidence, finding-cwe, finding-cwe-lost, finding-cwe-invented, finding-other-variant, finding-to-service-step, finding-to-other-step, finding-deleted, finding-service-deleted, finding-all-deleted, finding-extra-bare, finding-extra-with-occurrence, occurrence-service-lost, occurrence-service-only-lost, occurrence-variant-lost, occurrence-primary-lost, occurrence-all-lost, occurrence-severity, occurrence-confidence, occurrence-cwe, occurrence-cwe-lost, occurrence-to-other-step, occurrence-to-same-path-step, occurrence-to-other-finding, occurrence-extra, plan-manifest, plan-policy, plan-route-set, plan-auth-context, plan-step-route-id, plan-step-path, plan-step-expected-status, plan-slot, audit-version-null, audit-version-lab, audit-version-unknown, audit-engine, target-stand
+       частью: plan-deleted
+     в обход ограничений: всего 16; выдавалась всеми путями 7, частью 3, отклонялась 6
+       выдавалась: endpoint-bad-method, finding-to-other-audit, occurrence-to-other-audit, occurrence-finding-of-other-audit, occurrence-cwe-key, occurrence-duplicate, plan-profile-lost
+       частью: endpoint-bad-status, plan-lost, target-became-lab
+
+3. Время (perf.py), мс, медиана; прогоны базы и нового кода чередовались.
+   Верхний предел: 204 шага, 4976 находок, 5000 наблюдений (MAX_FINDINGS); 1 прогрев и 7 повторов.
+                                  база (2 прогона)   новый код (2 прогона)
+     сводка                        574 / 442          732 / 733
+     находки, страница             550 / 436          684 / 703
+     отчёт JSON                    760 / 668          964 / 898
+     сравнение, повторное чтение   9,5 / 9,1 (кэш)    1688 / 1719 (без кэша)
+     отчёт сравнения JSON          754 / 677          2283 / 2766 (*)
+   (*) во втором прогоне один повтор попал на режим ожидания компьютера (журнал Windows, 195 с); медиана его включает.
+   Третий прогон шёл при общем замедлении машины: первое сравнение без кэша — база 2628, новый 4211; медианы нового
+   кода: находки 1895, отчёт 2471, сравнение 4169, отчёт сравнения 5069. С прогонами выше не смешивается.
+   Обычный объём: 7 шагов, 5 находок; 20 повторов: база 9–21 мс, новый код 6–46 мс, разница в пределах разброса.
+   Запросов SQL на загрузку аудита: база 10, новый 12; от числа строк не зависит. Пик памяти Python на загрузку
+   верхнего предела: 21,2 -> 27,3 МиБ.

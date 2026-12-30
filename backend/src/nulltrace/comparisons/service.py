@@ -34,8 +34,9 @@ from nulltrace.analysis.comparison_schemas import (
 )
 from nulltrace.analysis.differential import SnapshotError, compare, compare_web, incompatibility
 from nulltrace.audits.executor import ObservedEndpoint
-from nulltrace.audits.results import ResultsService, read_web_scope
+from nulltrace.audits.results import AuditResults, ResultsService, read_web_scope
 from nulltrace.audits.service import Page
+from nulltrace.audits.web_records import reject_web_as_lab
 from nulltrace.core.errors import AppError, ErrorCode
 from nulltrace.db.engine import session_scope
 from nulltrace.db.models import (
@@ -49,7 +50,18 @@ from nulltrace.db.models import (
     TargetType,
 )
 
-CACHE_SIZE = 8  # результатов сравнения в памяти (аудиты неизменяемы)
+# Результатов сравнения учебных аудитов в памяти (аудиты неизменяемы). Веб-сравнения не кэшируются:
+# кэш обошёл бы сверку записей при чтении (T-035).
+CACHE_SIZE = 8
+
+type WebSides = tuple[AuditResults, AuditResults]  # baseline, candidate
+
+
+@dataclass(frozen=True, slots=True)
+class LoadedComparison:
+    record: ComparisonRecord
+    result: ComparisonResult
+    web: WebSides | None  # стороны веб-сравнения, прочитанные той же транзакцией
 
 
 @dataclass(frozen=True, slots=True)
@@ -95,6 +107,13 @@ def _record(s: Session, c: Comparison, baseline: Audit, candidate: Audit) -> Com
     )
 
 
+def _sides(s: Session, c: Comparison) -> tuple[Audit, Audit]:
+    baseline, candidate = s.get(Audit, c.baseline_audit_id), s.get(Audit, c.candidate_audit_id)
+    if baseline is None or candidate is None:  # pragma: no cover - FK RESTRICT
+        raise AppError(ErrorCode.INTERNAL_ERROR)
+    return baseline, candidate
+
+
 def check_comparable(baseline: AuditMeta, candidate: AuditMeta) -> None:
     """Статус, затем совместимость. Несовместимые версии молча не сравниваются."""
     if (
@@ -137,10 +156,47 @@ def load_snapshot(s: Session, audit_id: uuid.UUID) -> AuditSnapshot:
     return AuditSnapshot(tuple(by_id.values()), tuple(findings))
 
 
+def web_snapshot(r: AuditResults) -> AuditSnapshot:
+    """Сверенные результаты веб-аудита (T-035) с ролями шагов."""
+    return AuditSnapshot(
+        tuple(r.endpoints),
+        tuple(
+            FindingSnapshot(
+                fingerprint=f.fingerprint,
+                engine=f.engine,
+                rule_id=f.rule_id,
+                title=f.title,
+                severity=f.severity,
+                confidence=f.confidence,
+                cwe_id=f.cwe_id,
+                endpoint=f.endpoint,
+                variants=frozenset(r.variants[f.id]),
+            )
+            for f in r.findings
+        ),
+    )
+
+
+def _load_web(s: Session, baseline: Audit, candidate: Audit) -> WebSides | None:
+    """Сверенные результаты сторон, если обе — завершённые веб-аудиты; иначе решает
+    `check_comparable`. Сверка — до проверки совместимости: повреждённый план не должен выглядеть
+    как другое покрытие."""
+    web = True
+    for audit in (baseline, candidate):
+        target = s.get(Target, audit.target_id)
+        if target is None or target.target_type is not TargetType.WEB_APPLICATION:
+            reject_web_as_lab(s, audit)
+            web = False
+        elif audit.status is not AuditStatus.COMPLETED:
+            web = False
+    if not web:
+        return None
+    return ResultsService.load_in(s, baseline.id), ResultsService.load_in(s, candidate.id)
+
+
 class ComparisonService:
     def __init__(self, factory: sessionmaker[Session]) -> None:
         self._factory = factory
-        self._results = ResultsService(factory)
         self._cache: OrderedDict[uuid.UUID, ComparisonResult] = OrderedDict()
         self._lock = threading.Lock()
 
@@ -159,6 +215,7 @@ class ComparisonService:
             baseline, candidate = s.get(Audit, baseline_id), s.get(Audit, candidate_id)
             if baseline is None or candidate is None:
                 raise AppError(ErrorCode.NOT_FOUND)
+            _load_web(s, baseline, candidate)  # запись не создаётся по повреждённым данным
             meta = _meta(s, baseline)
             check_comparable(meta, _meta(s, candidate))
         algorithm = ALGORITHM_BY_TYPE[meta.target_type]
@@ -201,66 +258,44 @@ class ComparisonService:
 
     @staticmethod
     def _to_record(s: Session, c: Comparison) -> ComparisonRecord:
-        baseline, candidate = s.get(Audit, c.baseline_audit_id), s.get(Audit, c.candidate_audit_id)
-        if baseline is None or candidate is None:  # pragma: no cover - FK RESTRICT
-            raise AppError(ErrorCode.INTERNAL_ERROR)
-        return _record(s, c, baseline, candidate)
+        return _record(s, c, *_sides(s, c))
 
     # --- чтение --------------------------------------------------------------------------------
 
     def get(self, comparison_id: uuid.UUID) -> tuple[ComparisonRecord, ComparisonResult]:
+        loaded = self.load(comparison_id)
+        return loaded.record, loaded.result
+
+    def load(self, comparison_id: uuid.UUID) -> LoadedComparison:
         with session_scope(self._factory) as s:
             c = s.get(Comparison, comparison_id)
             if c is None:
                 raise AppError(ErrorCode.NOT_FOUND)
+            web = _load_web(s, *_sides(s, c))
             record = self._to_record(s, c)
             if record.algorithm_version != ALGORITHM_BY_TYPE[record.baseline.target_type]:
                 raise AppError(ErrorCode.COMPARISON_VERSION_UNSUPPORTED)
             # Защита в глубину: аудиты неизменяемы, но совместимость проверяется и при чтении.
             check_comparable(record.baseline, record.candidate)
-            with self._lock:
-                cached = self._cache.get(comparison_id)
-                if cached is not None:
-                    self._cache.move_to_end(comparison_id)
-                    return record, cached
             try:
-                if record.baseline.target_type is TargetType.WEB_APPLICATION:
-                    result = compare_web(
-                        self._web_snapshot(record.baseline.id),
-                        self._web_snapshot(record.candidate.id),
-                    )
-                else:
-                    result = compare(
-                        load_snapshot(s, record.baseline.id), load_snapshot(s, record.candidate.id)
-                    )
+                if web is not None:
+                    result = compare_web(web_snapshot(web[0]), web_snapshot(web[1]))
+                    return LoadedComparison(record, result, web)
+                with self._lock:
+                    cached = self._cache.get(comparison_id)
+                    if cached is not None:
+                        self._cache.move_to_end(comparison_id)
+                        return LoadedComparison(record, cached, None)
+                result = compare(
+                    load_snapshot(s, record.baseline.id), load_snapshot(s, record.candidate.id)
+                )
             except SnapshotError:
                 raise AppError(ErrorCode.INTERNAL_ERROR) from None
         with self._lock:
             self._cache[comparison_id] = result
             while len(self._cache) > CACHE_SIZE:
                 self._cache.popitem(last=False)
-        return record, result
-
-    def _web_snapshot(self, audit_id: uuid.UUID) -> AuditSnapshot:
-        """Результаты веб-аудита с ролями шагов; digest сохранённого снимка проверяет чтение."""
-        r = self._results.load(audit_id)
-        return AuditSnapshot(
-            tuple(r.endpoints),
-            tuple(
-                FindingSnapshot(
-                    fingerprint=f.fingerprint,
-                    engine=f.engine,
-                    rule_id=f.rule_id,
-                    title=f.title,
-                    severity=f.severity,
-                    confidence=f.confidence,
-                    cwe_id=f.cwe_id,
-                    endpoint=f.endpoint,
-                    variants=frozenset(r.variants[f.id]),
-                )
-                for f in r.findings
-            ),
-        )
+        return LoadedComparison(record, result, None)
 
     def list(
         self,

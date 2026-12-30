@@ -59,7 +59,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from nulltrace.analysis.normalization import NormalizationError, normalize
 from nulltrace.analysis.schemas import NormalizedResult
-from nulltrace.analysis.web_normalization import PlanStep, normalize_snapshot
+from nulltrace.analysis.web_normalization import normalize_snapshot
 from nulltrace.audits.executor import (
     AuditExecutor,
     ExecutionJob,
@@ -69,6 +69,7 @@ from nulltrace.audits.executor import (
     StepEndpoint,
     WebSnapshot,
 )
+from nulltrace.audits.web_records import plan_steps
 from nulltrace.core.errors import AUDIT_RESULT_CODES, AppError, ErrorCode
 from nulltrace.db.engine import session_scope
 from nulltrace.db.models import (
@@ -538,17 +539,7 @@ class AuditRunner:
             if plan is None:
                 raise NormalizationError("no plan")
             plan_digest = plan.plan_digest
-            steps = [
-                PlanStep(
-                    st.ordinal,
-                    st.role,
-                    st.route_id,
-                    st.method,
-                    st.path_template,
-                    st.expected_status,
-                )
-                for st in plan.steps
-            ]
+            steps = plan_steps(plan)
         return normalize_snapshot(audit_id, snapshot, plan_digest, steps)
 
     def _observation_rows(
