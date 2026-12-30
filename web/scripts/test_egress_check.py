@@ -4,6 +4,8 @@ import argparse
 import json
 import os
 import signal
+import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -474,6 +476,145 @@ class Journal(unittest.TestCase):
             self.assertTrue(stand.stopped)
 
 
+ISN, PEER = 2**32 - 3, 7000  # номера переходят через ноль
+
+
+def exchange(*times: float, port: int = 5, flows: ec.Flows | None = None) -> ec.Flows:
+    """Соединение установлено в `times[0]`, дальше в каждый момент подтверждены новые 100 байт."""
+    flows = flows or ec.Flows()
+    first = times[0]
+    flows.take(True, port, ISN, 0, ec.SYN, 0, first)
+    flows.take(False, port, PEER, (ISN + 1) % 2**32, ec.SYN | ec.ACK, 0, first)
+    flows.take(True, port, (ISN + 1) % 2**32, PEER + 1, ec.ACK, 0, first)
+    flows.take(False, port, PEER + 1, (ISN + 1) % 2**32, ec.ACK, 5, first)
+    for n, at in enumerate(times[1:]):
+        flows.take(True, port, (ISN + 1 + n * 100) % 2**32, PEER + 6, ec.ACK, 100, at)
+        flows.take(False, port, PEER + 6, (ISN + 101 + n * 100) % 2**32, ec.ACK, 0, at)
+    return flows
+
+
+class Capture(unittest.TestCase):
+    """Обмен по установленному соединению доказывают подтверждения другой стороны, а не порт."""
+
+    def test_exchange(self) -> None:
+        flow = exchange(8.0, 9.0, 9.9).live(10.0)
+        self.assertEqual((flow.up, flow.alive, flow.sent, flow.acked), (8.0, 9.9, 200, 200))
+
+    def test_what_is_not_an_exchange(self) -> None:
+        data = (ISN + 101) % 2**32
+
+        def syns(f: ec.Flows) -> None:
+            f.now.clear()
+            for at in (8.0, 9.0, 9.9):
+                f.take(True, 5, ISN, 0, ec.SYN, 0, at)
+
+        def unanswered(f: ec.Flows) -> None:  # данные уходят, подтверждений нет
+            for at in (9.8, 9.9):
+                f.take(True, 5, data, PEER + 6, ec.ACK, 100, at)
+
+        def repeated(f: ec.Flows) -> None:  # повтор старых данных и старого подтверждения
+            f.take(True, 5, (ISN + 1) % 2**32, PEER + 6, ec.ACK, 100, 9.9)
+            f.take(False, 5, PEER + 6, data, ec.ACK, 0, 9.9)
+
+        def foreign(f: ec.Flows) -> None:  # подтверждено то, чего не отправляли
+            f.take(False, 5, PEER + 6, (data + 500) % 2**32, ec.ACK, 0, 9.9)
+
+        def reused(f: ec.Flows) -> None:  # тот же порт, другое соединение
+            f.take(True, 5, 12345, 0, ec.SYN, 0, 9.8)
+            f.take(True, 5, 12346, 1, ec.ACK, 100, 9.9)
+
+        for spoil in (syns, unanswered, repeated, foreign, reused):
+            flows = exchange(8.0, 9.0)
+            self.assertIsNotNone(flows.live(9.1))
+            with self.subTest(spoil.__name__):
+                spoil(flows)
+                self.assertIsNone(flows.live(10.0))
+
+    def test_closed_or_ambiguous(self) -> None:
+        for out, flags in ((True, ec.FIN | ec.ACK), (False, ec.RST), (True, ec.SYN)):
+            flows = exchange(8.0, 9.9)
+            flows.take(out, 5, ISN, 0, flags, 0, 9.95)  # последний: тот же SYN после установления
+            with self.subTest(out=out, flags=flags):
+                self.assertIsNone(flows.live(10.0))
+
+    def test_no_answer_data(self) -> None:
+        flows = exchange(8.0, 9.9)
+        flows.now[5].got = False
+        self.assertIsNone(flows.live(10.0))
+
+    def test_reused_port_is_another_flow(self) -> None:
+        flows = exchange(8.0, 9.0)
+        old = flows.live(9.1)
+        flows.take(True, 5, 1, 0, ec.SYN, 0, 9.2)
+        exchange(9.3, 11.0, flows=flows)
+        self.assertIsNot(flows.live(11.1), old)
+        self.assertEqual(old.alive, 9.0)  # чужой обмен прежнему соединению не засчитан
+
+    def tap(self) -> ec.Tap:
+        tap = ec.Tap.__new__(ec.Tap)
+        tap.pair, tap.links, tap.error = ("10.239.100.2", "203.0.113.4"), {}, ""
+        tap.lag, tap.idle, tap.lost = 0.0, 0.0, 0
+        tap.is_alive, tap.sock = lambda: True, mock.Mock()
+        tap.sock.getsockopt.return_value = struct.pack("II", 10, 0)
+        return tap
+
+    def frame(self, tap: ec.Tap, reply: bool, seq: int, ack: int, flags: int, size: int) -> bytes:
+        ends = [socket.inet_aton(x) for x in tap.pair]
+        ports = (443, 5) if reply else (5, 443)
+        ip = struct.pack("!BBHIBBH", 0x45, 0, 40 + size, 0, 64, 6, 0)
+        ip += b"".join(reversed(ends) if reply else ends)
+        return b"\0" * 12 + b"\x08\0" + ip + struct.pack("!HHIIBB", *ports, seq, ack, 0x50, flags)
+
+    def test_late_reading_is_not_a_fresh_exchange(self) -> None:
+        """Кадры прочитаны на секунду позже: срок считается по чтению, обмен - по метке ядра."""
+        for late, fine in ((0.001, True), (1.0, False)):
+            tap = self.tap()
+            for at, reply, *rest in (
+                (8.0, False, 10, 0, ec.SYN, 0),
+                (8.0, True, 90, 11, ec.SYN | ec.ACK, 0),
+                (8.0, False, 11, 91, ec.ACK, 0),
+                (8.0, True, 91, 11, ec.ACK, 5),
+                (9.95, False, 11, 96, ec.ACK, 100),
+                (9.95, True, 96, 111, ec.ACK, 0),
+            ):
+                tap.frame("nx", reply, self.frame(tap, reply, *rest), at, late)
+            link = tap.links["nx"]
+            with self.subTest(late):
+                self.assertEqual((link["last"], link["n"], link["bad"]), (9.95, 3, []))
+                self.assertEqual(link["flows"].live(10.0) is not None, fine)
+                self.assertEqual(tap.lag, late)
+
+    def test_only_a_complete_capture_counts(self) -> None:
+        now = [10.0]
+
+        def sleep(seconds: float) -> None:
+            now[0] += seconds
+
+        with (
+            mock.patch.object(eh, "boottime", side_effect=lambda: now[0]),
+            mock.patch.object(ec.time, "sleep", side_effect=sleep),
+        ):
+            tap = self.tap()
+            tap.idle = 10.0
+            tap.check()  # контроль
+            tap.idle = 9.99
+            with self.assertRaisesRegex(ec.TrialError, "не успевает"):
+                tap.check()
+            tap.idle, tap.error = 9.99, "x"
+            with self.assertRaisesRegex(ec.TrialError, "остановился"):
+                tap.check()
+            tap = self.tap()
+            tap.idle = 99.0
+            tap.sock.getsockopt.return_value = struct.pack("II", 10, 1)
+            with self.assertRaisesRegex(ec.TrialError, "потерял"):
+                tap.check()
+            with (
+                mock.patch.object(ec, "TAP", tap, create=True),
+                self.assertRaisesRegex(ec.TrialError, "потерял"),
+            ):
+                ec.link_of("nx")
+
+
 class Verdict(unittest.TestCase):
     """Срок засчитывается, только если выход закрыло именно испытываемое событие."""
 
@@ -481,8 +622,9 @@ class Verdict(unittest.TestCase):
 
     def outcome(self, why: str, expect: str, ours: bool = False, **change: object) -> float:
         """Событие - в 10.0. По умолчанию закрытие в 10.2, последний пакет в 10.4."""
-        case = {"at": 10.2, "last": 10.4, "removed": 10.4, "halted": False} | change
+        case = {"at": 10.2, "last": 10.4, "alive": 10.3, "removed": 10.4, "halted": False} | change
         stand, watcher = mock.Mock(halted=set()), mock.Mock(ticket="t")
+        watcher.flow.alive = case["alive"]
         if case["halted"]:
             stand.halted.add("t")
         closed = {"why": why, "at": case["at"], "link_removed": case["removed"]}
@@ -520,20 +662,20 @@ class Verdict(unittest.TestCase):
         for change, why in (
             ({"halted": True}, "сверка стенда"),
             ({"at": 9.9}, "до события"),
-            ({"last": 9.0}, "до события"),
+            ({"alive": 9.0}, "до события"),
             ({"last": 10.6}, "после удаления"),
         ):
             with self.subTest(change), self.assertRaisesRegex(ec.TrialError, why):
                 self.outcome("билет: отозван", "билет: отозван", **change)
 
     def test_exchange_at_the_moment_of_the_event(self) -> None:
-        good = {"n": 100, "ports": {5: 9.0}, "seen": {5: 9.95}}
+        good = {"n": 100, "flows": exchange(8.0, 9.95)}
         for change, proc, journal, fine in (
             ({}, None, [], True),
             ({"n": 3}, None, [], False),
-            ({"seen": {5: 9.0}}, None, [], False),  # соединение молчит
-            ({"ports": {5: 9.9}}, None, [], False),  # только что открыто
-            ({"ports": {}, "seen": {}}, None, [], False),
+            ({"flows": exchange(8.0, 9.0)}, None, [], False),  # соединение молчит
+            ({"flows": exchange(9.9, 9.95)}, None, [], False),  # только что открыто
+            ({"flows": ec.Flows()}, None, [], False),
             ({}, 1, [], False),
             ({}, None, [{"ev": "closed"}], False),
         ):
@@ -544,7 +686,7 @@ class Verdict(unittest.TestCase):
                 mock.patch.object(ec, "link_of", return_value=good | change),
             ):
                 if fine:
-                    ec.steady(watcher, "nx", 10.0)
+                    self.assertEqual(ec.steady(watcher, "nx", 10.0).alive, 9.95)
                 else:
                     with self.assertRaises(ec.TrialError):
                         ec.steady(watcher, "nx", 10.0)
@@ -563,7 +705,10 @@ class Verdict(unittest.TestCase):
         self.assertEqual((ec.STOP_S, ec.LOST_S), (1.0, 3.0))
         stand = mock.Mock(expected=0)
         stand.hits.return_value = {"forbidden": 0}
-        with mock.patch.object(ec, "TAP", mock.Mock(links={}), create=True):
+        with (
+            mock.patch.object(ec, "TAP", mock.Mock(links={}), create=True),
+            mock.patch.object(ec.time, "sleep"),
+        ):
             for name, (limit, _) in (ec.TIMED | ec.FROM_END).items():
                 with self.subTest(name):
                     want = 0.0 if name in ec.FROM_END else 3.0 if name in lost else 1.0
