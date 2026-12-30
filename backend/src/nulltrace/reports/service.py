@@ -57,11 +57,11 @@ from nulltrace.analysis.normalization import aggregate_endpoints
 from nulltrace.analysis.results import is_service, select_findings, summarize
 from nulltrace.analysis.schemas import FindingView, ResponseClass
 from nulltrace.audits.executor import StepEndpoint
-from nulltrace.audits.results import AuditResults, ResultsService, read_web_scope
+from nulltrace.audits.results import AuditResults, ResultsService
 from nulltrace.comparisons.service import ComparisonService, audit_meta
 from nulltrace.core.errors import AppError, ErrorCode
 from nulltrace.db.engine import session_scope
-from nulltrace.db.models import Audit, AuditPlanStep, Finding, Severity, Target
+from nulltrace.db.models import Audit, Finding, Severity, Target
 from nulltrace.reports import texts
 from nulltrace.reports.report_schemas import (
     AuditInfo,
@@ -378,16 +378,7 @@ class ReportService:
 
     def audit_report(self, audit_id: uuid.UUID) -> AuditReport | WebAuditReport:
         results = self._results.load(audit_id)  # 404 / 409 RESULTS_NOT_AVAILABLE
-        with session_scope(self._factory) as s:
-            scope = read_web_scope(s, audit_id)
-            plan_steps = {
-                ordinal: (route_id, expected)
-                for ordinal, route_id, expected in s.execute(
-                    select(
-                        AuditPlanStep.ordinal, AuditPlanStep.route_id, AuditPlanStep.expected_status
-                    ).where(AuditPlanStep.audit_id == audit_id)
-                )
-            }
+        web = results.web  # область и план прочитаны и сверены вместе с результатами (T-035)
         audit = _audit_info(results.audit)
         summary = summarize(results.endpoints, results.findings)
         limited = audit.normalization_version is None
@@ -404,7 +395,7 @@ class ReportService:
             for e in aggregate_endpoints(e for e in results.endpoints if not is_service(e))
         ]
         by_class = summary.unique_endpoints_by_class
-        notices = [texts.PASSIVE_NOTICE if scope is None else texts.WEB_PASSIVE_NOTICE]
+        notices = [texts.PASSIVE_NOTICE if web is None else texts.WEB_PASSIVE_NOTICE]
         if limited:
             notices.append(texts.HISTORICAL_NOTICE)
         if not findings:
@@ -429,7 +420,7 @@ class ReportService:
         recommendations = _recommendations(
             (f.engine, f.rule_id, f.title, f.severity, f.remediation) for f in findings
         )
-        if scope is None:
+        if web is None:
             return AuditReport(
                 generated_at=_now(),
                 versions=_versions(audit),
@@ -442,8 +433,8 @@ class ReportService:
                 recommendations=recommendations,
                 notices=notices,
             )
-        info = _web_audit_info(results.audit, scope)
-        notices += _web_notices(audit_meta(results.audit, results.target, scope))
+        info = _web_audit_info(results.audit, web.scope)
+        notices += _web_notices(audit_meta(results.audit, results.target, web.scope))
         return WebAuditReport(
             generated_at=_now(),
             versions=_versions(audit),
@@ -459,10 +450,10 @@ class ReportService:
                 CoverageItem(
                     ordinal=e.ordinal,
                     role=e.role,
-                    route_id=plan_steps[e.ordinal][0],
+                    route_id=web.expected[e.ordinal][0],
                     method=e.method,
                     path=e.path,
-                    expected_status=plan_steps[e.ordinal][1],
+                    expected_status=web.expected[e.ordinal][1],
                     status=e.status,
                     redirect=e.redirect,
                 )
@@ -485,31 +476,42 @@ class ReportService:
     def comparison_report(self, comparison_id: uuid.UUID) -> ComparisonReport | WebComparisonReport:
         # 404, 409 COMPARISON_VERSION_UNSUPPORTED, RESULTS_NOT_AVAILABLE, AUDITS_INCOMPATIBLE —
         # проверки T-017; результат — текущий алгоритм на сохранённых данных.
-        record, result = self._comparisons.get(comparison_id)
-        with session_scope(self._factory) as s:
-            target = s.get(Target, record.target_id)
-            baseline = s.get(Audit, record.baseline.id)
-            candidate = s.get(Audit, record.candidate.id)
-            if target is None or baseline is None or candidate is None:  # pragma: no cover - FK
+        loaded = self._comparisons.load(comparison_id)
+        record, result = loaded.record, loaded.result
+        web = None
+        if loaded.web is not None:  # только сверенные данные той же транзакции (T-035)
+            b, c = loaded.web
+            if b.web is None or c.web is None:  # pragma: no cover - веб-результаты с областью
                 raise AppError(ErrorCode.INTERNAL_ERROR)
-            remediation: dict[tuple[uuid.UUID, str], str] = {
-                (audit_id, fp): text
-                for audit_id, fp, text in s.execute(
-                    select(Finding.audit_id, Finding.fingerprint, Finding.remediation).where(
-                        Finding.audit_id.in_((baseline.id, candidate.id))
-                    )
-                )
+            baseline_info, candidate_info = _audit_info(b.audit), _audit_info(c.audit)
+            remediation = {
+                (side.audit.id, f.fingerprint): f.remediation
+                for side in (b, c)
+                for f in side.findings
             }
-            baseline_info, candidate_info = _audit_info(baseline), _audit_info(candidate)
-            b_scope, c_scope = record.baseline.web, record.candidate.web
-            web = None
-            if b_scope is not None and c_scope is not None:
-                web = (
-                    _web_target_info(target),
-                    _web_audit_info(baseline, b_scope),
-                    _web_audit_info(candidate, c_scope),
-                )
-            lab = _target_info(target) if web is None else None
+            web = (
+                _web_target_info(b.target),
+                _web_audit_info(b.audit, b.web.scope),
+                _web_audit_info(c.audit, c.web.scope),
+            )
+            lab = None
+        else:
+            with session_scope(self._factory) as s:
+                target = s.get(Target, record.target_id)
+                baseline = s.get(Audit, record.baseline.id)
+                candidate = s.get(Audit, record.candidate.id)
+                if target is None or baseline is None or candidate is None:  # pragma: no cover - FK
+                    raise AppError(ErrorCode.INTERNAL_ERROR)
+                remediation = {
+                    (audit_id, fp): text
+                    for audit_id, fp, text in s.execute(
+                        select(Finding.audit_id, Finding.fingerprint, Finding.remediation).where(
+                            Finding.audit_id.in_((baseline.id, candidate.id))
+                        )
+                    )
+                }
+                baseline_info, candidate_info = _audit_info(baseline), _audit_info(candidate)
+                lab = _target_info(target)
 
         def remediation_of(d: FindingDiff) -> str:
             key = (
