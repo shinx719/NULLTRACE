@@ -57,7 +57,8 @@ def test_forbidden_ipv4(address: str) -> None:
 @pytest.mark.parametrize(
     "address",
     [
-        "::", "::1", "::ffff:11.22.33.44", "64:ff9b::b16:212c", "64:ff9b:1::1", "100::1", "2001::1",
+        "::", "::1", "::ffff:11.22.33.44", "::ffff:b16:212c", "64:ff9b::b16:212c", "64:ff9b:1::1",
+        "100::1", "2001::1",
         "2001:2::1", "2001:20::1", "2001:db8::1", "2002:b16:212c::1", "2620:4f:8000::1",
         "3fff::1", "5f00::1", "fc00::1", "fd12::1", "fe80::1", "fe80::1%eth0", "ff02::1",
         "2a00:1111::99", "2a00:1111::1%eth0",
@@ -98,6 +99,12 @@ def test_wrong_family_missing_ipv4_and_unknown_host() -> None:
     assert refused(NONE, ok("2a00:1111::1")) is AddressReason.NO_IPV4
     assert refused(NONE, NONE) is AddressReason.NO_IPV4
     assert refused(ok("11.22.33.44"), NONE, ()) is AddressReason.HOST_ADDRESSES_UNKNOWN
+
+
+@pytest.mark.parametrize("host", ["::ffff:11.22.33.44", "::ffff:b16:212c"])
+def test_mapped_host_address_does_not_hide_ipv4(host: str) -> None:
+    """Обе записи одного адреса: `str()` выбирает её по-разному в версиях Python 3.12."""
+    assert refused(ok("11.22.33.44"), NONE, (host,)) is AddressReason.ADDRESS_FORBIDDEN
 
 
 def test_comparison_before_and_after() -> None:

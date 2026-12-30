@@ -77,6 +77,10 @@ def _parse(text: str) -> Address:
         address = ipaddress.ip_address(text)
     except ValueError:
         raise AddressError(AddressReason.ANSWER_INVALID) from None
+    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
+        # Отказ до сравнения записи: `str()` такого адреса зависит от версии Python. Для адреса
+        # хоста это тоже отказ: иначе соответствующий IPv4 остался бы вне запрета.
+        raise AddressError(AddressReason.ADDRESS_FORBIDDEN)
     if str(address) != text:  # только каноническая запись; зона (`%eth0`) отсекается политикой
         raise AddressError(AddressReason.ANSWER_INVALID)
     return address
