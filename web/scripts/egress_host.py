@@ -332,6 +332,7 @@ class Exit:
         self.closed: dict[str, Any] | None = None
         self.renewals: list[float] = []  # время ПЕРЕД командой продления
         self.leased = self.linked = False
+        self.verified = self.confirmed = self.probed = self.ready = False  # предусловия аренды
         self.index: int | None = None  # ifindex линка: вместе с именем и мостом - доказательство
         self.bridge = ""
         self.attached: bool | None = False  # None - команда началась, исход неизвестен
@@ -455,6 +456,8 @@ class Exit:
     def renew(self) -> str:
         """Аренда. Первый раз создаётся, дальше только заменяет **действующую**;
         билет здесь не упоминается. Возвращает поставленное - для сверки."""
+        if self.closed is not None or not (self.leased or self.ready):
+            raise EgressError("аренда без подтверждённых условий")
         started = boottime()
         length = min(LEASE_S, self.t_end - started)
         if length <= 0:
@@ -476,7 +479,7 @@ class Exit:
     def add_link(self) -> None:
         """Шаги 3 и 4. Единственное место, где появляется выход; без сверенных
         правил не выполняется."""
-        if not getattr(self, "verified", False):
+        if not self.verified:
             raise EgressError("правила не сверены: линк не создаётся")
         self.bridge = bridge_of(self.area.network)
         peer = f"/proc/self/fd/{self.ns}"
@@ -515,6 +518,7 @@ class Exit:
         self.note("link")
         run(*ip, "set", self.name, "up")  # аренды ещё нет: правила отбрасывают всё, даже сайт
         self.changed("линк включён")
+        self.confirmed = True
 
     def probe(self) -> None:
         """Изнутри: запрет действует на деле, а не только в тексте правил."""
@@ -540,10 +544,11 @@ class Exit:
         # Процесс внутри мог пробовать и сам, поэтому «не меньше»: отказ ядра уже виден выше.
         if self.denied0 < before + len(targets) or names != ["lo", "out0"]:
             raise EgressError("проверка запрета не подтверждена счётчиком")
+        self.probed = True
 
     def arm(self) -> None:
-        """Шаг 5: поколение то же - билет выдаётся именно ему. Первая аренда - последней командой:
-        до неё линк стоит, но ни один пакет не проходит."""
+        """Шаг 5: поколение то же - билет выдаётся именно ему. До первой аренды линк стоит, но ни
+        один пакет не проходит."""
         self.check_conditions(armed=False)
         boot = self.control({"cmd": "status"})["boot"]
         ticket = {
@@ -556,8 +561,20 @@ class Exit:
         }:
             raise EgressError("egress не принял билет")
         self.boot = boot
-        self.verify(self.renew())  # с арендой: то же и ничего больше
+        self.first_lease()
         self.note("armed", boot=boot)
+
+    def first_lease(self) -> None:
+        """Всё, на чём держится выход, подтверждается заново и прямо перед арендой: правила в ядре
+        без неё, часы, срок и состояние билета, все поколения, журналы. Перезапуск между проверкой
+        и арендой находит вторая проверка: `open()` закрывает выход, не вернув его открытым."""
+        if not (self.confirmed and self.probed):
+            raise EgressError("линк не сверен или запрет не проверен: аренды нет")
+        self.verify()
+        self.check_conditions()
+        self.ready = True
+        self.verify(self.renew())  # с арендой: то же и ничего больше
+        self.check_conditions()
 
     def control(self, request: dict[str, Any], limit: float = STEP_S) -> Any:
         path = f"/proc/{self.egress.pid}/root/run/egress/ctl.sock"

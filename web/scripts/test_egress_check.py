@@ -86,7 +86,8 @@ def bare_stand() -> ec.Stand:
     stand = ec.Stand.__new__(ec.Stand)
     stand.stopped, stand.before, stand.built, stand.own = False, {}, None, ec.es.Own()
     stand.names, stand.save, stand.record = mock.Mock(), mock.Mock(), mock.Mock()
-    stand.unsure, stand.state = None, {"state": "ACTIVE", "revoked": False, "stop": False}
+    stand.live, stand.halted = set(), set()
+    stand.state = {"state": "ACTIVE", "revoked": False, "stop": False}
     return stand
 
 
@@ -100,13 +101,14 @@ class Unconfirmed(unittest.TestCase):
             patch.start()
             self.addCleanup(patch.stop)
 
-    def check(self, stand: ec.Stand, found: list[str] | Exception, seen: list) -> None:
-        """Сверка, во время которой источник состояния спрашивают через 0.5 и 1.5 с."""
+    def check(self, stand: ec.Stand, found: list[str] | Exception, lasts: float = 0.01) -> list:
+        """Сверка заданной длительности. Возвращает, что о «t» отвечали во время неё."""
+        seen = []
 
         def collect() -> dict:
-            for _ in range(2):
-                self.now += 0.5 if not seen else 1.0
-                seen.append(stand.answer()["stop"])
+            seen.append(stand.answer("t")["stop"])
+            self.now += lasts
+            seen.append(stand.answer("t")["stop"])
             if isinstance(found, Exception):
                 raise found
             return {}
@@ -116,48 +118,76 @@ class Unconfirmed(unittest.TestCase):
             mock.patch.object(ec.es, "differences", return_value=found),
         ):
             stand.check("шаг")
+        return seen
 
-    def test_state_source(self) -> None:
-        stand, seen = bare_stand(), []
-        self.assertFalse(stand.answer()["stop"])
-        self.check(stand, [], seen)
-        self.assertEqual(seen, [False, True])  # сверка задержалась - «остановиться»
-        self.assertFalse(stand.answer()["stop"])  # подтверждена - можно продолжать
-        for found, error in ((["sysctl: x"], ec.HostChangedError), (OSError("x"), OSError)):
+    def test_check_stops_an_open_exit_for_good(self) -> None:
+        """Короткая и долгая сверка одинаковы: «остановиться» с первого мига и навсегда."""
+        for lasts in (0.01, 60):
             stand = bare_stand()
-            with self.assertRaises(error):
-                self.check(stand, found, [])
-            self.assertTrue(stand.answer()["stop"] and stand.stopped)
+            stand.live.add("t")
+            self.assertFalse(stand.answer("t")["stop"])  # контроль: до сверки продление идёт
+            self.assertEqual(self.check(stand, [], lasts), [True, True])
+            stand.state.update(stop=False)  # так испытание возвращает исходное состояние
+            self.assertTrue(stand.answer("t")["stop"])
+            self.assertFalse(stand.stopped or stand.answer("next")["stop"])  # новый билет можно
+
+    def test_check_before_the_first_lease_may_be_long(self) -> None:
+        stand = bare_stand()
+        self.assertEqual(self.check(stand, [], 60), [False, False])
+        self.assertFalse(stand.answer("t")["stop"])
+
+    def test_any_failure_stops_everything(self) -> None:
+        for name, found, error in (
+            ("", ["sysctl: x"], ec.HostChangedError),
+            ("", OSError("x"), OSError),
+            ("learn", [], ValueError),
+            ("save", ["sysctl: x"], ValueError),
+            ("record", [], ValueError),
+        ):
+            stand = bare_stand()
+            if name:
+                target = stand.names if name == "learn" else stand
+                setattr(target, name, mock.Mock(side_effect=ValueError))
+            with self.subTest(name=name, found=found), self.assertRaises(error):
+                self.check(stand, found)
+            self.assertTrue(stand.stopped and stand.answer("t")["stop"])
+            with self.assertRaises(ec.HostChangedError):
+                stand.go()
 
     def test_stop_is_visible_before_the_snapshot_is_saved(self) -> None:
         stand = bare_stand()
-        stand.save = mock.Mock(side_effect=lambda *_: self.assertTrue(stand.answer()["stop"]))
+        stand.save = mock.Mock(side_effect=lambda *_: self.assertTrue(stand.answer("t")["stop"]))
         with self.assertRaises(ec.HostChangedError):
-            self.check(stand, ["sysctl: x"], [])
+            self.check(stand, ["sysctl: x"])
         stand.save.assert_called_once()
 
-    def test_open_exit_closes(self) -> None:
-        """Рабочий цикл продления с настоящим ответом стенда при открытом линке."""
+    def opened(self, stand: ec.Stand) -> eh.Exit:
+        """Открытый выход: рабочие проверки, ответы стенда настоящие, ядро и сокеты подменены."""
+        out = exit_for()
+        out.egress, out.companions, out.flows = "e", {}, mock.Mock(lost=0)
+        out.flows.read.return_value = []
+        out.boot, out.t_end = "b", self.now + 60
+        out.boot0 = out.mono0 = self.now
+        out.real0 = ec.time.time()
+        out.state = lambda: {"ticket": out.ticket.id, **stand.answer(out.ticket.id)}
+        out.control = lambda _: {"boot": "b", "ticket": out.ticket.id}
+        out.journal_whole, out.note, out.renew = lambda: True, mock.Mock(), mock.Mock()
+        out.close = lambda why: setattr(out, "closed", {"why": why})
+        stand.live.add(out.ticket.id)
+        return out
 
+    def test_open_exit_closes(self) -> None:
         def silent() -> dict:
             raise eh.EgressError("нет ответа")
 
-        for event in ("сверка задержалась", "отличие", "нет ответа"):
-            stand, out = bare_stand(), exit_for()
-            out.egress, out.companions, out.flows = "e", {}, mock.Mock(lost=0)
-            out.flows.read.return_value = []
-            out.boot, out.t_end = "b", self.now + 60
-            out.boot0 = out.mono0 = self.now
-            out.real0 = ec.time.time()
-            out.state = lambda s=stand, o=out: {"ticket": o.ticket.id, **s.answer()}
-            out.control = lambda _, o=out: {"boot": "b", "ticket": o.ticket.id}
-            out.journal_whole, out.note, out.renew = lambda: True, mock.Mock(), mock.Mock()
-            out.close = lambda why, o=out: setattr(o, "closed", {"why": why})
+        for event in ("сверка", "отличие", "нет ответа"):
+            stand = bare_stand()
+            out = self.opened(stand)
 
             def sleep(_: float, s=stand, o=out, e=event) -> None:
                 if o.renew.call_count == 3:  # до события продление идёт
-                    if e == "сверка задержалась":
-                        s.unsure = self.now - ec.CHECK_S - 0.1
+                    if e == "сверка":
+                        self.check(s, [])  # сошлась, но прежний сеанс не возобновляется
                     elif e == "отличие":
                         s.stopped = True
                     else:
@@ -198,15 +228,34 @@ class Unconfirmed(unittest.TestCase):
                         out.changed("x")
             out.renew.assert_not_called()
 
-    def test_first_lease_is_the_last_command(self) -> None:
-        """До подтверждения «линк включён» аренды нет: билет и аренда - только в arm()."""
+    def arming(self, fail: str = "", at: int = 1) -> tuple[list[str], eh.Exit]:
+        """Линк, проба и выдача билета рабочим кодом. `fail` номер `at` бросает исключение."""
         calls: list[str] = []
         out = exit_for()
-        out.verified, out.t_end = True, self.now + 60
-        for name in ("check_conditions", "renew", "verify", "note"):
-            setattr(out, name, lambda *a, n=name, **k: calls.append(n))
-        reply = {"boot": "b", "ticket": out.ticket.id}
-        out.control = lambda request: calls.append(request["cmd"]) or reply
+        out.verified, out.t_end, out.ns = True, self.now + 60, 5
+
+        def step(name: str) -> None:
+            calls.append(name)
+            if name == fail and calls.count(name) == at:
+                raise eh.EgressError(name)
+
+        def renew() -> str:
+            if not out.ready:
+                raise AssertionError("аренда без предусловий")
+            step("renew")
+            return ""
+
+        def control(request: dict) -> dict:
+            step(request["cmd"])
+            return {"boot": "b", "ticket": out.ticket.id}
+
+        def probe() -> None:
+            step("probe")
+            out.probed = True
+
+        out.check_conditions = lambda armed=True: step("armed" if armed else "conditions")
+        out.verify, out.note = lambda lease=None: step("verify"), mock.Mock()
+        out.renew, out.control, out.probe, out.changed = renew, control, probe, step
         with (
             mock.patch.object(eh, "run"),
             mock.patch.object(eh, "in_ns"),
@@ -214,13 +263,53 @@ class Unconfirmed(unittest.TestCase):
             mock.patch.object(eh, "index_of", return_value=7),
             mock.patch.object(eh.Path, "read_text", return_value="mac"),
         ):
-            out.ns = 5
-            out.changed = lambda what: calls.append(what)
-            out.add_link()
-            self.assertNotIn("renew", calls)
-            self.assertEqual(calls[-1], "линк включён")
-            out.arm()
-        self.assertLess(calls.index("arm"), calls.index("renew"))
+            try:
+                out.add_link()
+                out.probe()
+                out.arm()
+            except eh.EgressError as error:
+                self.assertEqual(str(error), fail)
+        return calls, out
+
+    ORDER = ("линк включён", "probe", "conditions", "status", "arm", "verify", "armed", "renew")
+
+    def test_order_of_the_first_lease(self) -> None:
+        calls, _ = self.arming()
+        start = calls.index("линк включён")
+        self.assertEqual(calls[start:], [*self.ORDER, "verify", "armed"])
+        self.assertEqual(calls.count("renew"), 1)
+
+    def test_no_lease_after_a_failed_precondition(self) -> None:
+        for name in self.ORDER[:-1]:
+            at = 2 if name == "conditions" else 1  # первая - ещё до включения линка
+            with self.subTest(name):
+                calls, out = self.arming(name, at)
+                self.assertNotIn("renew", calls)
+                self.assertFalse(out.ready)
+        for name in ("verify", "armed"):  # после аренды: open() получит отказ и закроет выход
+            calls, out = self.arming(name, 2)
+            self.assertEqual(calls[-2 if name == "verify" else -3], "renew")
+            self.assertFalse(any(x.args[0] == "armed" for x in out.note.call_args_list))
+
+    def test_lease_itself_refuses(self) -> None:
+        out = exit_for()
+        out.t_end = self.now + 60
+        with mock.patch.object(eh, "in_ns") as nft:
+            for state in ({}, {"ready": True, "closed": {}}, {"leased": True, "closed": {}}):
+                out.ready, out.leased, out.closed = False, False, None
+                vars(out).update(state)
+                with self.subTest(state), self.assertRaisesRegex(eh.EgressError, "условий"):
+                    out.renew()
+            nft.assert_not_called()
+            out.closed = None
+            for flag in ("confirmed", "probed"):
+                out.confirmed, out.probed = flag == "confirmed", flag == "probed"
+                with self.assertRaisesRegex(eh.EgressError, "аренды нет"):
+                    out.first_lease()
+            nft.assert_not_called()
+            out.ready = True
+            out.renew()  # контроль
+            nft.assert_called_once()
 
 
 class Journal(unittest.TestCase):
@@ -250,6 +339,65 @@ class Journal(unittest.TestCase):
         self.assertTrue(items[2]["исход"].startswith("ошибка сверки"))
         self.assertNotEqual(items[0]["отпечаток"], items[1]["отпечаток"])
         self.assertNotIn("alice", text)
+
+    def stand(self, folder: str) -> ec.Stand:
+        stand = bare_stand()
+        del stand.record
+        stand.out, stand.steps, stand.names = Path(folder), 0, ec.es.Publisher(b"x")
+        stand.save.return_value = "host-001.json"
+        for target, name, value in (
+            (ec.es, "collect", {}),
+            (ec.es, "differences", []),
+            (ec.es, "absent", []),
+            (ec.es.Publisher, "learn", None),
+            (eh, "boottime", 1.0),
+        ):
+            patch = mock.patch.object(target, name, return_value=value)
+            patch.start()
+            self.addCleanup(patch.stop)
+        return stand
+
+    def test_failed_command_has_unknown_outcome(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            stand = self.stand(folder)
+            stand.live.add("t")
+            with mock.patch.object(ec, "docker", side_effect=["", RuntimeError("x")]):
+                stand.act("kill", BOX)
+                self.assertFalse(stand.stopped)
+                self.assertEqual(stand.gaps(), [])
+                with self.assertRaises(RuntimeError):
+                    stand.act("start", BOX)
+            text = (Path(folder) / "steps.jsonl").read_text(encoding="utf-8")
+            told = [json.loads(x)["исход"] for x in text.splitlines()]
+            self.assertEqual(told[:3], [ec.BEGUN, "совпало", ec.BEGUN])
+            self.assertTrue(told[3].startswith("исход неизвестен"))
+            self.assertEqual(told[4:], ["совпало"])  # снимок после сбоя сделан, но запрет остался
+            self.assertTrue(stand.stopped and stand.answer("t")["stop"])
+            stand.save.assert_called_once()
+
+    def test_incomplete_journal_is_named(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            stand, path = self.stand(folder), Path(folder) / "steps.jsonl"
+            self.assertTrue(stand.gaps())  # журнала нет вовсе
+            with stand.change("x"), stand.change("y"):
+                pass
+            self.assertEqual(stand.gaps(), [])
+            whole = path.read_text(encoding="utf-8")
+            lines = whole.splitlines(keepends=True)
+            for bad in (whole[:-1], whole[:-9], "".join(lines[1:]), "".join(lines[:-1]), ""):
+                path.write_text(bad, encoding="utf-8", newline="")
+                self.assertTrue(stand.gaps())
+            path.write_text(whole, encoding="utf-8")
+            stand.record("z", 1.0, None, ec.BEGUN)
+            self.assertTrue(stand.gaps())  # начат и не закончен
+
+    def test_step_without_a_record_is_not_run(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            stand = self.stand(folder + "/missing")
+            with mock.patch.object(ec, "docker") as docker, self.assertRaises(OSError):
+                stand.act("kill", BOX)
+            docker.assert_not_called()
+            self.assertTrue(stand.stopped)
 
 
 class Halt(unittest.TestCase):
@@ -321,7 +469,11 @@ class Steps(unittest.TestCase):
     def test_no_answer_when_the_machine_differs(self) -> None:
         """Со стороны стенда: отличие - значит, разрешение наблюдателю не отправлено."""
         watcher = ec.Observer.__new__(ec.Observer)
-        watcher.stand, watcher.proc, watcher.ticket = mock.Mock(links={}), mock.Mock(), "t"
+        watcher.stand, watcher.proc, watcher.ticket = (
+            mock.Mock(links={}, live=set()),
+            mock.Mock(),
+            "t",
+        )
         watcher.stand.own.interfaces = {}
         line = '{"n": 1, "step": "линк создан", "link": "nxaa", "index": 7}'
         watcher.stand.check.side_effect = ec.HostChangedError("x")
@@ -332,6 +484,9 @@ class Steps(unittest.TestCase):
         watcher.stand.check.side_effect = None
         watcher.step(line)
         watcher.proc.stdin.write.assert_called_once_with(b"go 1\n")
+        self.assertEqual(watcher.stand.live, set())
+        watcher.step(line.replace("создан", "включён"))
+        self.assertEqual(watcher.stand.live, {"t"})  # до ответа: следующий шаг - аренда
 
     def test_result_with_residue_is_a_failure(self) -> None:
         good = {"residue": [], "link_removed": 1.0}
