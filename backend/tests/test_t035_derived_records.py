@@ -13,8 +13,10 @@ from __future__ import annotations
 import json
 import shutil
 import sqlite3
+import threading
 import uuid
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -25,6 +27,7 @@ from nulltrace_webcore import observations as obs
 from sqlalchemy import event
 
 from nulltrace.audits.executor import WebSnapshot
+from nulltrace.comparisons import service as comparison_service
 from nulltrace.config import Settings, sqlite_url_for
 from nulltrace.db.migrate import upgrade
 from nulltrace.db.models import AuditMode, SessionState
@@ -32,7 +35,7 @@ from nulltrace.main import create_app
 from nulltrace.web.executor import WebExecutionJob
 from tests.api_helpers import BASE_URL, assert_error
 from tests.fake_web_executor import FakeWebExecutor, gray_snapshot_for, snapshot_for
-from tests.test_t026_scope_api import STANDS, approved_target
+from tests.test_t026_scope_api import STANDS, approve, approved_target, revisions, revoke
 from tests.test_t031_web_reports import complete
 
 ROUTES = ["home", "account"]
@@ -187,10 +190,29 @@ def swap_steps(x: int, y: int) -> list[str]:
     ]
 
 
+REVISION = "(SELECT revision_id FROM audit_plan WHERE audit_id=:a)"
+PROFILE = "(SELECT auth_profile_id FROM audit_plan WHERE audit_id=:a)"
+
+
+def other_revision(manifest: str, routes: str) -> list[str]:
+    """Перепривязка плана к другой ревизии той же цели (составной FK это допускает)."""
+    return [
+        "INSERT INTO scope_policy_revision (id, target_id, target_type, revision_no,"
+        " manifest_digest, status, declaration, declared_at)"
+        f" SELECT '{OTHER}', target_id, target_type, 2, {manifest}, 'DRAFT', 1, declared_at"
+        f" FROM scope_policy_revision WHERE id={REVISION}",
+        "INSERT INTO scope_route (revision_id, route_id, method, path_template)"
+        f" SELECT '{OTHER}', route_id, method, path_template FROM scope_route"
+        f" WHERE revision_id={REVISION} AND {routes}",
+        f"UPDATE audit_plan SET revision_id='{OTHER}' WHERE audit_id=:a",
+    ]
+
+
 def update(table: str, assignment: str, where: str = "audit_id=:a") -> list[str]:
     return [f"UPDATE {table} SET {assignment} WHERE {where}"]
 
 
+OTHER = "ab" * 16
 DIGEST0 = "'sha256:" + "0" * 64 + "'"
 
 VALID: dict[str, list[str]] = {
@@ -328,6 +350,36 @@ VALID: dict[str, list[str]] = {
         "auth_slot='other'",
         "id=(SELECT auth_profile_id FROM audit_plan WHERE audit_id=:a)",
     ),
+    # область и профиль, к которым привязан план
+    "revision-other-coverage": other_revision("manifest_digest", "route_id='home'"),
+    "revision-other-manifest": other_revision(DIGEST0, "1"),
+    "revision-manifest": update(
+        "scope_policy_revision", f"manifest_digest={DIGEST0}", f"id={REVISION}"
+    ),
+    "revision-route-lost": [
+        f"DELETE FROM scope_route WHERE revision_id={REVISION} AND route_id='home'"
+    ],
+    "revision-route-extra": [
+        f"INSERT INTO scope_route VALUES ({REVISION}, 'extra', 'GET', '/extra')"
+    ],
+    "revision-route-id": update(
+        "scope_route", "route_id='other'", f"revision_id={REVISION} AND route_id='home'"
+    ),
+    "revision-route-method": update(
+        "scope_route", "method='HEAD'", f"revision_id={REVISION} AND route_id='home'"
+    ),
+    "revision-route-path": update(
+        "scope_route", "path_template='/other'", f"revision_id={REVISION} AND route_id='home'"
+    ),
+    "profile-manifest": update(
+        "authentication_profile", f"manifest_digest={DIGEST0}", f"id={PROFILE}"
+    ),
+    "profile-other": [
+        "INSERT INTO authentication_profile (id, target_id, target_type, manifest_digest,"
+        f" auth_kind, auth_slot, created_at) SELECT '{OTHER}', target_id, target_type, {DIGEST0},"
+        f" auth_kind, auth_slot, created_at FROM authentication_profile WHERE id={PROFILE}",
+        f"UPDATE audit_plan SET auth_profile_id='{OTHER}' WHERE audit_id=:a",
+    ],
     # версии и цель
     "audit-version-null": update("audit", "normalization_version=NULL", "id=:a"),
     "audit-version-lab": update("audit", "normalization_version='nulltrace-norm/1'", "id=:a"),
@@ -378,6 +430,13 @@ FORCED: dict[str, list[str]] = {
     "snapshot-blob": update("web_observation_snapshot", "items=CAST(items AS BLOB)"),
     "plan-steps-lost": ["DELETE FROM audit_plan_step WHERE audit_id=:a"],
     "plan-lost": ["DELETE FROM audit_plan WHERE audit_id=:a"],
+    "revision-lost": [f"DELETE FROM scope_policy_revision WHERE id={REVISION}"],
+    "revision-of-other-target": update(
+        "scope_policy_revision", f"target_id='{'0' * 32}'", f"id={REVISION}"
+    ),
+    "profile-of-other-target": update(
+        "authentication_profile", f"target_id='{'0' * 32}'", f"id={PROFILE}"
+    ),
     "plan-profile-lost": ["DELETE FROM authentication_profile"],
     "target-became-lab": update(
         "target",
@@ -500,6 +559,72 @@ def test_intact_results(stand: Stand) -> None:
     assert n == 6
 
 
+def test_revoked_and_superseded_scope_is_readable(stand: Stand, tmp_path: Path) -> None:
+    """Историческому аудиту не нужны ни действующая ревизия, ни текущий манифест."""
+    client, target = stand.client, stand.target
+    (rev,) = revisions(client, target)
+    assert revoke(client, target, rev["id"]).status_code == 200
+    r = client.post(
+        f"/v1/targets/{target}/revisions", json={"route_ids": ["home"], "declaration": True}
+    )
+    assert r.status_code == 201, r.text
+    assert approve(client, target, r.json()["id"]).status_code == 200
+    for audit in (stand.black, stand.gray):
+        assert_served(stand, audit)
+        report = client.get(f"/v1/audits/{audit}/report?format=json").json()
+        scope = report["audit"]["scope"]
+        assert (scope["revision_no"], scope["revoked"]) == (1, True)
+    assert compare(client, stand.gray, stand.black).status_code == 201
+    copy = tmp_path / "copy.db"
+    with sqlite3.connect(stand.db) as src, sqlite3.connect(copy) as dst:
+        src.backup(dst)
+    (tmp_path / "empty").mkdir()
+    with open_client(copy, tmp_path / "empty", FakeWebExecutor()) as other:
+        for url in stand.urls(stand.gray):
+            assert other.get(url).status_code == 200, url
+
+
+def test_checked_data_cannot_change_before_comparison_is_saved(
+    stand: Stand, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Проверка и запись — одна транзакция: между ними другое соединение писать не может."""
+    seen: list[str] = []
+    original = comparison_service.check_comparable
+
+    def interfere(*args: Any) -> None:
+        original(*args)
+        with sqlite3.connect(stand.db, timeout=0) as conn:
+            try:
+                conn.execute("UPDATE finding SET severity='HIGH'")
+                seen.append("written")
+            except sqlite3.OperationalError as exc:
+                seen.append(str(exc))
+
+    with monkeypatch.context() as m:
+        m.setattr(comparison_service, "check_comparable", interfere)
+        record, created = stand.client.app.state.comparison_service.create(  # type: ignore[attr-defined]
+            uuid.UUID(stand.gray), uuid.UUID(stand.black)
+        )
+    assert seen == ["database is locked"]
+    assert created is True
+    assert stand.client.get(f"/v1/comparisons/{record.id}").status_code == 200
+
+
+def test_concurrent_web_comparisons_yield_single_record(stand: Stand) -> None:
+    service = stand.client.app.state.comparison_service  # type: ignore[attr-defined]
+    barrier = threading.Barrier(6)
+
+    def create(_: int) -> tuple[uuid.UUID, bool]:
+        barrier.wait(10)
+        record, created = service.create(uuid.UUID(stand.gray), uuid.UUID(stand.black))
+        return record.id, created
+
+    with ThreadPoolExecutor(6) as pool:
+        results = list(pool.map(create, range(6)))
+    assert len({i for i, _ in results}) == 1
+    assert [c for _, c in results].count(True) == 1
+
+
 def test_new_ids_and_times_are_not_compared(stand: Stand) -> None:
     """UUID строк и created_at — метаданные хранения: сверяются связи, а не значения."""
     a = stand.ids()
@@ -558,13 +683,13 @@ def test_number_of_queries_does_not_depend_on_size(stand: Stand) -> None:
     event.listen(engine, "before_cursor_execute", count)
     try:
         numbers = []
-        for audit in (small, large):
+        for audit in (small, large, stand.gray):
             seen.clear()
             service.load(uuid.UUID(audit))
             numbers.append(len(seen))
     finally:
         event.remove(engine, "before_cursor_execute", count)
-    assert numbers[0] == numbers[1] <= 12
+    assert numbers == [13, 13, 14]  # GRAY_BOX: ещё профиль аутентификации
 
 
 def test_restored_copy_is_served_identically(stand: Stand, tmp_path: Path) -> None:

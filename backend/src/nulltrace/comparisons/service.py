@@ -7,8 +7,8 @@
 завершены и неизменяемы, поэтому результат детерминированно вычисляется при чтении текущим
 алгоритмом — только если `algorithm_version` совпадает с ним; иначе 409
 `COMPARISON_VERSION_UNSUPPORTED` (не пересчитывать молча). Повторное создание той же направленной
-пары с той же версией возвращает существующее сравнение; конкурентные дубликаты исключает
-уникальный индекс (миграция 0003).
+пары с той же версией возвращает существующее сравнение. Проверка, поиск и создание записи — одна
+транзакция с блокировкой записи; защита в глубину — уникальный индекс (миграция 0003).
 """
 
 from __future__ import annotations
@@ -19,8 +19,7 @@ from collections import OrderedDict, defaultdict
 from dataclasses import dataclass
 from datetime import datetime
 
-from sqlalchemy import func, or_, select
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy import false, func, or_, select, update
 from sqlalchemy.orm import Session, aliased, sessionmaker
 
 from nulltrace.analysis.comparison_schemas import (
@@ -212,49 +211,34 @@ class ComparisonService:
         if baseline_id == candidate_id:
             raise AppError(ErrorCode.VALIDATION_ERROR)
         with session_scope(self._factory) as s:
+            # Проверка и запись — одна транзакция. Первый оператор — запись, хотя строк не меняет:
+            # SQLite сразу берёт блокировку записи, поэтому проверенные данные не изменятся до
+            # commit, а конкурентное создание той же пары дождётся и найдёт готовую запись.
+            s.execute(update(Comparison).where(false()).values(algorithm_version=""))
             baseline, candidate = s.get(Audit, baseline_id), s.get(Audit, candidate_id)
             if baseline is None or candidate is None:
                 raise AppError(ErrorCode.NOT_FOUND)
             _load_web(s, baseline, candidate)  # запись не создаётся по повреждённым данным
             meta = _meta(s, baseline)
             check_comparable(meta, _meta(s, candidate))
-        algorithm = ALGORITHM_BY_TYPE[meta.target_type]
-        existing = self._find(baseline_id, candidate_id, algorithm)
-        if existing is not None:
-            return existing, False
-        try:
-            with session_scope(self._factory) as s:
-                s.add(
-                    Comparison(
-                        baseline_audit_id=baseline_id,
-                        candidate_audit_id=candidate_id,
-                        algorithm_version=algorithm,
-                    )
-                )
-        except IntegrityError:
-            pass  # конкурентное создание той же пары: вернуть запись победителя
-        else:
-            created = self._find(baseline_id, candidate_id, algorithm)
-            if created is None:  # pragma: no cover - запись только что зафиксирована
-                raise AppError(ErrorCode.INTERNAL_ERROR)
-            return created, True
-        existing = self._find(baseline_id, candidate_id, algorithm)
-        if existing is None:  # IntegrityError не из-за дубликата
-            raise AppError(ErrorCode.INTERNAL_ERROR)
-        return existing, False
-
-    def _find(
-        self, baseline_id: uuid.UUID, candidate_id: uuid.UUID, algorithm: str
-    ) -> ComparisonRecord | None:
-        with session_scope(self._factory) as s:
-            c = s.scalar(
+            algorithm = ALGORITHM_BY_TYPE[meta.target_type]
+            existing = s.scalar(
                 select(Comparison).where(
                     Comparison.baseline_audit_id == baseline_id,
                     Comparison.candidate_audit_id == candidate_id,
                     Comparison.algorithm_version == algorithm,
                 )
             )
-            return None if c is None else self._to_record(s, c)
+            if existing is not None:
+                return self._to_record(s, existing), False
+            created = Comparison(
+                baseline_audit_id=baseline_id,
+                candidate_audit_id=candidate_id,
+                algorithm_version=algorithm,
+            )
+            s.add(created)
+            s.flush()
+            return self._to_record(s, created), True
 
     @staticmethod
     def _to_record(s: Session, c: Comparison) -> ComparisonRecord:

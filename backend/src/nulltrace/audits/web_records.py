@@ -14,9 +14,13 @@
 
 План перестраивается той же функцией, что при создании аудита (`build_plan`): совпасть должны шаги
 и три digest. Поэтому сверяются и поля, которых нет в снимке (`expected_status`, имя слота, стенд).
+С планом сверяются его ревизия области (цель, digest манифеста, маршруты) и профиль аутентификации
+(цель, digest манифеста) — те же условия, что при создании аудита. Текущий манифест и статус
+`APPROVED` не требуются: аудит отозванной ревизии читается.
 
 Метаданные хранения не выводятся из снимка и не сверяются: UUID строк (сверяются связи), время,
-номер и статус ревизии, `session_state`, имя цели.
+номер и статус ревизии, `session_state`, имя цели. Ревизии или профили с одинаковым содержанием
+неразличимы: перепривязка плана между ними не обнаруживается.
 
 Предел доказательства: digest — не подпись. Сверка обнаруживает рассогласование записей, но не
 согласованную подмену плана, снимка, digest и производных строк тем, кто может писать в БД.
@@ -32,7 +36,7 @@ from collections.abc import Sequence
 from nulltrace_webcore.manifest import AuthAction, ManifestAuth, ManifestRoute, StandManifest
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
 from nulltrace.analysis.schemas import NormalizedResult
 from nulltrace.analysis.web_normalization import (
@@ -52,6 +56,7 @@ from nulltrace.db.models import (
     Finding,
     FindingOccurrence,
     PlanStepRole,
+    ScopePolicyRevision,
     Target,
     WebObservationSnapshot,
     WebStepObservation,
@@ -84,6 +89,10 @@ def _manifest_auth(s: Session, plan: AuditPlan) -> ManifestAuth | None:
     profile = s.get(AuthenticationProfile, plan.auth_profile_id)
     if profile is None:
         raise _MismatchError("auth profile")
+    _require(
+        (profile.target_id, profile.manifest_digest) == (plan.target_id, plan.manifest_digest),
+        "auth profile binding",
+    )
     actions = {
         st.role: AuthAction(st.method.value, st.path_template, st.expected_status)
         for st in plan.steps
@@ -101,6 +110,22 @@ def _manifest_auth(s: Session, plan: AuditPlan) -> ManifestAuth | None:
     )
 
 
+def _check_revision(s: Session, plan: AuditPlan, routes: tuple[ManifestRoute, ...]) -> None:
+    """Ревизия плана — та же область, что при создании аудита (`create_web_audit`): цель, манифест и
+    маршруты. Статус не проверяется: аудит отозванной ревизии остаётся читаемым."""
+    revision = s.get(
+        ScopePolicyRevision, plan.revision_id, options=[selectinload(ScopePolicyRevision.routes)]
+    )
+    if revision is None:
+        raise _MismatchError("no revision")
+    _require(
+        (revision.target_id, revision.manifest_digest) == (plan.target_id, plan.manifest_digest),
+        "revision binding",
+    )
+    saved = {ManifestRoute(r.route_id, r.method.value, r.path_template) for r in revision.routes}
+    _require(saved == set(routes), "revision routes")
+
+
 def _check_plan(s: Session, audit: Audit, target: Target, plan: AuditPlan) -> None:
     """План перестраивается из сохранённых полей: шаги и digest обязаны совпасть."""
     _require((plan.target_id, plan.mode) == (audit.target_id, audit.mode), "plan binding")
@@ -109,6 +134,7 @@ def _check_plan(s: Session, audit: Audit, target: Target, plan: AuditPlan) -> No
         for st in plan.steps
         if st.role is PlanStepRole.ROUTE
     )
+    _check_revision(s, plan, routes)
     manifest = StandManifest(
         stand_id=target.stand_id or "",
         display_name="",  # в план и его digest не входит
