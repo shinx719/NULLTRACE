@@ -59,6 +59,10 @@ class SiteGuardTest(unittest.TestCase):
         path.write_text(text, encoding="utf-8")
         self.git("add", "-f", name)
 
+    def add_bytes(self, name: str, content: bytes) -> None:
+        (self.root / name).write_bytes(content)
+        self.git("add", "-f", name)
+
     def run_guard(self) -> tuple[int, str]:
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
@@ -76,25 +80,76 @@ class SiteGuardTest(unittest.TestCase):
         self.add("docs/example.json", manifest())
         self.add("docs/schema.json", {"properties": {"schema": {"const": "web-site/1"}}})
         self.add("docs/note.md", "Формат web-site/1 описан здесь.")
-        self.add("broken.json", "{не json, но и формат не назван")
-        self.assertEqual(self.run_guard(), (0, "проверено файлов: 4, отклонено: 0\n"))
+        self.add("docs/list.md", "[ссылка] web-site/1, web-permit/1")
+        self.add("code.py", '{"schema": "web-site/1", "host": HOST}')
+        self.add("empty.txt", "")
+        self.add("site.txt", manifest())
+        self.add_bytes("image.png", b"\x89PNG\r\n\x00\xff\xfe{web-site/1")
+        self.assertEqual(self.run_guard(), (0, "проверено файлов: 8, отклонено: 0\n"))
 
     def test_real_host_is_refused_and_not_printed(self) -> None:
         for host in ("example.com", "test.example.com", "shop.test.", "192.0.2.1"):
             with self.subTest(host=host):
                 self.assertNotIn(host, self.assert_refused("a.json", manifest(host)))
 
-    def test_extension_and_nesting_do_not_hide(self) -> None:
-        self.assert_refused("notes.txt", manifest("example.com"))
-        self.git("rm", "-q", "--cached", "notes.txt")
-        self.assert_refused("deep.json", {"x": [{"y": manifest("example.com")}]})
-        self.git("rm", "-q", "--cached", "deep.json")
-        escaped = json.dumps(manifest("example.com")).replace("web-site/1", "web-site\\u002f1")
-        self.assert_refused("escaped.json", escaped)
+    def test_extension_nesting_and_escaping_do_not_hide(self) -> None:
+        """Каждое сочетание расширения, вложенности и экранирования ключа и значения."""
+        permit = {"schema": "web-permit/1", "permit_id": "x"}
+        for doc in (manifest("example.com"), permit):
+            for nested in (False, True):
+                plain = json.dumps({"x": [{"y": doc}]} if nested else doc)
+                for text in (
+                    plain,
+                    plain.replace("/1", "\\/1"),
+                    plain.replace("/1", "\\u002f1"),
+                    plain.replace('"web-', '"\\u0077eb-').replace('"schema"', '"\\u0073chema"'),
+                ):
+                    for name in ("a.json", "a.JSON", "notes.txt", "data.yaml", "noext"):
+                        with self.subTest(schema=doc["schema"], nested=nested, name=name):
+                            reason = site_guard.problem(name, text.encode())
+                            self.assertIsNotNone(reason)
+                            self.assertNotIn("example.com", str(reason))
+        escaped = json.dumps({"x": [manifest("example.com")]}).replace("/1", "\\u002f1")
+        self.assertNotIn("example.com", self.assert_refused("notes.txt", escaped))
+
+    def test_encodings_and_document_sequence_do_not_hide(self) -> None:
+        real, fine = json.dumps(manifest("example.com")), json.dumps(manifest())
+        for encoding in ("utf-8-sig", "utf-16", "utf-16-le", "utf-32"):
+            self.assertIsNotNone(site_guard.problem("a.txt", real.encode(encoding)), encoding)
+            self.assertIsNone(site_guard.problem("a.txt", fine.encode(encoding)), encoding)
+        for text in (f"{{}}\n{real}\n", f"{fine}\n{real}", f"1 {real}", f"{real} хвост"):
+            self.assertIsNotNone(site_guard.problem("a.jsonl", text.encode()))
+
+    def test_search_is_complete_or_refused(self) -> None:
+        many = [0] * 200_000  # больше прежнего предела обхода
+        for doc in (manifest("example.com"), {"schema": "web-permit/1"}):
+            text = json.dumps([doc, many, doc])
+            self.assertIsNotNone(site_guard.problem("a.txt", text.encode()))
+        self.assertIsNone(site_guard.problem("a.txt", json.dumps([manifest(), many]).encode()))
+        long_number = json.dumps({**manifest("example.com"), "n": 1}).replace(
+            "1}", "1" * 5000 + "}"
+        )
+        self.assertIsNotNone(site_guard.problem("a.txt", long_number.encode()))
+        deep = b"[" * 200_000 + b"]" * 200_000
+        for name in ("a.txt", "a.json"):
+            self.assertEqual(site_guard.problem(name, deep), "JSON не проверен целиком")
+        limit = site_guard.MAX_JSON_BYTES
+        self.assertIsNone(site_guard.problem("a.txt", b"[]".ljust(limit)))
+        self.assertIsNotNone(site_guard.problem("a.txt", b"[]".ljust(limit + 1)))
+        self.assertIsNone(site_guard.problem("a.bin", b"x" * (limit + 1)))
+
+    def test_broken_json_file_is_refused(self) -> None:
+        for data in (b"{", b"", b'{"a": 1} x', b'{"a": "\xff"}'):
+            expected = None if data == b"" else "JSON не проверен целиком"
+            self.assertEqual(site_guard.problem("a.json", data), expected)
+            self.assertIsNone(site_guard.problem("a.txt", data))
 
     def test_duplicate_key_is_refused(self) -> None:
         text = json.dumps(manifest()).replace('"host"', '"host": "example.com", "host"')
-        self.assert_refused("dup.json", text)
+        first = json.dumps({"schema": "web-permit/1"})[:-1] + ', "schema": "other"}'
+        for name in ("dup.json", "dup.txt"):
+            self.assertIsNotNone(site_guard.problem(name, text.encode()))
+            self.assertIsNotNone(site_guard.problem(name, first.encode()))
 
     def test_any_permit_is_refused(self) -> None:
         self.assert_refused("p.json", {"schema": "web-permit/1", "permit_id": "x"})
