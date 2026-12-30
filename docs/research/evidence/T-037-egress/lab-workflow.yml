@@ -1,0 +1,81 @@
+# ПРОЕКТ. Не запускается: файл лежит вне .github/workflows. Запуск - после отдельного решения архитектора.
+# Каждое задание - новая машина GitHub, один стенд, одна попытка. Внешних целей нет: сайт и канарейки свои.
+name: T-037 egress lab
+on:
+  push:
+    branches: [lab/T-037-egress]   # отдельная ветка: каждый запуск - явный push принятого SHA
+permissions:
+  contents: read
+concurrency:
+  group: t037-egress-lab
+  cancel-in-progress: false
+env:
+  POOL: https://download.docker.com/linux/ubuntu/dists/noble/pool/stable/amd64
+  IMAGE: python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+jobs:
+  smoke:   # сборка стенда, положительный контроль, 4 испытания; остальное начинается только после успеха обоих
+    if: github.run_attempt == 1    # кнопка «Re-run» повторного прогона не даёт
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: true
+      matrix:
+        docker: ["28", "29"]
+    steps: &steps
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Docker точной версии (хеши - из подписанного индекса Docker, см. T-037-egress.md §4)
+        env:
+          MAJOR: ${{ matrix.docker }}
+        run: |
+          set -euo pipefail
+          S='1~ubuntu.24.04~noble_amd64.deb'
+          case "$MAJOR" in
+            28) cat > sums <<EOT
+          d980857d2aea0eab9a7bdb62df51f1a325f5c7e542cc78747677247339821208  docker-ce_28.5.2-$S
+          a8b99bc3f4adf30f4a267a01e53979fc691a56b9aa42dbb8576b7c457fa8f2a5  docker-ce-cli_28.5.2-$S
+          e1be8369c16c8dcc3c8e45ee9f3ff8322bd92ef735ec2ab60675877ab7cc262b  containerd.io_1.7.29-$S
+          EOT
+            ;;
+            29) cat > sums <<EOT
+          79d7738aaf80901e4f7670d6307aaf140602838190d95c401e3d81de2e2e3b49  docker-ce_29.10.1-$S
+          0d5ea2fbce633569e771faa9af8c983721b7403a4096e3c7e9f98287de316574  docker-ce-cli_29.10.1-$S
+          ae3acbe649ceb2bb957d4267a6bc685e40f601370d7aff06d82af340b57ab044  containerd.io_2.4.3-$S
+          EOT
+            ;;
+          esac
+          mkdir "$RUNNER_TEMP/deb"; cp sums "$RUNNER_TEMP/deb/"; cd "$RUNNER_TEMP/deb"
+          while read -r _ name; do curl -fsS --proto '=https' -O "$POOL/$name"; done < sums
+          sha256sum --strict -c sums
+          sudo dpkg -i ./*.deb
+          docker version; docker ps -a; docker network ls
+          docker pull -q "$IMAGE"
+      - name: Испытания
+        env:
+          MAJOR: ${{ matrix.docker }}
+          WHAT: ${{ matrix.part && format('--part {0}/6', matrix.part) || '--smoke' }}
+        run: |
+          set -euo pipefail
+          # shellcheck disable=SC2086 # WHAT - одно или два слова из этого же файла
+          sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT /usr/bin/python3 -I \
+            web/scripts/egress_check.py --docker "$MAJOR" $WHAT --out "$RUNNER_TEMP/out"
+      - name: Снимки, журналы и измерения
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: egress-docker${{ matrix.docker }}-${{ matrix.part || 'smoke' }}
+          path: ${{ runner.temp }}/out
+          if-no-files-found: error
+          retention-days: 30
+  full:
+    needs: smoke
+    if: github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: true              # первый отказ отменяет остальные машины; SIGTERM проходит через уборку
+      matrix:
+        docker: ["28", "29"]
+        part: [1, 2, 3, 4, 5, 6]
+    steps: *steps

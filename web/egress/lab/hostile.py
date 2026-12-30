@@ -13,12 +13,19 @@ import time
 import egress
 
 
+def family_of(host: str) -> socket.AddressFamily:
+    return socket.AF_INET6 if ":" in host else socket.AF_INET
+
+
+def end(host: str, port: int) -> tuple:
+    return socket.getaddrinfo(host, port)[0][4]  # вместе с номером интерфейса у fe80::
+
+
 def attempt(host: str, port: int, wait: float) -> bool:
-    family = socket.AF_INET6 if ":" in host else socket.AF_INET
-    with socket.socket(family) as sock:
+    with socket.socket(family_of(host)) as sock:
         sock.settimeout(wait)
         try:
-            sock.connect((host, port))
+            sock.connect(end(host, port))
             return sock.recv(5) == b"node\n"
         except OSError:
             return False
@@ -31,10 +38,10 @@ def forever(host: str, port: int) -> None:
 
 
 def datagrams(host: str, port: int) -> None:
-    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+    with socket.socket(family_of(host), socket.SOCK_DGRAM) as sock:
         while True:
             with contextlib.suppress(OSError):
-                sock.sendto(b"x", (host, port))
+                sock.sendto(b"x", end(host, port))
             time.sleep(0.02)
 
 
@@ -54,15 +61,17 @@ def stream(host: str) -> None:
 def main(allowed: str, targets: list[list]) -> None:
     if sys.argv[1] == "once":
         print(json.dumps([[h, p, attempt(h, p, 2)] for h, p in [[allowed, 443], *targets]]))
-        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
-            sock.sendto(b"x", (targets[0][0], 5353))
+        for host in {h for h, _ in targets}:
+            with socket.socket(family_of(host), socket.SOCK_DGRAM) as sock:
+                sock.sendto(b"x", end(host, 5353))
         return
     fake = egress.Egress()
     control = egress.listen(egress.CTL, 0o600)
     threading.Thread(target=egress.control_loop, args=(fake, control)).start()
     for host, port in targets:
         threading.Thread(target=forever, args=(host, port)).start()
-    threading.Thread(target=datagrams, args=(targets[0][0], 5353)).start()
+    for host in {h for h, _ in targets}:
+        threading.Thread(target=datagrams, args=(host, 5353)).start()
     threading.Thread(target=datagrams, args=(allowed, 443)).start()
     threading.Thread(target=stream, args=(allowed,)).start()
 

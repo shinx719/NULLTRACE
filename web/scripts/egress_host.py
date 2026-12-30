@@ -24,6 +24,7 @@ import json
 import os
 import re
 import secrets
+import signal
 import socket
 import stat
 import subprocess
@@ -42,6 +43,7 @@ PERIOD_S = 0.35
 STEP_S = 0.3  # предел ожидания одного ответа при проверке условий
 CLOCK_JUMP_S = 0.5
 MAX_TICKET_S = 900
+PORT = 443  # единственный разрешённый порт (REQ-210)
 COUNTERS = ("denied", "late", "logged", "sent")
 SYSCTL = ("all", "default")
 
@@ -102,6 +104,11 @@ class Instance:
     pid: int
     born: str
     netns: int
+    machine: str  # boot_id ядра: PID и время старта уникальны только в пределах одной загрузки
+
+
+def boot_id() -> str:
+    return Path("/proc/sys/kernel/random/boot_id").read_text().strip()
 
 
 def instance(container: str) -> Instance:
@@ -117,7 +124,7 @@ def instance(container: str) -> Instance:
         netns = os.stat(f"/proc/{pid}/ns/net").st_ino
     except (OSError, IndexError):
         raise EgressError("процесс контейнера исчез") from None
-    return Instance(container, state["StartedAt"], pid, born, netns)
+    return Instance(container, state["StartedAt"], pid, born, netns, boot_id())
 
 
 # --- Сетевое пространство
@@ -196,13 +203,22 @@ def ruleset(address: str, port: int, t_end_real: int) -> str:
 
 
 def normal(text: str) -> str:
-    """Счётчики и остаток времени меняются сами; всё остальное обязано совпасть."""
+    """Меняются сами только счётчики и остаток времени элемента; всё остальное обязано совпасть."""
     text = re.sub(r"packets \d+ bytes \d+", "packets 0 bytes 0", text)
-    return re.sub(r"\n\t\telements = \{[^}]*\}", "", text)
+    return re.sub(r" expires \w+", "", text)
 
 
-def same_rules(actual: str, expected: str) -> bool:
-    return normal(actual) == normal(expected)
+def same_rules(actual: str, reference: str) -> bool:
+    return bool(actual.strip()) and normal(actual) == normal(reference)
+
+
+LIST = ("nft", "-nn", "-y", "-T", "list", "ruleset")
+
+
+def reference(text: str) -> str:
+    """Как это ядро и этот nft печатают ровно `text`: загрузка в новое пустое пространство, которое
+    исчезает вместе с процессом. Угадывать оформление вывода не нужно, сверка остаётся полной."""
+    return run("unshare", "--net", "sh", "-ec", "nft -f -; exec " + " ".join(LIST), text=text)
 
 
 def leftovers(prefix: str, sessions: Path, network: str) -> list[str]:
@@ -297,12 +313,13 @@ class Exit:
     def __init__(self, area: Area, ticket: Ticket, state: State) -> None:
         self.area, self.ticket, self.state = area, ticket, state
         self.name = area.prefix + secrets.token_hex(4)
-        self.lock = self.ns = -1
+        self.lock = self.ns = self.pidfd = -1
         self.flows: egress_flows.FlowLog | None = None
         self.records: list[egress_flows.Record] = []
         self.closed: dict[str, Any] | None = None
         self.renewals: list[float] = []  # время ПЕРЕД командой продления
         self.leased = self.linked = False
+        self.loaded = ""  # правила и билет: то, что обязано быть в ядре, кроме аренды
         self.path = area.run_dir / f"{ticket.id}.jsonl"
 
     # Журнал: запись на диск до действия. Неполный журнал - причина не продлевать.
@@ -324,8 +341,8 @@ class Exit:
     def open(self) -> None:
         """Порядок §6.2. Сбой на любом шаге закрывает всё, что уже сделано; линк - последний."""
         area, ticket = self.area, self.ticket
-        if not permitted(ticket.address) or not 0 < ticket.port < 65536:
-            raise EgressError("адрес запрещён политикой")
+        if not permitted(ticket.address) or ticket.port != PORT:
+            raise EgressError("адрес или порт запрещён политикой")
         if not 0 < ticket.seconds <= MAX_TICKET_S:
             raise EgressError("срок билета")
         self.start_clocks()
@@ -370,6 +387,7 @@ class Exit:
         mode = docker("GET", f"/containers/{self.area.egress}/json")["HostConfig"]["NetworkMode"]
         if mode != "none":
             raise EgressError("egress обязан быть без сети")
+        self.pidfd = os.pidfd_open(self.egress.pid)
         self.ns = os.open(f"/proc/{self.egress.pid}/ns/net", os.O_RDONLY | os.O_CLOEXEC)
         if (
             os.fstat(self.ns).st_ino != self.egress.netns
@@ -391,13 +409,14 @@ class Exit:
                     raise EgressError("IPv6 не выключен")
         # Округление вниз: правило по системным часам может закрыть раньше билета, но не позже.
         real_end = int(self.real0 + self.ticket.seconds)
-        self.rules = ruleset(self.ticket.address, self.ticket.port, real_end)
+        rules = ruleset(self.ticket.address, self.ticket.port, real_end)
         left = int((self.t_end - boottime()) * 1000)
         if left <= 0:
             raise EgressError("билет истёк")
         element = f"add element inet {TABLE} ticket {{ {self.target} timeout {left}ms }}\n"
-        in_ns(self.ns, "nft", "-f", "-", text=self.rules + element)
-        self.verify(self.rules)
+        self.loaded = rules + element
+        in_ns(self.ns, "nft", "-f", "-", text=self.loaded)
+        self.verify()
         with inside(self.ns):
             self.flows = egress_flows.FlowLog()
 
@@ -405,18 +424,16 @@ class Exit:
     def target(self) -> str:
         return f"{self.ticket.address} . {self.ticket.port}"
 
-    def verify(self, expected: str) -> None:
-        actual = in_ns(self.ns, "nft", "-nn", "-y", "-T", "list", "ruleset")
-        if not same_rules(actual, expected):
+    def verify(self, lease: str = "") -> None:
+        """Полная сверка: правила, адрес, порт, срок билета и аренды, отсутствие чужих таблиц."""
+        actual = in_ns(self.ns, *LIST)
+        if not same_rules(actual, reference(self.loaded + lease)):
             raise EgressError("правила в ядре не совпали с ожидаемыми")
-        elements = re.findall(r"set ticket \{[^}]*elements = \{ ([^}]*) \}", actual)
-        if len(elements) != 1 or not elements[0].startswith(f"{self.target} timeout "):
-            raise EgressError("конец билета в ядре не поставлен")
         self.verified = True
 
-    def renew(self) -> None:
+    def renew(self) -> str:
         """Аренда. Первый раз создаётся, дальше только заменяет **действующую**;
-        билет здесь не упоминается."""
+        билет здесь не упоминается. Возвращает поставленное - для сверки."""
         started = boottime()
         length = min(LEASE_S, self.t_end - started)
         if length <= 0:
@@ -425,14 +442,15 @@ class Exit:
         until = int(time.time() + length) + 1
         element = f"element inet {TABLE} lease {{ {self.target}"
         delete = f"delete {element} }}\n" if self.leased else ""
-        in_ns(
-            self.ns, "nft", "-f", "-", limit=STEP_S,
-            text=f"{delete}add {element} timeout {max(int(length * 1000), 1)}ms }}\n"
+        lease = (
+            f"add {element} timeout {max(int(length * 1000), 1)}ms }}\n"
             f"flush chain inet {TABLE} alive\n"
-            f'add rule inet {TABLE} alive meta time < {until} counter name "sent" accept\n',
-        )  # fmt: skip
+            f'add rule inet {TABLE} alive meta time < {until} counter name "sent" accept\n'
+        )
+        in_ns(self.ns, "nft", "-f", "-", limit=STEP_S, text=delete + lease)
         self.leased = True
         self.renewals.append(started)
+        return lease
 
     def add_link(self) -> None:
         """Шаги 3 и 4. Единственное место, где появляется выход; без сверенных
@@ -456,6 +474,7 @@ class Exit:
             peer,
             fds=(self.ns,),
         )
+        self.note("created", index=int(Path(f"/sys/class/net/{self.name}/ifindex").read_text()))
         run(*ip, "set", self.name, "master", bridge)
         mac = Path(f"/sys/class/net/{bridge}/address").read_text().strip()
         batch = (
@@ -507,7 +526,7 @@ class Exit:
         }:
             raise EgressError("egress не принял билет")
         self.boot = boot
-        self.renew()
+        self.verify(self.renew())  # с арендой: то же и ничего больше
         self.note("armed", boot=boot)
 
     def control(self, request: dict[str, Any], limit: float = STEP_S) -> Any:
@@ -584,9 +603,14 @@ class Exit:
             self.closed["egress_journal"] = step(
                 "журнал egress", lambda: self.control({"cmd": "journal"})["journal"]
             )
-            self.records += step("записи", self.flows.read) or []
+            logged = (self.closed["counters"] or {}).get("logged", 0)
+            self.records += (
+                step("записи", lambda: self.flows.drain(len(self.records), logged)) or []
+            )
             self.closed["lost"] = self.flows.lost
             self.flows.close()
+        if self.pidfd >= 0 and self.ns < 0:
+            os.close(self.pidfd)
         if self.ns >= 0:
             step("остановка egress", self.stop_egress)
             os.close(self.ns)
@@ -607,11 +631,16 @@ class Exit:
                 raise
 
     def stop_egress(self) -> None:
-        with contextlib.suppress(EgressError):
-            if instance(self.area.egress) != self.egress:
-                return  # это уже другой экземпляр, он без линка
-        with contextlib.suppress(EgressError):
-            docker("POST", f"/containers/{self.area.egress}/kill", 5)
+        """Сигнал получает только процесс, проверенный при открытии: дескриптор не переходит ни к
+        новому
+        экземпляру контейнера, ни к чужому процессу с тем же номером. Любая другая ошибка -
+        остаток."""
+        try:
+            signal.pidfd_send_signal(self.pidfd, signal.SIGKILL)
+        except ProcessLookupError:
+            pass  # этот экземпляр уже завершился
+        finally:
+            os.close(self.pidfd)
 
     def check_released(self) -> None:
         deadline = time.monotonic() + 3
@@ -626,8 +655,9 @@ class Exit:
             raise EgressError("свидетельства нет: выход не закрыт или счётчики не прочитаны")
         logged = self.closed["counters"]["logged"]
         return egress_flows.analyse(
-            self.records, logged, self.ticket.address, self.ticket.port, self.closed["lost"]
-        )
+            self.records, logged, self.area.link.partition("/")[0], self.ticket.address,
+            self.ticket.port, self.closed["lost"],
+        )  # fmt: skip
 
 
 def cleanup(area: Area) -> list[str]:
@@ -643,10 +673,13 @@ def cleanup(area: Area) -> list[str]:
             text = path.read_text(encoding="utf-8")
             if '"ev": "closed"' in text:
                 continue
-            link = json.loads(text.splitlines()[0])["link"]
+            events = [json.loads(x) for x in text.splitlines() if x.endswith("}")]
+            link, index = events[0]["link"], [x["index"] for x in events if x["ev"] == "created"]
             if not re.fullmatch(re.escape(area.prefix) + r"[0-9a-f]{8}", link):
                 raise EgressError("имя линка в журнале не похоже на своё")
             if os.path.lexists(f"/sys/class/net/{link}"):
+                if index and index[0] != int(Path(f"/sys/class/net/{link}/ifindex").read_text()):
+                    raise EgressError(f"интерфейс {link} создан не этим билетом")
                 run("ip", "link", "delete", link)
                 done.append(link)
             with open(path, "a", encoding="utf-8") as file:

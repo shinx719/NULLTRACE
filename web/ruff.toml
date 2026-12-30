@@ -18,6 +18,7 @@ ignore = ["RUF002", "RUF003"]
 "scripts/v02dev/compose_guard.py" = ["RUF001"]
 # Испытательный стенд и сценарий выхода T-037: фиксированные команды ip, nft, nsenter, docker; тексты на русском.
 "web/scripts/egress_host.py" = ["RUF001", "S603"]
+"web/scripts/egress_snapshot.py" = ["RUF001", "S603"]
 "web/scripts/egress_check.py" = ["RUF001", "S104", "S603", "S607", "SIM905", "E402"]
 "web/egress/*.py" = ["RUF001"]
 "web/tools/stand_manifest.py" = ["RUF001"]

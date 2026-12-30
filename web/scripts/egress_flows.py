@@ -22,6 +22,8 @@ GROUP = 37
 FIN, SYN, RST, ACK = 1, 2, 4, 16
 _NETFILTER, _ULOG = 12, 4 << 8
 _PACKET, _CONFIG = _ULOG, _ULOG | 1
+# Больше предела объёма прогона (32 МиБ): дальше номера этого потока уйти не могут.
+SPAN = 64 << 20
 _REQUEST_ACK = 1 | 4
 _COPY = (
     128  # заголовки IPv4 и TCP наибольшего размера; данных потока в пакетах SYN, FIN и RST не ждём
@@ -41,7 +43,8 @@ class Record:
     dst: str
     dport: int
     flags: int
-    isn: int
+    isn: int  # номер последовательности TCP; у SYN это начальный номер
+    ack: int = 0
 
 
 @dataclass
@@ -52,21 +55,44 @@ class Flow:
     isn: int
     start: float
     syn: int = 1  # сколько раз отправлен SYN
-    accepted: bool = False
+    peer: int | None = None  # начальный номер другой стороны, из её SYN+ACK
     fin_out: bool = False
     fin_in: bool = False
     reset: bool = False
     end: float | None = None
 
     @property
+    def accepted(self) -> bool:
+        return self.peer is not None
+
+    @property
     def closed(self) -> bool:
         return self.reset or (self.fin_out and self.fin_in)
+
+    def owns(self, record: Record, outgoing: bool) -> bool:
+        """Номера пакета лежат в пределах ЭТОГО соединения. Совпадения порта недостаточно."""
+        acked = bool(record.flags & ACK)
+        if self.peer is None:  # соединения ещё нет: возможен только отказ именно на этот SYN
+            return (
+                not outgoing and acked and record.flags & RST != 0 and _next(self.isn) == record.ack
+            )
+        mine, theirs = (record.isn, record.ack) if outgoing else (record.ack, record.isn)
+        numbers = [(mine, self.isn, outgoing or acked), (theirs, self.peer, acked or not outgoing)]
+        return all(_inside(value, start) for value, start, known in numbers if known)
 
 
 @dataclass
 class Evidence:
     flows: list[Flow] = field(default_factory=list)
     problems: list[str] = field(default_factory=list)
+
+
+def _next(number: int) -> int:
+    return (number + 1) % (1 << 32)
+
+
+def _inside(number: int, start: int) -> bool:
+    return 0 < (number - start) % (1 << 32) <= SPAN
 
 
 def _attr(kind: int, data: bytes) -> bytes:
@@ -82,30 +108,29 @@ def _attrs(data: bytes) -> dict[int, bytes]:
             raise EvidenceError("повреждённая запись ядра")
         found[kind & 0x3FFF] = data[at + 4 : at + size]
         at += (size + 3) & ~3
+    if at < len(data):
+        raise EvidenceError("запись ядра оборвана")
     return found
 
 
 def _parse(body: bytes) -> Record:
     a = _attrs(body[4:])
-    if 12 not in a or 9 not in a:
+    if len(a.get(12, b"")) != 4 or 9 not in a:
         raise EvidenceError("в записи ядра нет номера или пакета")
     ip = a[9]
-    ihl = (ip[0] & 15) * 4 if ip else 0
-    if len(ip) < 20 or ip[0] >> 4 != 4 or ip[9] != 6 or len(ip) < ihl + 14:
-        raise EvidenceError("запись не содержит заголовков IPv4 и TCP")
-    sport, dport, isn, _, _, flags = struct.unpack_from("!HHIIBB", ip, ihl)
-    sec, usec = struct.unpack("!QQ", a[3]) if 3 in a else (0, 0)
+    if len(ip) < 20 or ip[0] >> 4 != 4 or ip[9] != 6:
+        raise EvidenceError("запись не содержит пакет IPv4 TCP")
+    ihl = (ip[0] & 15) * 4
+    total, fragment = struct.unpack_from("!H", ip, 2)[0], struct.unpack_from("!H", ip, 6)[0]
+    if ihl < 20 or len(ip) < ihl + 20 or total < ihl + 20 or fragment & 0x3FFF:
+        raise EvidenceError("заголовки усечены или пакет разбит на части")
+    sport, dport, isn, ack, size, flags = struct.unpack_from("!HHIIBB", ip, ihl)
+    if size >> 4 < 5 or total < ihl + (size >> 4) * 4:
+        raise EvidenceError("неверная длина заголовка TCP")
+    sec, usec = struct.unpack("!QQ", a[3]) if len(a.get(3, b"")) == 16 else (0, 0)
     at = sec + usec / 1e6 if sec else time.time()
-    return Record(
-        struct.unpack("!I", a[12])[0],
-        at,
-        socket.inet_ntoa(ip[12:16]),
-        sport,
-        socket.inet_ntoa(ip[16:20]),
-        dport,
-        flags,
-        isn,
-    )
+    ends = (socket.inet_ntoa(ip[12:16]), sport, socket.inet_ntoa(ip[16:20]), dport)
+    return Record(struct.unpack("!I", a[12])[0], at, *ends, flags, isn, ack)
 
 
 class FlowLog:
@@ -164,15 +189,34 @@ class FlowLog:
                     records.append(_parse(data[at + 16 : at + size]))
                 at += (size + 3) & ~3
 
+    def drain(self, have: int, counted: int, limit: float = 1.0) -> list[Record]:
+        """После удаления линка: дочитать до числа, которое насчитало правило. Не дождались -
+        потеря."""
+        records = self.read()
+        deadline = time.monotonic() + limit
+        while have + len(records) < counted and time.monotonic() < deadline:
+            time.sleep(0.01)
+            records += self.read()
+        return records
+
     def close(self) -> None:
         self._sock.close()
 
 
 def analyse(
-    records: Iterable[Record], counted: int, address: str, port: int, lost: bool = False
+    records: Iterable[Record],
+    counted: int,
+    source: str,
+    address: str,
+    port: int,
+    lost: bool = False,
 ) -> Evidence:
-    """Потоки по записям одного поколения. `counted` - счётчик пакетов у правил записи,
-    прочитанный после удаления линка."""
+    """Потоки по записям одного поколения: `source` - адрес egress, `address:port` - из билета.
+
+    `counted` - счётчик пакетов у правил записи, прочитанный после удаления линка. Пакет
+    засчитывается
+    потоку, только если его номера принадлежат ровно одному потоку этого порта; иначе - отказ.
+    """
     out = Evidence()
     items = list(records)
     if lost:
@@ -181,36 +225,55 @@ def analyse(
         out.problems.append("записи пропущены, повторены или переставлены")
     if len(items) != counted:
         out.problems.append(f"записей {len(items)}, счётчик правила {counted}")
-    last: dict[int, Flow] = {}
+    known: dict[int, list[Flow]] = {}
     for r in items:
-        outgoing = r.dst == address and r.dport == port
-        incoming = r.src == address and r.sport == port
-        if not outgoing and not incoming:
-            out.problems.append(f"пакет другому узлу: {r.dst}:{r.dport}")
+        outgoing = (r.src, r.dst, r.dport) == (source, address, port)
+        incoming = (r.src, r.sport, r.dst) == (address, port, source)
+        if outgoing == incoming:
+            out.problems.append(f"чужой пакет: {r.src}:{r.sport} -> {r.dst}:{r.dport}")
             continue
-        flow = last.get(r.sport if outgoing else r.dport)
-        if outgoing and r.flags & SYN:
-            if flow and flow.isn == r.isn and not flow.closed:
-                flow.syn += 1
-                continue
-            if flow and (flow.isn == r.isn or not flow.closed):
-                out.problems.append(f"порт {r.sport}: новый поток нельзя отличить от прежнего")
-            flow = Flow(r.sport, r.dst, r.dport, r.isn, r.at)
-            last[r.sport] = flow
-            out.flows.append(flow)
-            continue
-        if flow is None:
-            out.problems.append(f"порт {r.sport if outgoing else r.dport}: пакет без начала потока")
-            continue
-        if incoming and r.flags & SYN:
-            flow.accepted = True
-        if r.flags & FIN:
-            if outgoing:
-                flow.fin_out = True
-            else:
-                flow.fin_in = True
-        if r.flags & RST:
-            flow.reset = True
-        if flow.closed and flow.end is None:
-            flow.end = r.at
+        local = r.sport if outgoing else r.dport
+        why = _apply(out, known.setdefault(local, []), r, local, outgoing)
+        if why:
+            out.problems.append(f"порт {local}: {why}")
     return out
+
+
+def _apply(out: Evidence, flows: list[Flow], r: Record, local: int, outgoing: bool) -> str | None:
+    kind = r.flags & (SYN | FIN | RST)
+    if kind not in (SYN, FIN, RST) and kind != FIN | RST:
+        return "недопустимое сочетание флагов"
+    last = flows[-1] if flows else None
+    if kind == SYN and outgoing:
+        if r.flags & ACK:
+            return "egress отвечает на чужое соединение"
+        if last and last.isn == r.isn and not last.closed and not last.accepted:
+            last.syn += 1
+            return None
+        if any(f.isn == r.isn for f in flows) or (last and not last.closed):
+            return "новый поток нельзя отличить от прежнего"
+        flows.append(Flow(local, r.dst, r.dport, r.isn, r.at))
+        out.flows.append(flows[-1])
+        return None
+    if kind == SYN:
+        found = [f for f in flows if r.flags & ACK and r.ack == _next(f.isn)]
+        if len(found) != 1 or found[0].peer not in (None, r.isn):
+            return "SYN от узла не отвечает ни одному потоку"
+        found[0].peer = r.isn
+        return None
+    found = [f for f in flows if f.owns(r, outgoing)]
+    if len(found) != 1:
+        return (
+            "пакет не принадлежит ни одному потоку" if not found else "пакет подходит двум потокам"
+        )
+    flow = found[0]
+    if kind & FIN:
+        if outgoing:
+            flow.fin_out = True
+        else:
+            flow.fin_in = True
+    if kind & RST:
+        flow.reset = True
+    if flow.closed and flow.end is None:
+        flow.end = r.at
+    return None

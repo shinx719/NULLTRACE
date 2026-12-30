@@ -1,5 +1,6 @@
 """T-037, опыт «сетевое свидетельство»: журнал nftables против событий conntrack. Эталон - захват AF_PACKET на другой стороне линка.
 Только одноразовые сетевые пространства этого процесса: ни хост, ни Docker не затрагиваются. Запуск: root, python3 -I flows.py <web/scripts>."""
+# runs/04 получен на коде 0450df5 (связь только по порту); с нынешним строгим разбором опыт ещё не повторялся.
 import dataclasses, os, socket, struct, subprocess, sys, threading, time
 sys.path.insert(0, sys.argv[1])
 import egress_flows as ef
@@ -75,7 +76,7 @@ def dial(port=0, rst=False, hold=0):
     s.close()
 def verdict(title, log, ct, recs=None):
     truth = tap.take(); recs = log.read() if recs is None else recs; ct.read()
-    e = ef.analyse(recs, counted(), IP, 443, log.lost); t = len(set(truth))
+    e = ef.analyse(recs, counted(), "10.77.0.1", IP, 443, log.lost); t = len(set(truth))
     print(f"{title}\n   эталон: потоков {t}, пакетов SYN {len(truth)}")
     print(f"   журнал nft: потоков {len(e.flows)}, SYN {sum(f.syn for f in e.flows)}, закрыты {sum(f.closed for f in e.flows)}; замечания: {e.problems[:3] or 'нет'}")
     ids = {i for _, i in ct.new}; print(f"   conntrack: событий NEW {len(ct.new)}, разных идентификаторов {len(ids)}; потеря замечена: {'да' if ct.lost else 'нет'}")
@@ -93,7 +94,7 @@ log, ct = fresh(2048); [dial(rst=True) for _ in range(1500)]; e, t, _ = verdict(
 log, ct = fresh(); [dial(rst=True) for _ in range(5)]; time.sleep(.2); recs = log.read()
 for title, cut in (("6а. Пропала последняя запись", recs[:-1]), ("6б. Пропала запись в середине", recs[:4] + recs[5:]), ("6в. Запись повторена", recs[:5] + recs[4:]),
                    ("6г. Подменён ISN SYN-пакета того же порта", recs + [dataclasses.replace(recs[0], seq=len(recs), isn=1)])):
-    p = ef.analyse(cut, counted(), IP, 443).problems; ok.append(bool(p)); print(f"{title}: {p[:2]}")
+    p = ef.analyse(cut, counted(), "10.77.0.1", IP, 443).problems; ok.append(bool(p)); print(f"{title}: {p[:2]}")
 log.close(); ct.s.close()
 try: a = ef.FlowLog(); ef.FlowLog(); ok.append(False)
 except OSError as x: ok.append(True); print("7. Вторая попытка занять группу:", x.strerror); a.close()

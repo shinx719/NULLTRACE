@@ -261,6 +261,8 @@ jobs:
           python3 web/scripts/test_area_inspect.py
           python3 web/scripts/test_area_seal.py
           python3 web/scripts/test_egress_flows.py
+          python3 web/scripts/test_egress_snapshot.py
+          python3 web/scripts/test_egress_check.py
           python3 web/stands/negative/test_app.py
           python3 docs/research/evidence/T-028-zexp/test_gatecore.py
           python3 docs/research/evidence/T-028-zexp/test_gate.py

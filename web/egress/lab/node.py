@@ -33,13 +33,20 @@ class Server6(Server):
     address_family = socket.AF_INET6
 
 
+class Datagrams6(socketserver.UDPServer):
+    address_family = socket.AF_INET6
+
+
 def main(address: str, ports: list[int]) -> None:
-    kind = Server6 if ":" in address else Server
+    tcp, datagrams = (Server6, Datagrams6) if ":" in address else (Server, socketserver.UDPServer)
+
+    def at(port: int) -> tuple:
+        return socket.getaddrinfo(address, port)[0][4]  # вместе с номером интерфейса у fe80::
+
     for port in ports:
-        threading.Thread(target=kind((address, port), Sink).serve_forever).start()
-    if ":" not in address:
-        udp = socketserver.UDPServer((address, 5353), Udp)
-        threading.Thread(target=udp.serve_forever).start()
+        threading.Thread(target=tcp(at(port), Sink).serve_forever).start()
+    udp = datagrams(at(5353), Udp)
+    threading.Thread(target=udp.serve_forever).start()
 
 
 if __name__ == "__main__":
