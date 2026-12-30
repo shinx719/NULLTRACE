@@ -1,0 +1,73 @@
+# Вывод получен 2026-12-30T11:58:08Z. Дословно; скрыты имена посторонних контейнеров, имя машины и идентификаторы.
+forwarding v6 all/default: 1 1
+eth0 forwarding 1 accept_ra 1
+== ip6tables-save
+*raw
+:PREROUTING ACCEPT [606:44688]
+:OUTPUT ACCEPT [0:0]
+COMMIT
+*filter
+:INPUT ACCEPT [0:0]
+:FORWARD DROP [0:0]
+:OUTPUT ACCEPT [0:0]
+:DOCKER - [0:0]
+:DOCKER-BRIDGE - [0:0]
+:DOCKER-CT - [0:0]
+:DOCKER-FORWARD - [0:0]
+:DOCKER-INTERNAL - [0:0]
+:DOCKER-USER - [0:0]
+-A FORWARD -j DOCKER-USER
+-A FORWARD -j DOCKER-FORWARD
+-A DOCKER-FORWARD -j DOCKER-CT
+-A DOCKER-FORWARD -j DOCKER-INTERNAL
+-A DOCKER-FORWARD -j DOCKER-BRIDGE
+COMMIT
+*nat
+:PREROUTING ACCEPT [119:9520]
+:INPUT ACCEPT [0:0]
+:OUTPUT ACCEPT [0:0]
+:POSTROUTING ACCEPT [0:0]
+:DOCKER - [0:0]
+-A PREROUTING -m addrtype --dst-type LOCAL -j DOCKER
+-A OUTPUT ! -d ::1/128 -m addrtype --dst-type LOCAL -j DOCKER
+COMMIT
+== v6 routes
+fe80::/64 dev eth0 proto kernel metric 256 pref medium
+fe80::/64 dev <мост-1> proto kernel metric 256 pref medium
+fe80::/64 dev <мост-2> proto kernel metric 256 pref medium
+fe80::/64 dev <мост-3> proto kernel metric 256 pref medium
+fe80::/64 dev <veth> proto kernel metric 256 pref medium
+fe80::/64 dev <veth> proto kernel metric 256 pref medium
+fe80::/64 dev <veth> proto kernel metric 256 pref medium
+fe80::/64 dev <veth> proto kernel metric 256 pref medium
+fe80::/64 dev <veth> proto kernel metric 256 pref medium
+fe80::/64 dev <veth> proto kernel metric 256 pref medium
+== leftovers
+== nets with v6
+bridge false
+host false
+none false
+nulltrace_app false
+nulltrace_lab false
+<посторонний-1> false
+<посторонний-2> false
+== daemon
+nulltrace-frontend-1 Up 5 seconds
+nulltrace-backend-1 Up 5 seconds (healthy)
+nulltrace-lab-runner-1 Up 5 seconds (healthy)
+nulltrace-zap-1 Up 5 seconds (health: starting)
+nulltrace-training-app-1 Up 5 seconds (health: starting)
+<посторонний-3> Up 5 seconds
+<посторонний-4> Up 5 seconds
+<посторонний-5> Up 5 seconds
+<посторонний-6> Up 5 seconds
+<посторонний-7> Up 5 seconds
+2026-12-30 17:56:52
+/etc/sysctl.conf:33:#net.ipv6.conf.all.forwarding=1
+/etc/sysctl.d/10-ipv6-privacy.conf:11:net.ipv6.conf.all.use_tempaddr = 2
+/etc/sysctl.d/10-ipv6-privacy.conf:12:net.ipv6.conf.default.use_tempaddr = 2
+?? docs/research/evidence/T-037-egress/
+?? web/egress/
+?? web/scripts/egress_check.py
+?? web/scripts/egress_flows.py
+?? web/scripts/egress_host.py

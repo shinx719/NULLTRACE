@@ -1,0 +1,26 @@
+# Вывод получен 2026-12-30T12:01:22Z. Дословно; скрыты имена посторонних контейнеров, имя машины и идентификаторы.
+Exit code 1
+Wed Dec 30 18:01:21 +06 2026
+kernel boot_id <id-c19e>, up 68 s; distro init started: Wed Dec 30 18:01:12 2026
+v6 forwarding all=1 default=1
+*raw
+*filter
+:FORWARD DROP [0:0]
+:DOCKER-FORWARD - [0:0]
+-A FORWARD -j DOCKER-USER
+-A FORWARD -j DOCKER-FORWARD
+-A DOCKER-FORWARD -j DOCKER-CT
+-A DOCKER-FORWARD -j DOCKER-INTERNAL
+-A DOCKER-FORWARD -j DOCKER-BRIDGE
+*nat
+table ip6 nat
+table ip6 filter
+table ip6 raw
+global v6 addresses: 0; v6 default routes: 0
+leftovers: 0 containers, 0 networks, 0 links, 0 dirs
+nulltrace-frontend-1 Up 5 seconds
+nulltrace-backend-1 Up 5 seconds (health: starting)
+nulltrace-lab-runner-1 Up 5 seconds (healthy)
+nulltrace-zap-1 Up 5 seconds (health: starting)
+nulltrace-training-app-1 Up 5 seconds (health: starting)
+0

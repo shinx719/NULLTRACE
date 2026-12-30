@@ -1,0 +1,54 @@
+# Вывод получен 2026-12-30T11:49:15Z. Дословно; скрыты имена посторонних контейнеров, имя машины и идентификаторы.
+/dev/stdin:4:54-54: Error: syntax error, unexpected '}', expecting newline or semicolon
+ chain alive { meta time < 1798631353 counter accept }
+                                                     ^
+/dev/stdin:5:2-6: Error: syntax error, unexpected chain
+ chain out { type filter hook output priority 0; policy drop;
+ ^^^^^
+/dev/stdin:8:16-16: Error: syntax error, unexpected '}', expecting newline or semicolon
+  counter drop }
+               ^
+/dev/stdin:10:1-1: Error: syntax error, unexpected end of file
+}
+^
+create 1
+-- extend constant set:
+Error: No such file or directory
+add element inet t ticket { 127.0.0.1 . 443 timeout 1h }
+                 ^
+rc 1
+Error: No such file or directory
+delete element inet t ticket { 127.0.0.1 . 443 }
+                    ^
+rc 1
+-- renew live:
+/dev/stdin:1:21-21: Error: No such file or directory
+delete element inet t lease { 127.0.0.1 . 443 }
+                    ^
+/dev/stdin:2:18-18: Error: No such file or directory
+add element inet t lease { 127.0.0.1 . 443 timeout 1400ms }
+                 ^
+
+real	0m0.003s
+user	0m0.000s
+sys	0m0.003s
+rc 1
+/dev/stdin:1:21-21: Error: No such file or directory
+delete element inet t lease { 127.0.0.1 . 443 }
+                    ^
+/dev/stdin:2:18-18: Error: No such file or directory
+add element inet t lease { 127.0.0.1 . 443 timeout 1400ms }
+                 ^
+-- renew expired:
+rc 1
+Error: No such file or directory
+list table inet t
+                ^
+
+Error: No such file or directory
+list table inet t
+                ^
+Error: No such file or directory
+list set inet t ticket
+              ^
+nft_compat             16384  59
