@@ -190,6 +190,8 @@ class AuditService:
             if target is None:
                 raise AppError(ErrorCode.NOT_FOUND)
             target_type = target.target_type
+        if target_type is TargetType.EXTERNAL_SITE:
+            raise AppError(ErrorCode.EXTERNAL_SITE_DISABLED)
         if target_type is TargetType.WEB_APPLICATION:
             # Веб-аудит создаётся только вместе с неизменяемым планом по APPROVED-ревизии.
             return self.scope.create_web_audit(target_id, mode, auth_profile_id)
@@ -234,6 +236,8 @@ class AuditService:
             target = s.get(Target, audit.target_id)
             if target is None:  # pragma: no cover - исключено внешним ключом
                 raise AppError(ErrorCode.NOT_FOUND)
+            if target.target_type is TargetType.EXTERNAL_SITE:
+                raise AppError(ErrorCode.EXTERNAL_SITE_DISABLED)
             if target.target_type is TargetType.WEB_APPLICATION:
                 web_job = self._prepare_web_job(s, audit, target)
             else:
@@ -356,7 +360,14 @@ class AuditService:
         conditions = [
             Audit.id == audit_id,
             Audit.status == AuditStatus.QUEUED,
-            Audit.target_id.in_(select(Target.id).where(Target.enabled.is_(True))),
+            Audit.target_id.in_(
+                select(Target.id).where(
+                    Target.enabled.is_(True),
+                    # Исполнитель получает только цели своего типа (T-036).
+                    Target.target_type
+                    == (TargetType.WEB_APPLICATION if web else TargetType.TRAINING_LAB),
+                )
+            ),
         ]
         if web:
             # Ревизия плана должна быть APPROVED в момент перехода (отзыв сериализуется с ним).
@@ -508,7 +519,9 @@ class AuditService:
         for audit_id, target_type, stand_id in running:
             if self._runner.active_audit_id() == audit_id:
                 continue
-            if self._router is not None and self._router.foreign(target_type):
+            if target_type is TargetType.EXTERNAL_SITE or (
+                self._router is not None and self._router.foreign(target_type)
+            ):
                 # Исполнитель этого типа не активен в режиме: остановку не подтвердить (§8).
                 blocked += 1
                 log.error(
@@ -516,7 +529,7 @@ class AuditService:
                     " return the previous mode to confirm the stop",
                     audit_id,
                     target_type.value,
-                    self._router.mode,
+                    self._router.mode if self._router is not None else None,
                 )
                 self._runner.mark_blocked(audit_id)
                 continue

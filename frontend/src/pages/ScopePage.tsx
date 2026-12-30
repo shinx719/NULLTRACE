@@ -31,21 +31,25 @@ function Scope({ targetId }: { targetId: string }) {
   if (target.loading) return <Loading />;
   if (!target.data)
     return target.error ? <ErrorBox error={target.error} onRetry={target.reload} /> : <Loading />;
+  const external = target.data.target_type === "EXTERNAL_SITE";
+  const note = external ? t.scope.external : t.scope.notWeb;
   return (
     <>
       <PageHeader
         title={`${t.scope.title}: ${target.data.name}`}
-        subtitle={target.data.stand_id ?? t.scope.notWeb}
+        subtitle={target.data.stand_id ?? (external ? t.targets.typeSite : note)}
         actions={
-          <Link className="btn btn-secondary" to={`/audits?target=${targetId}`}>
-            {t.targets.newAuditFor}
-          </Link>
+          !external && (
+            <Link className="btn btn-secondary" to={`/audits?target=${targetId}`}>
+              {t.targets.newAuditFor}
+            </Link>
+          )
         }
       />
       {target.data.target_type === "WEB_APPLICATION" ? (
         <WebScope target={target.data} />
       ) : (
-        <Callout>{t.scope.notWeb}</Callout>
+        <Callout>{note}</Callout>
       )}
     </>
   );

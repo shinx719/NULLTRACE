@@ -46,6 +46,14 @@ class ErrorCode(enum.StrEnum):
     AUTH_NOT_SUPPORTED = "AUTH_NOT_SUPPORTED"  # GRAY_BOX для стенда без аутентификации
     AUTH_PROFILE_REQUIRED = "AUTH_PROFILE_REQUIRED"  # GRAY_BOX без профиля
     AUTH_PROFILE_INVALID = "AUTH_PROFILE_INVALID"  # профиль не той цели/манифеста или при BLACK_BOX
+    # Внешние сайты (T-036): только регистрация и разрешение, без запусков
+    EXTERNAL_SITE_DISABLED = "EXTERNAL_SITE_DISABLED"  # аудит внешнего сайта не реализован
+    NOT_SITE_TARGET = "NOT_SITE_TARGET"
+    UNKNOWN_SITE = "UNKNOWN_SITE"  # сайта нет в манифестах оператора
+    UNKNOWN_PERMIT = "UNKNOWN_PERMIT"
+    PERMIT_MISMATCH = "PERMIT_MISMATCH"  # разрешение выдано на другой манифест
+    PERMIT_NOT_VALID = "PERMIT_NOT_VALID"  # срок не начался или истёк
+    SITE_REVISION_ACTIVE = "SITE_REVISION_ACTIVE"  # у цели уже есть действующая ревизия
     # Коды завершения аудита (Audit.error_code)
     AUDIT_TIMEOUT = "AUDIT_TIMEOUT"
     AUDIT_INTERRUPTED = "AUDIT_INTERRUPTED"
@@ -93,6 +101,13 @@ ERROR_STATUS: dict[ErrorCode, HTTPStatus] = {
     ErrorCode.AUTH_NOT_SUPPORTED: HTTPStatus.UNPROCESSABLE_ENTITY,
     ErrorCode.AUTH_PROFILE_REQUIRED: HTTPStatus.UNPROCESSABLE_ENTITY,
     ErrorCode.AUTH_PROFILE_INVALID: HTTPStatus.UNPROCESSABLE_ENTITY,
+    ErrorCode.EXTERNAL_SITE_DISABLED: HTTPStatus.CONFLICT,
+    ErrorCode.NOT_SITE_TARGET: HTTPStatus.CONFLICT,
+    ErrorCode.UNKNOWN_SITE: HTTPStatus.UNPROCESSABLE_ENTITY,
+    ErrorCode.UNKNOWN_PERMIT: HTTPStatus.UNPROCESSABLE_ENTITY,
+    ErrorCode.PERMIT_MISMATCH: HTTPStatus.CONFLICT,
+    ErrorCode.PERMIT_NOT_VALID: HTTPStatus.CONFLICT,
+    ErrorCode.SITE_REVISION_ACTIVE: HTTPStatus.CONFLICT,
 }
 
 ERROR_MESSAGE: dict[ErrorCode, str] = {
@@ -143,6 +158,15 @@ ERROR_MESSAGE: dict[ErrorCode, str] = {
     ErrorCode.AUTH_PROFILE_REQUIRED: "Для режима GRAY_BOX нужен профиль аутентификации.",
     ErrorCode.AUTH_PROFILE_INVALID: (
         "Профиль аутентификации не подходит: другой цели или манифеста, либо задан для BLACK_BOX."
+    ),
+    ErrorCode.EXTERNAL_SITE_DISABLED: "Аудит внешних сайтов не реализован и выключен.",
+    ErrorCode.NOT_SITE_TARGET: "Операция доступна только для внешних сайтов.",
+    ErrorCode.UNKNOWN_SITE: "Сайт не найден в манифестах оператора.",
+    ErrorCode.UNKNOWN_PERMIT: "Разрешение не найдено среди файлов оператора.",
+    ErrorCode.PERMIT_MISMATCH: "Разрешение выдано на другой манифест сайта.",
+    ErrorCode.PERMIT_NOT_VALID: "Срок разрешения ещё не начался или уже истёк.",
+    ErrorCode.SITE_REVISION_ACTIVE: (
+        "У цели уже есть действующая ревизия сайта; сначала отзовите её."
     ),
 }
 

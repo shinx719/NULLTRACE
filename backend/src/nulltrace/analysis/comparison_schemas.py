@@ -37,6 +37,7 @@ ALGORITHM_BY_TYPE = {
 SUPPORTED_NORMALIZATION_VERSIONS = {
     TargetType.TRAINING_LAB: frozenset({"nulltrace-norm/1"}),
     TargetType.WEB_APPLICATION: frozenset({"nulltrace-norm/2"}),
+    TargetType.EXTERNAL_SITE: frozenset(),  # результатов нет: сравнивать нечего (T-036)
 }
 
 # Обязательное предупреждение интерпретации сравнения (REQ-027): API (T-017), UI (T-018),

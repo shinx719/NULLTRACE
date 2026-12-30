@@ -29,6 +29,11 @@ EXPECTED_TABLES = {
     "web_step_observation",
     # T-030 (миграция 0006): состояние тестовой сессии GRAY_BOX.
     "web_session_outcome",
+    # T-036 (миграция 0007): внешние сайты — разрешения, ревизии, маршруты, контроль.
+    "site_permit",
+    "site_revision",
+    "site_route",
+    "site_control",
     "alembic_version",
 }
 

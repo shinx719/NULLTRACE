@@ -22,7 +22,7 @@ from nulltrace.db.migrate import current_revision, downgrade, head_revision, upg
 from nulltrace.db.restore import _verify_migrated
 
 V010 = "0003"
-HEAD = "0006"  # 0005 (T-029) и 0006 (T-030) только добавляют таблицы
+HEAD = "0007"  # 0005 и 0006 только добавляют таблицы; 0007 (T-036) пересоздаёт target
 FAULT_ENV = "NULLTRACE_MIGRATION_FAULT"
 STEPS = ("created", "copied", "dropped", "renamed", "indexed", "tables")
 OLD_TABLES = ("audit", "endpoint", "finding", "finding_occurrence", "comparison")

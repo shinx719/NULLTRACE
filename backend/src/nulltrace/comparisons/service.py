@@ -183,6 +183,8 @@ def _load_web(s: Session, baseline: Audit, candidate: Audit) -> WebSides | None:
     web = True
     for audit in (baseline, candidate):
         target = s.get(Target, audit.target_id)
+        if target is not None and target.target_type is TargetType.EXTERNAL_SITE:
+            raise AppError(ErrorCode.EXTERNAL_SITE_DISABLED)
         if target is None or target.target_type is not TargetType.WEB_APPLICATION:
             reject_web_as_lab(s, audit)
             web = False

@@ -17,7 +17,7 @@ from nulltrace_webcore.stopsignal import StopSignal
 
 from nulltrace.audits.executor import ExecutionOutcome, WebSnapshot
 from nulltrace.core.errors import ErrorCode
-from nulltrace.db.migrate import current_revision, downgrade
+from nulltrace.db.migrate import current_revision, downgrade, head_revision
 from nulltrace.db.models import AuditMode, PlanStepRole, SessionState
 from nulltrace.web.executor import WebExecutionJob, WebJobStep
 from tests.api_helpers import service_of, wait_for
@@ -155,7 +155,7 @@ def test_downgrade_keeps_session_outcomes(db_url: str, manifests: Path, db: Path
     finish(client, audit["id"])
     with pytest.raises(RuntimeError, match="понижение 0006"):
         downgrade(db_url, "0005")
-    assert current_revision(db_url) == "0006"
+    assert current_revision(db_url) == head_revision(db_url)
     with sqlite3.connect(db) as conn:
         rows = conn.execute("SELECT session_state FROM web_session_outcome").fetchall()
     assert rows == [("NOT_TERMINATED",)]

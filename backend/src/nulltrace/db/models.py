@@ -88,7 +88,16 @@ class Confidence(enum.StrEnum):
 
 
 class TargetType(enum.StrEnum):
-    """Тип цели (D-025): учебная лаборатория v0.1.0 или собственный синтетический веб-стенд."""
+    """Тип цели (D-025): учебная лаборатория v0.1.0, собственный синтетический веб-стенд или внешний
+    сайт по разрешению (T-036; аудит таких целей не реализован и не запускается)."""
+
+    TRAINING_LAB = "TRAINING_LAB"
+    WEB_APPLICATION = "WEB_APPLICATION"
+    EXTERNAL_SITE = "EXTERNAL_SITE"
+
+
+class StandTargetType(enum.StrEnum):
+    """Типы цели в CHECK таблиц ревизий и профилей стендов: миграция 0007 их не пересоздаёт."""
 
     TRAINING_LAB = "TRAINING_LAB"
     WEB_APPLICATION = "WEB_APPLICATION"
@@ -187,8 +196,9 @@ class Target(Base):
 
     `TRAINING_LAB` — зарегистрированный учебный профиль лаборатории (как в v0.1.0): задан
     `lab_profile_id`, `stand_id` пуст. `WEB_APPLICATION` — собственный синтетический стенд по
-    манифесту оператора: задан `stand_id`, `lab_profile_id` пуст. Согласованность — CHECK в БД
-    (миграция 0004 пересоздаёт таблицу: SQLite не меняет NOT NULL и CHECK существующего столбца).
+    манифесту оператора: задан `stand_id`, `lab_profile_id` пуст. `EXTERNAL_SITE` (T-036) — задан
+    только `site_id` манифеста `web-site/1`. Согласованность — CHECK в БД (миграции 0004 и 0007
+    пересоздают таблицу: SQLite не меняет NOT NULL и CHECK существующего столбца).
     """
 
     __tablename__ = "target"
@@ -208,9 +218,15 @@ class Target(Base):
             f"stand_id IS NULL OR ({_manifest_id_check('stand_id')})", name="stand_id_format"
         ),
         CheckConstraint(
-            "(target_type = 'TRAINING_LAB' AND lab_profile_id IS NOT NULL AND stand_id IS NULL)"
+            f"site_id IS NULL OR ({_manifest_id_check('site_id')})", name="site_id_format"
+        ),
+        CheckConstraint(
+            "(target_type = 'TRAINING_LAB' AND lab_profile_id IS NOT NULL AND stand_id IS NULL"
+            " AND site_id IS NULL)"
             " OR (target_type = 'WEB_APPLICATION' AND stand_id IS NOT NULL"
-            " AND lab_profile_id IS NULL)",
+            " AND lab_profile_id IS NULL AND site_id IS NULL)"
+            " OR (target_type = 'EXTERNAL_SITE' AND site_id IS NOT NULL"
+            " AND lab_profile_id IS NULL AND stand_id IS NULL)",
             name="target_type_consistency",
         ),
     )
@@ -224,6 +240,7 @@ class Target(Base):
     )
     lab_profile_id: Mapped[str | None] = mapped_column(String(64), index=True)
     stand_id: Mapped[str | None] = mapped_column(String(32))
+    site_id: Mapped[str | None] = mapped_column(String(32))
     enabled: Mapped[bool] = mapped_column(Boolean, default=True, server_default=text("1"))
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
 
@@ -235,10 +252,10 @@ class Target(Base):
             raise ValueError("lab_profile_id: допустимы [a-z0-9_-], до 64 символов")
         return value
 
-    @validates("stand_id")
-    def _validate_stand_id(self, _key: str, value: str | None) -> str | None:
+    @validates("stand_id", "site_id")
+    def _validate_manifest_id(self, key: str, value: str | None) -> str | None:
         if value is not None and not MANIFEST_ID_RE.fullmatch(value):
-            raise ValueError("stand_id: допустимы [a-z0-9-], до 32 символов")
+            raise ValueError(f"{key}: допустимы [a-z0-9-], до 32 символов")
         return value
 
 
@@ -542,8 +559,8 @@ class ScopePolicyRevision(Base):
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=_new_uuid)
     target_id: Mapped[uuid.UUID] = mapped_column(Uuid)
-    target_type: Mapped[TargetType] = mapped_column(
-        _enum(TargetType, "target_type"), default=TargetType.WEB_APPLICATION
+    target_type: Mapped[StandTargetType] = mapped_column(
+        _enum(StandTargetType, "target_type"), default=StandTargetType.WEB_APPLICATION
     )
     revision_no: Mapped[int] = mapped_column(Integer)
     manifest_digest: Mapped[str] = mapped_column(String(DIGEST_LEN))
@@ -612,8 +629,8 @@ class AuthenticationProfile(Base):
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=_new_uuid)
     target_id: Mapped[uuid.UUID] = mapped_column(Uuid)
-    target_type: Mapped[TargetType] = mapped_column(
-        _enum(TargetType, "target_type"), default=TargetType.WEB_APPLICATION
+    target_type: Mapped[StandTargetType] = mapped_column(
+        _enum(StandTargetType, "target_type"), default=StandTargetType.WEB_APPLICATION
     )
     manifest_digest: Mapped[str] = mapped_column(String(DIGEST_LEN))
     auth_kind: Mapped[AuthKind] = mapped_column(_enum(AuthKind, "auth_kind"))
@@ -816,3 +833,211 @@ class WebStepObservation(Base):
     redirect_scope: Mapped[RedirectScope | None] = mapped_column(
         _enum(RedirectScope, "redirect_scope")
     )
+
+
+class SiteStatus(enum.StrEnum):
+    """Ревизия внешнего сайта (T-036, архитектура v0.3.0 §3.3)."""
+
+    DRAFT = "DRAFT"
+    PERMITTED = "PERMITTED"  # разрешение проверено по форме, сроку и привязке; контроль — нет
+    APPROVED = "APPROVED"  # проба контроля удалась; перехода в это состояние нет до T-038
+    REVOKED = "REVOKED"
+    EXPIRED = "EXPIRED"
+
+
+class PermitBasis(enum.StrEnum):
+    OWNER = "OWNER"
+    WRITTEN_PERMISSION = "WRITTEN_PERMISSION"
+
+
+class ControlOutcome(enum.StrEnum):
+    """Исход пробы контроля (§3.2). Записывать его будет только T-038."""
+
+    CONFIRMED = "CONFIRMED"
+    MISSING = "MISSING"
+    MISMATCH = "MISMATCH"
+    REFUSED = "REFUSED"
+    TLS_FAILED = "TLS_FAILED"
+    UNAVAILABLE = "UNAVAILABLE"
+
+
+class SitePermitRecord(Base):
+    """Неизменяемый снимок разрешения `web-permit/1`, по которому допущена ревизия (T-036).
+
+    Имён, адресов и текста документа нет — только SHA-256. Запись подтверждает, что **оператор
+    заявил о разрешении**, а не его подлинность.
+    """
+
+    __tablename__ = "site_permit"
+    __table_args__ = (
+        UniqueConstraint("target_id", "permit_digest"),
+        # Цель составного FK: ревизия допускается только разрешением на свой манифест.
+        UniqueConstraint("id", "target_id", "manifest_digest"),
+        ForeignKeyConstraint(
+            ["target_id", "target_type"],
+            ["target.id", "target.target_type"],
+            name="fk_site_permit_site_target",
+            ondelete="RESTRICT",
+        ),
+        CheckConstraint("target_type = 'EXTERNAL_SITE'", name="site_target_only"),
+        CheckConstraint(_manifest_id_check("permit_id"), name="permit_id_format"),
+        CheckConstraint(_digest_check("permit_digest"), name="permit_digest_format"),
+        CheckConstraint(_digest_check("manifest_digest"), name="manifest_digest_format"),
+        CheckConstraint(_digest_check("document_sha256"), name="document_sha256_format"),
+        CheckConstraint("valid_until > valid_from", name="validity_order"),
+        CheckConstraint("hosting_rules_ack = 1", name="hosting_rules_ack_given"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=_new_uuid)
+    target_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    target_type: Mapped[TargetType] = mapped_column(
+        _enum(TargetType, "target_type"), default=TargetType.EXTERNAL_SITE
+    )
+    permit_id: Mapped[str] = mapped_column(String(32))
+    permit_digest: Mapped[str] = mapped_column(String(DIGEST_LEN))
+    manifest_digest: Mapped[str] = mapped_column(String(DIGEST_LEN))
+    basis: Mapped[PermitBasis] = mapped_column(_enum(PermitBasis, "basis"))
+    document_sha256: Mapped[str] = mapped_column(String(DIGEST_LEN))
+    valid_from: Mapped[datetime] = mapped_column(UTCDateTime)
+    valid_until: Mapped[datetime] = mapped_column(UTCDateTime)
+    utc_offset: Mapped[str] = mapped_column(String(6))
+    hours_from: Mapped[str] = mapped_column(String(5))
+    hours_to: Mapped[str] = mapped_column(String(5))
+    hosting_rules_ack: Mapped[bool] = mapped_column(Boolean)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+
+
+class SiteRevision(Base):
+    """Ревизия внешнего сайта: манифест, все его маршруты и, после допуска, план с разрешением.
+
+    Отдельно от `ScopePolicyRevision`: правила стендов не ослабляются общими условиями (§10).
+    """
+
+    __tablename__ = "site_revision"
+    __table_args__ = (
+        UniqueConstraint("target_id", "revision_no"),
+        ForeignKeyConstraint(
+            ["target_id", "target_type"],
+            ["target.id", "target.target_type"],
+            name="fk_site_revision_site_target",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["permit_ref", "target_id", "manifest_digest"],
+            ["site_permit.id", "site_permit.target_id", "site_permit.manifest_digest"],
+            name="fk_site_revision_permit_same_manifest",
+            ondelete="RESTRICT",
+        ),
+        CheckConstraint("target_type = 'EXTERNAL_SITE'", name="site_target_only"),
+        CheckConstraint(
+            "typeof(revision_no) = 'integer' AND revision_no >= 1", name="revision_no_positive"
+        ),
+        CheckConstraint(
+            "length(origin) BETWEEN 13 AND 265 AND substr(origin, 1, 8) = 'https://'"
+            " AND substr(origin, -4) = '\\:443'"
+            " AND substr(origin, 9, length(origin) - 12) NOT GLOB '*[^a-z0-9.-]*'",
+            name="origin_format",
+        ),
+        CheckConstraint(_digest_check("manifest_digest"), name="manifest_digest_format"),
+        CheckConstraint(_digest_check("route_set_digest"), name="route_set_digest_format"),
+        CheckConstraint(_digest_check("plan_digest", nullable=True), name="plan_digest_format"),
+        CheckConstraint("length(policy_version) BETWEEN 1 AND 32", name="policy_version_length"),
+        CheckConstraint(
+            "(permit_ref IS NULL) = (status = 'DRAFT')"
+            " AND (plan_digest IS NULL) = (status = 'DRAFT')"
+            " AND (permitted_at IS NULL) = (status = 'DRAFT')"
+            " AND (status <> 'APPROVED' OR approved_at IS NOT NULL)"
+            " AND (status NOT IN ('DRAFT', 'PERMITTED') OR approved_at IS NULL)"
+            " AND (closed_at IS NOT NULL) = (status IN ('REVOKED', 'EXPIRED'))",
+            name="status_consistency",
+        ),
+        # Не более одной действующей ревизии на цель.
+        Index(
+            "uq_site_revision_single_active",
+            "target_id",
+            unique=True,
+            sqlite_where=text("status IN ('PERMITTED', 'APPROVED')"),
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=_new_uuid)
+    target_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    target_type: Mapped[TargetType] = mapped_column(
+        _enum(TargetType, "target_type"), default=TargetType.EXTERNAL_SITE
+    )
+    revision_no: Mapped[int] = mapped_column(Integer)
+    origin: Mapped[str] = mapped_column(String(265))
+    manifest_digest: Mapped[str] = mapped_column(String(DIGEST_LEN))
+    policy_version: Mapped[str] = mapped_column(String(POLICY_VERSION_MAX))
+    route_set_digest: Mapped[str] = mapped_column(String(DIGEST_LEN))
+    status: Mapped[SiteStatus] = mapped_column(
+        _enum(SiteStatus, "site_status"), default=SiteStatus.DRAFT
+    )
+    permit_ref: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    plan_digest: Mapped[str | None] = mapped_column(String(DIGEST_LEN))
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+    permitted_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    approved_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    closed_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+
+    permit: Mapped[SitePermitRecord | None] = relationship(
+        primaryjoin="foreign(SiteRevision.permit_ref) == SitePermitRecord.id",
+        viewonly=True,
+        lazy="joined",
+    )
+    control: Mapped[SiteControl] = relationship(lazy="joined")
+    routes: Mapped[list[SiteRouteRecord]] = relationship(
+        order_by="SiteRouteRecord.ordinal", lazy="selectin"
+    )
+
+
+class SiteRouteRecord(Base):
+    """Маршрут ревизии в порядке плана: неизменяемый путь, только GET и HEAD."""
+
+    __tablename__ = "site_route"
+    __table_args__ = (
+        UniqueConstraint("revision_id", "ordinal"),
+        CheckConstraint(
+            "typeof(ordinal) = 'integer' AND ordinal BETWEEN 1 AND 50", name="ordinal_range"
+        ),
+        CheckConstraint(_manifest_id_check("route_id"), name="route_id_format"),
+        CheckConstraint("method IN ('GET', 'HEAD')", name="read_only_method"),
+        CheckConstraint(
+            "length(path) BETWEEN 1 AND 512 AND substr(path, 1, 1) = '/'"
+            " AND path NOT GLOB '*[^A-Za-z0-9/._~-]*' AND instr(path, '//') = 0",
+            name="path_format",
+        ),
+    )
+
+    revision_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("site_revision.id", ondelete="RESTRICT"), primary_key=True
+    )
+    route_id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    ordinal: Mapped[int] = mapped_column(Integer)
+    method: Mapped[HttpMethod] = mapped_column(_enum(HttpMethod, "method"))
+    path: Mapped[str] = mapped_column(String(512))
+    expect_denied: Mapped[bool] = mapped_column(Boolean)
+
+
+class SiteControl(Base):
+    """Подтверждение контроля ревизии (§3.2): значение для файла контроля (не секрет) и исход пробы.
+
+    До T-038 исход всегда пуст: пробы нет, а клиент записать его не может.
+    """
+
+    __tablename__ = "site_control"
+    __table_args__ = (
+        UniqueConstraint("control_value"),
+        CheckConstraint(
+            "length(control_value) = 64 AND control_value NOT GLOB '*[^0-9a-f]*'",
+            name="control_value_format",
+        ),
+        CheckConstraint("(outcome IS NULL) = (checked_at IS NULL)", name="outcome_with_time"),
+    )
+
+    revision_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("site_revision.id", ondelete="RESTRICT"), primary_key=True
+    )
+    control_value: Mapped[str] = mapped_column(String(64))
+    outcome: Mapped[ControlOutcome | None] = mapped_column(_enum(ControlOutcome, "outcome"))
+    checked_at: Mapped[datetime | None] = mapped_column(UTCDateTime)

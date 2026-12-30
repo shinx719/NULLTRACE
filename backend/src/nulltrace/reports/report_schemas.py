@@ -16,6 +16,7 @@ NaN и бесконечность запрещены (`allow_inf_nan=False`).
 
 from __future__ import annotations
 
+import enum
 import uuid
 from datetime import datetime
 from typing import Annotated, Literal
@@ -32,11 +33,19 @@ from nulltrace.db.models import (
     RedirectScope,
     SessionState,
     Severity,
-    TargetType,
 )
 
 REPORT_SCHEMA_VERSION = "nulltrace-report/1"
 REPORT_SCHEMA_VERSION_WEB = "nulltrace-report/2"
+
+
+class TargetType(enum.StrEnum):
+    """Тип цели (D-025): учебная лаборатория v0.1.0 или собственный синтетический веб-стенд."""
+
+    # Перечисление формата отчёта, а не БД: новый тип цели не меняет выпущенную схему report/2, и
+    # отчёт о внешнем сайте по ней построить нельзя (T-036).
+    TRAINING_LAB = "TRAINING_LAB"
+    WEB_APPLICATION = "WEB_APPLICATION"
 
 
 class _Model(BaseModel):

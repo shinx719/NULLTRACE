@@ -332,20 +332,33 @@ def loads(text: str) -> Any:
         raise ManifestError("файл не является JSON") from None
 
 
-def read_document(path: str | Path) -> dict[str, Any]:
-    """Прочитать файл манифеста: обычный файл (не ссылка, не FIFO/устройство), ≤ 256 КиБ (читается
-    не больше лимита + 1 байт), UTF-8, строгий JSON, проверка; документ целиком."""
+def read_bytes(path: str | Path, limit: int) -> bytes:
+    """Обычный файл (не ссылка, не FIFO/устройство) не больше `limit` байт (читается не больше
+    лимита + 1 байт)."""
     try:
-        data = read_regular(path, MAX_MANIFEST_BYTES)
+        return read_regular(path, limit)
     except NotRegularFileError:
         raise ManifestError("манифест должен быть обычным файлом") from None
     except FileTooLargeError:
-        raise ManifestError(f"файл больше {MAX_MANIFEST_BYTES} байт") from None
+        raise ManifestError(f"файл больше {limit} байт") from None
+
+
+def decode_json(data: bytes) -> Any:
+    """Строгий JSON в UTF-8."""
     try:
         text = data.decode("utf-8")
     except UnicodeDecodeError:
         raise ManifestError("файл не является JSON в UTF-8") from None
-    return validate(loads(text))
+    return loads(text)
+
+
+def read_json(path: str | Path, limit: int) -> Any:
+    return decode_json(read_bytes(path, limit))
+
+
+def read_document(path: str | Path) -> dict[str, Any]:
+    """Прочитать файл манифеста (≤ 256 КиБ) и проверить; документ целиком."""
+    return validate(read_json(path, MAX_MANIFEST_BYTES))
 
 
 def load_file(path: str | Path) -> StandManifest:

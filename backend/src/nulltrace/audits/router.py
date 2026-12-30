@@ -33,7 +33,10 @@ class ExecutorRouter:
             raise ValueError(f"unknown executor mode: {self.mode}")
 
     def foreign(self, target_type: TargetType) -> bool:
-        """Исполнитель этого типа цели не активен в текущем режиме: остановку не подтвердить."""
+        """Исполнитель этого типа цели не активен в текущем режиме: остановку не подтвердить.
+        У `EXTERNAL_SITE` исполнителя нет ни в одном режиме (T-036)."""
+        if target_type is TargetType.EXTERNAL_SITE:
+            return True
         if self.mode == "web":
             return target_type is TargetType.TRAINING_LAB
         if self.mode == "lab":
