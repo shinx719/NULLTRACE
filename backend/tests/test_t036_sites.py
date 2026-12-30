@@ -18,7 +18,9 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
-from nulltrace_webcore.manifest import ManifestError
+from nulltrace_webcore.manifest import MAX_MANIFEST_BYTES, ManifestError
+from nulltrace_webcore.originledger import LedgerError, LedgerReason, OriginLedger, TicketKind
+from nulltrace_webcore.permit import MAX_PERMIT_BYTES
 
 from nulltrace.audits.executor import ExecutionJob
 from nulltrace.audits.router import MODES, ExecutorRouter
@@ -192,6 +194,35 @@ def test_any_bad_file_refuses_startup(tmp_path: Path, bad: dict[str, Any]) -> No
     assert len(SiteRegistry.from_directory(write(tmp_path / "s", **good)).all()) == 1
     with pytest.raises(ManifestError):
         SiteRegistry.from_directory(write(tmp_path / "s", **bad))
+
+
+@pytest.mark.parametrize(
+    ("name", "limit"), [("permit", MAX_PERMIT_BYTES), ("shop", MAX_MANIFEST_BYTES)]
+)
+def test_file_size_limit_counts_actual_bytes(tmp_path: Path, name: str, limit: int) -> None:
+    """Предел каждого вида — по байтам файла, включая незначащие пробелы JSON."""
+    directory = write(tmp_path / "s", shop=SHOP, permit=permit_doc(SHOP))
+    path = directory / f"{name}.json"
+    path.write_bytes(path.read_bytes().ljust(limit))
+    registry = SiteRegistry.from_directory(directory)  # ровно предел
+    assert len(registry.permits_for(registry.site("shop"))) == 1
+    path.write_bytes(path.read_bytes() + b" ")
+    with pytest.raises(ManifestError, match=str(limit)):
+        SiteRegistry.from_directory(directory)
+
+
+def test_same_origin_under_two_sites_shares_budget(tmp_path: Path) -> None:
+    """Повтор источника допустим: бюджет считается по источнику, а не по `site_id`."""
+    other = site_doc("shop-2")
+    registry = SiteRegistry.from_directory(write(tmp_path / "s", a=SHOP, b=other))
+    first, second = registry.all()
+    assert first.origin == second.origin
+    ledger = OriginLedger(tmp_path / "ledger.json")
+    ledger.init(1_000_000)
+    ledger.reserve(first.host, TicketKind.CONTROL, 1_000_000)
+    with pytest.raises(LedgerError) as err:
+        ledger.reserve(second.host, TicketKind.CONTROL, 1_000_299)
+    assert err.value.reason is LedgerReason.TOO_SOON
 
 
 def test_missing_directory_refuses_startup(tmp_path: Path) -> None:

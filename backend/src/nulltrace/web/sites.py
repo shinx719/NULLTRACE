@@ -23,7 +23,7 @@ from pathlib import Path
 
 from nulltrace_webcore import permit as permits
 from nulltrace_webcore import site, siteplan
-from nulltrace_webcore.manifest import MAX_MANIFEST_BYTES, ManifestError, read_json
+from nulltrace_webcore.manifest import MAX_MANIFEST_BYTES, ManifestError, decode_json, read_bytes
 from nulltrace_webcore.permit import PermitState, SitePermit
 from nulltrace_webcore.site import SiteManifest
 from sqlalchemy import func, select, update
@@ -77,8 +77,12 @@ class SiteRegistry:
         sites: list[SiteManifest] = []
         found: list[SitePermit] = []
         for path in files:
-            doc = read_json(path, MAX_MANIFEST_BYTES)
+            data = read_bytes(path, MAX_MANIFEST_BYTES)
+            doc = decode_json(data)
             if isinstance(doc, dict) and doc.get("schema") == permits.SCHEMA:
+                # Вид файла виден только после разбора: предел — по тем же прочитанным байтам.
+                if len(data) > permits.MAX_PERMIT_BYTES:
+                    raise ManifestError(f"разрешение больше {permits.MAX_PERMIT_BYTES} байт")
                 found.append(permits.parse(doc))
             else:
                 sites.append(site.parse(doc))
