@@ -54,6 +54,7 @@ class FakeZap:
         self.down = False  # API недоступен
         self.fail_new_session = False  # новая сессия не очищает данные
         self.calls: list[str] = []
+        self.pages: list[tuple[str, int, int]] = []  # (вид, start, count) каждой страницы
         self.sessions = 0
 
     # --- API ----------------------------------------------------------------------------------
@@ -104,9 +105,13 @@ class FakeZap:
             self.queue = 0
             return {"Result": "OK"}
         if path in ("core/view/messages", "core/view/alerts"):
-            items = self.messages if path.endswith("messages") else self.alerts
+            kind = path.rsplit("/", 1)[1]
+            items = self.messages if kind == "messages" else self.alerts
             start, count = int(params["start"]), int(params["count"])
-            return {path.rsplit("/", 1)[1]: items[start : start + count]}
+            self.pages.append((kind, start, count))
+            # Нумерация ZAP 2.17.1 — с 1; start=0 равнозначен start=1 (E20, T-028; T-034).
+            first = max(start, 1) - 1
+            return {kind: items[first : first + count]}
         return {"code": "no_implementor"}
 
     # --- прокси -------------------------------------------------------------------------------
@@ -780,6 +785,125 @@ def test_false_positive_and_negative_cwe(fz: FakeZap) -> None:
     obs = analyzer.collect(ctx, [("GET", "/")])
     assert [f.rule_ref for f in obs.findings] == ["10021"]
     assert obs.findings[0].cwe is None
+
+
+# --- чтение страниц ZAP (Q13, T-034) --------------------------------------------------------------
+
+# 100 — особый случай: при чтении с 0 количество сходилось, а запись 100 терялась молча.
+PAGE_STARTS = {0: [], 1: [1], 49: [1], 50: [1], 51: [1, 51], 100: [1, 51], 101: [1, 51, 101]}
+
+
+def _paged(
+    fz: FakeZap, messages: int, alerts: int
+) -> tuple[ZapAnalyzer, zap_mod.AnalysisContext, list[tuple[str, str]]]:
+    """Сессия, где у каждого сообщения свой путь, а у каждой находки — своё правило."""
+    analyzer = ZapAnalyzer(fz, proxy_url="http://zap:8080", target_base=TARGET)
+    ctx = analyzer.prepare()
+    calls = [("GET", f"/p/{i}") for i in range(1, messages + 1)]
+    for method, path in calls:
+        fz.record(method, path, 200)
+    template = fz.alerts[0] if fz.alerts else {}
+    fz.alerts = [
+        {
+            **template,
+            "pluginId": str(20000 + i),
+            "alertRef": str(20000 + i),
+            "messageId": str(i % messages + 1),
+        }
+        for i in range(alerts)
+    ]
+    return analyzer, ctx, calls
+
+
+def _starts(fz: FakeZap, kind: str) -> list[int]:
+    assert all(count == zap_mod.PAGE_SIZE for _, _, count in fz.pages)
+    return [start for k, start, _ in fz.pages if k == kind]
+
+
+@pytest.mark.parametrize("n", PAGE_STARTS)
+def test_every_message_is_read_once(fz: FakeZap, n: int) -> None:
+    analyzer, ctx, calls = _paged(fz, n, 0)
+    obs = analyzer.collect(ctx, calls)
+    assert _starts(fz, "messages") == PAGE_STARTS[n] and _starts(fz, "alerts") == []
+    assert sorted(e.path for e in obs.endpoints) == sorted(path for _, path in calls)
+
+
+@pytest.mark.parametrize("n", PAGE_STARTS)
+def test_every_finding_is_read_once(fz: FakeZap, n: int) -> None:
+    analyzer, ctx, calls = _paged(fz, 1, n)
+    obs = analyzer.collect(ctx, calls)
+    assert _starts(fz, "alerts") == PAGE_STARTS[n]
+    # Совпадение списков исключает пропуск и повтор первой, последней и пограничных записей.
+    assert [f.plugin_id for f in obs.findings] == [20000 + i for i in range(n)]
+
+
+@pytest.mark.parametrize("kind", ["messages", "alerts"])
+@pytest.mark.parametrize("bad", [[], None, {}, "x"])
+def test_invalid_second_page_fails(fz: FakeZap, kind: str, bad: Any) -> None:
+    analyzer, ctx, calls = _paged(fz, 101, 101)
+    original = fz._handle
+
+    def handle(path: str, params: dict[str, str]) -> Any:
+        reply = original(path, params)
+        return {kind: bad} if path == f"core/view/{kind}" and params["start"] == "51" else reply
+
+    fz._handle = handle  # type: ignore[method-assign]
+    with pytest.raises(AnalyzerError, match="invalid page"):
+        analyzer.collect(ctx, calls)
+
+
+@pytest.mark.parametrize("kind", ["messages", "alerts"])
+@pytest.mark.parametrize("delta,error", [(1, "invalid page"), (-1, "count mismatch")])
+def test_page_total_must_match_exactly(fz: FakeZap, kind: str, delta: int, error: str) -> None:
+    """Записей меньше заявленного — пустая страница; больше — переполнение total."""
+    analyzer, ctx, calls = _paged(fz, 51, 51)
+    original = fz._handle
+    counter = {"messages": "numberOfMessages", "alerts": "numberOfAlerts"}[kind]
+
+    def handle(path: str, params: dict[str, str]) -> Any:
+        if path == f"core/view/{counter}":
+            return {counter: str(51 + delta)}
+        reply = original(path, params)
+        if delta < 0 and path == f"core/view/{kind}" and params["start"] == "1":
+            return {kind: reply[kind] + [getattr(fz, kind)[50]]}  # страница длиннее total
+        return reply
+
+    fz._handle = handle  # type: ignore[method-assign]
+    with pytest.raises(AnalyzerError, match=error):
+        analyzer.collect(ctx, calls)
+
+
+def test_repeated_message_on_page_boundary_fails(fz: FakeZap) -> None:
+    analyzer, ctx, calls = _paged(fz, 51, 0)
+    fz.messages[50] = dict(fz.messages[49])
+    with pytest.raises(AnalyzerError, match="message invalid"):
+        analyzer.collect(ctx, calls)
+
+
+def test_foreign_message_on_second_page_fails(fz: FakeZap) -> None:
+    analyzer, ctx, calls = _paged(fz, 51, 0)
+    with pytest.raises(AnalyzerError, match="traffic mismatch"):
+        analyzer.collect(ctx, calls[:50])
+
+
+@pytest.mark.parametrize("name,kind", [("MAX_ENDPOINTS", "messages"), ("MAX_FINDINGS", "alerts")])
+def test_limits_are_checked_before_paging(
+    fz: FakeZap, monkeypatch: pytest.MonkeyPatch, name: str, kind: str
+) -> None:
+    monkeypatch.setattr(zap_mod, name, 100)
+    analyzer, ctx, calls = _paged(fz, 101 if kind == "messages" else 1, 101)
+    with pytest.raises(LimitExceededError):
+        analyzer.collect(ctx, calls)
+    assert fz.pages == []
+
+
+def test_raw_budget_counts_every_page(fz: FakeZap) -> None:
+    analyzer, ctx, calls = _paged(fz, 101, 0)
+    first = len(json.dumps({"messages": fz.messages[:50]}))
+    ctx.budget.limit = first + 1  # первая страница помещается, вторая — нет
+    with pytest.raises(LimitExceededError):
+        analyzer.collect(ctx, calls)
+    assert _starts(fz, "messages") == [1, 51]
 
 
 # --- постраничная передача ----------------------------------------------------------------------

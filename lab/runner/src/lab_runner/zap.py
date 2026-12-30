@@ -359,17 +359,18 @@ class ZapAnalyzer:
         return Observations(endpoints, findings, ctx.budget.used)
 
     def _page(self, ctx: AnalysisContext, path: str, key: str, total: int) -> Iterable[Any]:
-        start = 0
-        while start < total:
+        done = 0
+        while done < total:
+            # `start` в ZAP API считается с 1 (E20; Q13, T-034): следующая непрочитанная — done + 1.
             reply = self._api.get(
-                path, {"start": str(start), "count": str(PAGE_SIZE)}, budget=ctx.budget
+                path, {"start": str(done + 1), "count": str(PAGE_SIZE)}, budget=ctx.budget
             )
             items = _field(reply, key)
             if not isinstance(items, list) or not items:
                 raise AnalyzerError("zap api invalid page")
             yield from items
-            start += len(items)
-        if start != total:
+            done += len(items)
+        if done != total:
             raise AnalyzerError("zap api count mismatch")
 
     def _endpoint(self, ctx: AnalysisContext, msg: Any) -> EndpointObs:
