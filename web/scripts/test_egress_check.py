@@ -51,22 +51,58 @@ class Parts(unittest.TestCase):
 
 
 class Unlink(unittest.TestCase):
-    """Удаляется только интерфейс с известным стенду именем и индексом."""
+    """Удаляется только интерфейс, у которого известны и совпали имя, индекс и мост."""
 
-    def test_identity(self) -> None:
-        stand = mock.Mock(links={"nxaa": 7, "nxbb": None}, bridge="br-own")
+    def attempt(self, known: int | None, index: int, master: str | None) -> bool:
+        stand = mock.Mock(links={"nxaa": known}, bridge="br-own")
         with (
             mock.patch.object(ec.eh, "run") as run,
-            mock.patch.object(ec, "index_of", return_value=8),
+            mock.patch.object(ec.eh, "index_of", return_value=index),
+            mock.patch.object(ec.eh, "master_of", return_value=master),
         ):
-            with self.assertRaises(RuntimeError):
-                ec.Stand.unlink(stand, "nxaa")
-            with self.assertRaises(KeyError):
-                ec.Stand.unlink(stand, "eth0")
-            run.assert_not_called()
-            stand.links["nxaa"] = 8
-            ec.Stand.unlink(stand, "nxaa")
+            try:
+                ec.Stand.remove_link(stand, "nxaa")
+            except RuntimeError:
+                run.assert_not_called()
+                return False
             run.assert_called_once_with("ip", "link", "delete", "nxaa")
+            return True
+
+    def test_identity(self) -> None:
+        self.assertTrue(self.attempt(7, 7, "br-own"))
+        self.assertFalse(self.attempt(None, 7, "br-own"))  # открытие оборвалось до записи индекса
+        self.assertFalse(self.attempt(7, 8, "br-own"))
+        self.assertFalse(self.attempt(7, 7, None))
+        self.assertFalse(self.attempt(7, 7, "br-other"))
+        with self.assertRaises(KeyError):
+            ec.Stand.remove_link(mock.Mock(links={}), "eth0")
+
+
+class Halt(unittest.TestCase):
+    """Первое отличие запрещает все дальнейшие изменяющие шаги."""
+
+    def test_nothing_runs_after_a_difference(self) -> None:
+        stand = ec.Stand.__new__(ec.Stand)
+        stand.stopped, stand.before, stand.built, stand.own = False, {}, None, None
+        stand.names, stand.save = mock.Mock(), mock.Mock()
+        with (
+            mock.patch.object(ec, "docker") as docker,
+            mock.patch.object(ec.es, "collect", return_value={}),
+            mock.patch.object(ec.es, "differences", side_effect=[[], ["sysctl: x"]]) as compare,
+        ):
+            stand.act("kill", BOX)
+            with self.assertRaises(ec.HostChangedError):
+                stand.act("start", BOX)
+            self.assertEqual((docker.call_count, compare.call_count), (2, 2))
+            for step in (
+                lambda: stand.act("start", BOX),
+                lambda: stand.container("--network", "none", "x"),
+                lambda: stand.net("x", "10.0.0.0/28", "10.0.0.1"),
+                lambda: ec.raw_link(stand, BOX, ""),
+            ):
+                with self.assertRaises(ec.HostChangedError):
+                    step()
+            self.assertEqual(docker.call_count, 2)
 
 
 def exit_for(port: int = 443) -> eh.Exit:
@@ -108,6 +144,22 @@ class Library(unittest.TestCase):
             self.assertIsNone(other.poll())
         finally:
             other.communicate()
+
+    def test_partly_created_link_is_left_in_place(self) -> None:
+        out = exit_for()
+        with (
+            mock.patch.object(eh, "run") as run,
+            mock.patch.object(eh.os.path, "lexists", return_value=True),
+            mock.patch.object(eh, "index_of", return_value=7),
+        ):
+            for index in (None, 8):  # команда оборвалась до записи индекса; имя занял другой
+                out.index = index
+                with self.assertRaisesRegex(eh.EgressError, "не доказано"):
+                    out.remove_link()
+            run.assert_not_called()
+            out.index = 7
+            out.remove_link()
+            run.assert_called_once()
 
     def test_unknown_stop_error_is_not_hidden(self) -> None:
         out = exit_for()

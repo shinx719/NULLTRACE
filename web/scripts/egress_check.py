@@ -152,7 +152,11 @@ class Stand:
     метка со случайным значением находит и то, что было создано оборванной командой."""
 
     def __init__(self, before: es.Snapshot, out: Path) -> None:
-        self.before, self.out, self.salt = before, out, secrets.token_bytes(32)
+        self.before, self.out = before, out
+        self.names = es.Publisher(secrets.token_bytes(32), self.mine)
+        self.names.learn(before)
+        self.built: es.Snapshot | None = None
+        self.stopped = False
         self.own = es.Own()
         self.id = "nt037-" + secrets.token_hex(8)
         self.prefix = "nx" + secrets.token_hex(2)
@@ -176,31 +180,37 @@ class Stand:
     # Контроль машины
 
     def check(self, where: str, keep: bool = False) -> None:
+        """После КАЖДОГО изменяющего шага. Отличие запрещает все дальнейшие шаги, кроме уборки."""
         now = es.collect()
+        self.names.learn(now)
         found = es.differences(self.before, now, self.own)
+        found += es.reordered(self.built, now) if self.built else []
         if keep or found:
             self.save(where, now)
         if found:
-            raise HostChangedError(
-                f"{where}: необъяснённых отличий {len(found)}; " + self.hide(found[:20])
-            )
+            self.stopped = True
+            raise HostChangedError(f"{where}: {len(found)}; " + "; ".join(found[:20]))
 
-    def names(self) -> set[str]:
+    def act(self, *args: str) -> str:
+        """Команда Docker, которая что-то меняет, и сверка сразу после неё."""
+        self.go()
+        done = docker(*args)
+        self.check(f"docker {args[0]}")
+        return done
+
+    def go(self) -> None:
+        if self.stopped:
+            raise HostChangedError("стенд остановлен: новые шаги запрещены")
+
+    def mine(self) -> set[str]:
         nets = {x for n in self.nets for x in (n, f"{self.id}-out", f"{self.id}-site")}
-        return {*nets, *self.made, *self.own.interfaces, GATEWAY, EGRESS}
+        return {*nets, *self.made, *self.links, *self.own.interfaces, self.id, GATEWAY, EGRESS}
 
     def save(self, where: str, snapshot: es.Snapshot) -> None:
         self.shots += 1
         head = {"шаг": where, "снят": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
-        text = json.dumps(
-            head | es.publish(snapshot, self.salt, self.names()), ensure_ascii=False, indent=1
-        )
+        text = json.dumps(head | self.names.publish(snapshot), ensure_ascii=False, indent=1)
         (self.out / f"host-{self.shots:03}.json").write_text(text, encoding="utf-8")
-
-    def hide(self, lines: list[str]) -> str:
-        """Отличия в журнал задания идут с псевдонимами; полные строки - в снимке, тоже с
-        псевдонимами."""
-        return "; ".join(es.alias_lines(lines, self.before, self.salt, self.names()))
 
     # Создание
 
@@ -210,9 +220,10 @@ class Stand:
         self.sockets.chmod(0o777)
         self.bridge = self.net("out", "10.239.100.0/28", GATEWAY)
         Path(f"/proc/sys/net/ipv6/conf/{self.bridge}/disable_ipv6").write_text("0")
+        self.check("IPv6 на своём мосту")
         for address in (f"{LOCAL6}/64", f"{ULA6}/64", f"{GLOBAL6}/128"):
             eh.run("ip", "addr", "add", address, "dev", self.bridge, "nodad")
-        self.check("адреса IPv6 на своём мосту")
+            self.check("адрес IPv6 на своём мосту")
         mode = "com.docker.network.bridge.gateway_mode_ipv4=routed"
         self.net("site", "203.0.113.0/28", "203.0.113.1", "-o", mode)
         self.nodes = [self.node(ip) for ip in (SITE, OTHER)]
@@ -232,6 +243,8 @@ class Stand:
         time.sleep(1.5)
         need(all(p.poll() is None for p in self.procs), "канарейка хоста не запустилась")
         self.check("стенд собран", keep=True)
+        self.built = es.collect()
+        self.check("правила после сборки")
 
     def start(self, *args: str, **options) -> subprocess.Popen:
         proc = subprocess.Popen([sys.executable, "-I", *args], **options)
@@ -239,6 +252,7 @@ class Stand:
         return proc
 
     def net(self, name: str, subnet: str, gateway: str, *args: str) -> str:
+        self.go()
         made = docker(
             "network", "create", "--label", f"{LABEL}={self.id}", "--subnet", subnet,
             "--gateway", gateway, *args, f"{self.id}-{name}",
@@ -246,33 +260,34 @@ class Stand:
         self.nets.append(made)
         self.own.networks.add(made)
         bridge = "br-" + made[:12]
-        self.own.interfaces[bridge] = index_of(bridge)
+        self.own.interfaces[bridge] = eh.index_of(bridge)
         self.own.addresses |= {subnet, f"{gateway}/32"}
         self.check(f"сеть {name}", keep=True)
         return bridge
 
     def container(self, *args: str) -> str:
+        self.go()
         made = docker("create", "--label", f"{LABEL}={self.id}", *HARD, *args)
         self.made.append(made)
         self.own.containers.add(made)
+        self.check("docker create")
         docker("start", made)
+        if args[:2] != ("--network", "none"):  # veth создаёт Docker: имя и индекс - от ядра
+            pid = docker("inspect", "-f", "{{.State.Pid}}", made)
+            ns = ("nsenter", f"--net=/proc/{pid}/ns/net")
+            index = json.loads(eh.run(*ns, "ip", "-j", "link", "show", "eth0"))[0]["link_index"]
+            self.own.interfaces[socket.if_indextoname(index)] = index
+        self.check("docker start")
         return made
 
     def node(self, ip: str) -> str:
-        made = self.container(
+        self.own.addresses.add(f"{ip}/32")
+        return self.container(
             "--network", f"{self.id}-site", "--ip", ip, "-p", "443", "-p", "8443", "-p", "5353/udp",
             "--sysctl", "net.ipv4.ip_unprivileged_port_start=0",
             "-v", f"{LAB}/lab/node.py:/node.py:ro", IMAGE,
             "python", "-I", "/node.py", "0.0.0.0", "443", "8443",
         )  # fmt: skip
-        pid = docker("inspect", "-f", "{{.State.Pid}}", made)
-        inner = eh.run("nsenter", f"--net=/proc/{pid}/ns/net", "ip", "-j", "link", "show", "eth0")
-        index = json.loads(inner)[0]["link_index"]
-        veth = next(n for i, n in socket.if_nameindex() if i == index)
-        self.own.interfaces[veth] = index
-        self.own.addresses.add(f"{ip}/32")
-        self.check(f"узел {ip}")
-        return made
 
     def adopt(self, watcher: "Observer") -> str:
         """Линк, созданный наблюдателем: имя и индекс - из его журнала. Машина сверяется при
@@ -284,14 +299,21 @@ class Stand:
         return name
 
     def unlink(self, name: str) -> None:
-        """Удаляет только свой интерфейс: имя, индекс и мост обязаны совпасть."""
+        self.remove_link(name)
+        self.check("линк удалён")
+
+    def remove_link(self, name: str) -> None:
+        """Удаляет только доказанно свой интерфейс: известны и совпали имя, индекс и мост. Запись о
+        намерении создать линк ничего не доказывает: такой интерфейс остаётся как остаток."""
         known = self.links[name]
-        if known is not None and index_of(name) != known:
-            raise RuntimeError(f"{name}: индекс не тот, что был при создании")
-        master = Path(f"/sys/class/net/{name}/master")
-        if master.exists() and master.resolve().name != self.bridge:
-            raise RuntimeError(f"{name}: подключён к чужому мосту")
+        if known is None:
+            raise RuntimeError(f"{name}: индекс неизвестен, не удаляю")
+        if eh.index_of(name) != known:
+            raise RuntimeError(f"{name}: индекс не тот, что был при создании, не удаляю")
+        if eh.master_of(name) != self.bridge:
+            raise RuntimeError(f"{name}: не на своём мосту, не удаляю")
         eh.run("ip", "link", "delete", name)
+        self.own.interfaces.pop(name, None)
 
     def serve_state(self) -> None:
         while True:
@@ -349,7 +371,6 @@ class Stand:
             "-e", "PYTHONDONTWRITEBYTECODE=1", IMAGE, "sleep", "9999",
         )  # fmt: skip
         name = raw_link(self, box, "", v6=True)
-        self.check("линк контроля")
         targets = json.dumps(self.targets)
         reach = json.loads(
             docker("exec", box, "python", "/e/lab/hostile.py", "once", SITE, targets)
@@ -383,6 +404,10 @@ class Stand:
     def drop(self, container: str) -> None:
         if container not in self.made:
             return  # уже удалён самим испытанием
+        self.remove(container)
+        self.check("docker rm")
+
+    def remove(self, container: str) -> None:
         label = docker("inspect", "-f", f'{{{{index .Config.Labels "{LABEL}"}}}}', container)
         if label != self.id:
             raise RuntimeError("контейнер без метки стенда")
@@ -405,6 +430,7 @@ class Stand:
                 action(*args)
             except Exception as error:
                 problems.append(f"уборка, {what}: {type(error).__name__}: {error}")
+                self.stopped = True
 
         def links() -> None:
             for path in self.dir.glob("*.jsonl"):
@@ -419,7 +445,7 @@ class Stand:
                             ]
             for name in self.links:
                 if os.path.lexists(f"/sys/class/net/{name}"):
-                    step(f"линк {name}", self.unlink, name)
+                    step(f"линк {name}", self.remove_link, name)
 
         for proc in self.procs:
             step("процесс", proc.kill)
@@ -430,7 +456,10 @@ class Stand:
             """Сырые журналы и записи ядра: только вымышленные адреса и случайные номера стенда."""
             (self.out / "observers").mkdir()
             for path in (*self.dir.glob("*.jsonl"), *self.dir.glob("*.result")):
-                shutil.copyfile(path, self.out / "observers" / path.name)
+                lines = path.read_text(encoding="utf-8").splitlines()
+                items = [self.names.tree(json.loads(x)) for x in lines if x.endswith("}")]
+                text = "".join(json.dumps(x, ensure_ascii=False) + "\n" for x in items)
+                (self.out / "observers" / path.name).write_text(text, encoding="utf-8")
 
         step("сырые данные", keep)
 
@@ -438,7 +467,7 @@ class Stand:
             boxes, nets = self.marked()
             self.made = [*dict.fromkeys(self.made + boxes)]
             for box in list(self.made):
-                step("контейнер", self.drop, box)
+                step("контейнер", self.remove, box)
             for net in dict.fromkeys(self.nets + nets):
                 step("сеть", docker, "network", "rm", net)
             left = [*self.marked()[0], *self.marked()[1]]
@@ -451,20 +480,14 @@ class Stand:
         step("каталог", shutil.rmtree, self.dir)
 
         def final() -> None:
-            self.own, names = es.Own(), self.own  # теперь объяснять нечем: своего больше нет
             now = es.collect()
-            found = es.differences(self.before, now, self.own)
-            self.own = names
+            found = es.differences(self.before, now, es.Own())  # своего больше нет
             self.save("после уборки", now)
             if found:
-                problems.append(f"после уборки отличий {len(found)}: " + self.hide(found[:20]))
+                problems.append(f"после уборки отличий {len(found)}: " + "; ".join(found[:20]))
 
         step("сверка", final)
         return problems
-
-
-def index_of(name: str) -> int:
-    return int(Path(f"/sys/class/net/{name}/ifindex").read_text())
 
 
 # --- Процесс наблюдателя
@@ -675,6 +698,7 @@ def t_kill(stand: Stand) -> float:
     need(not second.opened(), "открытие поверх остатков")
     need("остатки" in second.wait()["error"], "остатки не названы")
     need(eh.cleanup(stand.area(egress)) == [name], "уборка не удалила свой линк")
+    stand.check("линк убран")
     finish(stand, egress)
     return last - renewed
 
@@ -707,6 +731,7 @@ def t_end(stand: Stand, kind: str = "") -> float:
         watcher.proc.kill()
         watcher.proc.wait()
         eh.cleanup(stand.area(egress))
+        stand.check("линк убран")
     else:
         watcher.wait()
     finish(stand, egress)
@@ -748,27 +773,20 @@ def recycle(name: str, how: str):
         target = egress if name == "egress" else w.stand.companions[name]
         at = eh.boottime()
         if how == "kill":
-            docker("kill", target)
+            w.stand.act("kill", target)
         elif how == "restart":
-            docker("restart", "-t", "0", target)
+            w.stand.act("restart", "-t", "0", target)
         else:
-            docker("rm", "-f", target)
-            w.stand.made.remove(target)
+            w.stand.drop(target)
         return at
 
     trial = by_event(event)
 
     def wrapped(stand: Stand) -> float:
-        try:
-            value = trial(stand)
-        finally:
-            if name != "egress":
-                old = stand.companions[name]
-                if old in stand.made:
-                    stand.drop(old)
-                stand.companions[name] = stand.container(
-                    "--network", "none", IMAGE, "sleep", "9999"
-                )
+        value = trial(stand)
+        if name != "egress":
+            stand.drop(stand.companions[name])
+            stand.companions[name] = stand.container("--network", "none", IMAGE, "sleep", "9999")
         return value
 
     return wrapped
@@ -783,8 +801,8 @@ def spoil_journal(w: Observer, _: str) -> None:
     os.truncate(path, path.stat().st_size - 5)
 
 
-def pause_egress(_: Observer, egress: str) -> None:
-    docker("pause", egress)
+def pause_egress(w: Observer, egress: str) -> None:
+    w.stand.act("pause", egress)
 
 
 def t_restarts(stand: Stand) -> None:
@@ -796,10 +814,10 @@ def t_restarts(stand: Stand) -> None:
         name = stand.adopt(watcher)
         time.sleep(0.5)
         if i % 2:
-            docker("restart", "-t", "0", egress)
+            stand.act("restart", "-t", "0", egress)
         else:
-            docker("kill", egress)
-            docker("start", egress)
+            stand.act("kill", egress)
+            stand.act("start", egress)
         need(names_inside(egress) == "lo", "у нового экземпляра есть линк")
         result = watcher.wait()
         need(result["closed"] and not result["closed"]["residue"], f"закрытие: {result['closed']}")
@@ -808,7 +826,7 @@ def t_restarts(stand: Stand) -> None:
         time.sleep(0.3)
         need(link_of(name)["n"] == count, "трафик нового экземпляра")
         if docker("inspect", "-f", "{{.State.Running}}", egress) != "true":
-            docker("start", egress)
+            stand.act("start", egress)
     finish(stand, egress)
 
 
@@ -882,7 +900,7 @@ def t_ticket(stand: Stand) -> None:
         need(not watcher.wait()["closed"]["residue"], f"{state}: остатки")
         stand.state = saved
         docker("wait", egress)  # наблюдатель завершил процесс сам, Docker узнаёт об этом позже
-        docker("start", egress)
+        stand.act("start", egress)
     watcher = Observer(stand, egress, seconds=0.05)
     need(not watcher.opened(), "просроченный билет открыл выход")
     watcher.wait()
@@ -909,6 +927,7 @@ def t_no_link(stand: Stand) -> None:
 def raw_link(stand: Stand, container: str, rules: str, v6: bool = False) -> str:
     """Линк в обход рабочего кода: только контроль метода и ослабленный барьер на изолированном
     стенде."""
+    stand.go()
     name = stand.prefix + secrets.token_hex(4)
     pid = docker("inspect", "-f", "{{.State.Pid}}", container)
     ns = ("nsenter", f"--net=/proc/{pid}/ns/net")
@@ -916,8 +935,11 @@ def raw_link(stand: Stand, container: str, rules: str, v6: bool = False) -> str:
         eh.run(*ns, "nft", "-f", "-", text=rules)
     stand.links[name] = None
     eh.run("ip", "link", "add", name, "type", "veth", "peer", "name", "out0", "netns", pid)
-    stand.links[name] = stand.own.interfaces[name] = index_of(name)
-    eh.run("ip", "link", "set", name, "master", stand.bridge, "up")
+    stand.links[name] = stand.own.interfaces[name] = eh.index_of(name)
+    stand.check("линк создан")
+    eh.run("ip", "link", "set", name, "master", stand.bridge)
+    stand.check("линк на своём мосту")
+    eh.run("ip", "link", "set", name, "up")
     batch = f"addr add {LINK} dev out0\n"
     if v6:  # link-local, ULA и глобальный адрес через маршрут по умолчанию
         eh.run(*ns, "sysctl", "-qw", "net.ipv6.conf.out0.disable_ipv6=0")
@@ -925,6 +947,7 @@ def raw_link(stand: Stand, container: str, rules: str, v6: bool = False) -> str:
     batch += f"link set out0 up\nroute add default via {GATEWAY}\n"
     batch += f"route add default via {ULA6} dev out0\n" if v6 else ""
     eh.run(*ns, "ip", "-batch", "-", text=batch)
+    stand.check("линк включён")
     return name
 
 
@@ -1179,9 +1202,15 @@ def main() -> int:
     tests = chosen(args)
     results: dict[str, list] = {n: [] for n, *_ in tests}
     failures: list[str] = []
-    before = es.collect()
-    time.sleep(3)
-    if es.differences(before, es.collect(), es.Own()):
+    try:
+        before = es.collect()
+        time.sleep(3)
+        moving = es.differences(before, es.collect(), es.Own())
+    except Exception as error:
+        text = es.Publisher(secrets.token_bytes(32)).words(f"{type(error).__name__}: {error}")
+        print("ОТКАЗ НАЧИНАТЬ: снимок не получен:", text, file=sys.stderr)
+        return 2
+    if moving:
         print(
             "ОТКАЗ НАЧИНАТЬ: машина ещё меняется, исходный снимок недействителен", file=sys.stderr
         )
@@ -1203,6 +1232,8 @@ def main() -> int:
         failures.append(f"{current}: {type(error).__name__} (строка {where}): {error}")
     finally:
         failures += stand.close()
+    # Имена объектов, появившихся во время работы, здесь уже известны: чистим весь текст сразу.
+    failures = [stand.names.words(x) for x in failures]
     for name, _, count in tests:
         values = [v for v in results[name] if v is not None]
         timing = f", максимум {max(values):+.3f} с, минимум {min(values):+.3f} с" if values else ""

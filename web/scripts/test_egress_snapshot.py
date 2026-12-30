@@ -1,10 +1,12 @@
 """Сверка снимков хоста T-037: чистые функции. Запуск: python3 <файл>."""
 
 import copy
+import ipaddress
 import json
+import random
 import unittest
 
-from egress_snapshot import Own, differences, iptables, nft_objects, publish
+from egress_snapshot import Own, Publisher, differences, iptables, nft_objects, reordered
 
 NET, BOX, ALIEN = "a" * 64, "b" * 64, "c" * 64
 BRIDGE, VETH, LINK = "br-aaaaaaaaaaaa", "veth1234567", "nx00aabbccdd"
@@ -15,6 +17,16 @@ def link(name: str, index: int, master: str | None = None) -> str:
     return json.dumps({"name": name, "index": index, "master": master})
 
 
+def nft_rule(interface: str, address: str | None = None, table: str = "filter") -> str:
+    def match(key: str, field: str, right: str) -> dict:
+        return {"match": {"left": {key: {"key": field, "field": field}}, "right": right}}
+
+    expr = [match("meta", "iifname", interface)]
+    expr += [match("payload", "daddr", address)] if address else []
+    body = {"family": "ip", "table": table, "chain": "DOCKER", "expr": expr}
+    return "rule " + json.dumps(body)
+
+
 BASE = {
     "машина": ["boot_id 11111111-2222-3333-4444-555555555555", "демон DAEMON-1"],
     "sysctl": ["ipv6/conf/all/forwarding = 0", "ipv4/ip_forward = 1"],
@@ -22,10 +34,11 @@ BASE = {
         "filter: таблица",
         "filter: :FORWARD DROP",
         "filter: -A DOCKER -i docker0 -j DROP",
+        "filter: -A DOCKER -i eth0 -j ACCEPT",
     ],
     "ip6tables": ["filter: таблица", "filter: :FORWARD ACCEPT"],
     "nft: таблицы и цепочки": ['table {"family": "ip", "name": "filter"}'],
-    "nft: остальное": [],
+    "nft: правила": [nft_rule("docker0"), nft_rule("eth0")],
     "маршруты IPv4": ["default via 172.20.0.1 dev eth0", "172.17.0.0/16 dev docker0"],
     "маршруты IPv6": ["fe80::/64 dev eth0"],
     "правила маршрутизации": ["0: from all lookup local"],
@@ -42,6 +55,7 @@ GOOD = {
         f"filter: -A DOCKER -d 203.0.113.4/32 ! -i {BRIDGE} -o {BRIDGE} -p tcp -j ACCEPT",
         f"nat: -A POSTROUTING -s 10.239.100.0/28 ! -o {BRIDGE} -j MASQUERADE",
     ],
+    "nft: правила": [nft_rule(BRIDGE), nft_rule(BRIDGE, "203.0.113.4")],
     "маршруты IPv4": [f"10.239.100.0/28 dev {BRIDGE} proto kernel scope link"],
     "маршруты IPv6": [f"fe80::/64 dev {VETH} proto kernel metric 256"],
     "адреса": [f"{BRIDGE} 10.239.100.1/28 global"],
@@ -104,7 +118,10 @@ class Differences(unittest.TestCase):
             ("сети Docker", f"{'d' * 64} nt037-out bridge"),
             ("контейнеры", f"{'d' * 64} nt037-site running python"),
             ("nft: таблицы и цепочки", "table {}"),
-            ("nft: остальное", "rule {}"),
+            ("nft: правила", nft_rule("docker0", "172.17.0.8")),
+            ("nft: правила", nft_rule(BRIDGE, "172.17.0.9")),
+            ("nft: правила", nft_rule(BRIDGE, table="foreign")),
+            ("nft: правила", 'set {"family": "ip", "table": "filter", "name": "x"}'),
             ("правила маршрутизации", "1: from all lookup 9"),
             ("модули", "ip6table_raw"),
             ("машина", "boot_id 0"),
@@ -123,6 +140,27 @@ class Differences(unittest.TestCase):
     def test_repeated_line_counts(self) -> None:
         line = BASE["iptables"][2]
         self.assertTrue(differences(BASE, plus({"iptables": [line]}), OWN))
+
+    def test_order_of_rules_matters(self) -> None:
+        for section in ("iptables", "nft: правила"):
+            extra, base = GOOD[section], BASE[section]
+            for rules in ([*extra, *base], [*base, *extra]):
+                now = copy.deepcopy(BASE)
+                now[section] = rules
+                with self.subTest(section):
+                    self.assertEqual(differences(BASE, now, OWN), [])
+                    now[section] = rules[::-1]
+                    self.assertEqual(len(differences(BASE, now, OWN)), 1)
+            now = copy.deepcopy(BASE)
+            now[section] = [*base[:-2], base[-1], base[-2]]
+            self.assertEqual(len(differences(BASE, now, Own())), 1)
+
+    def test_own_rules_are_frozen_after_build(self) -> None:
+        built, now = plus(GOOD), plus(GOOD)
+        self.assertEqual(reordered(built, now), [])
+        now["iptables"][-1], now["iptables"][-2] = now["iptables"][-2], now["iptables"][-1]
+        self.assertEqual(differences(BASE, now, OWN), [])  # всё своё, но переставлено
+        self.assertEqual(len(reordered(built, now)), 1)
 
     def test_missing_section(self) -> None:
         now = copy.deepcopy(BASE)
@@ -151,24 +189,79 @@ class Reading(unittest.TestCase):
 
         self.assertEqual(nft_objects(text("drop", 1)), nft_objects(text("drop", 2)))
         self.assertNotEqual(nft_objects(text("drop", 1)), nft_objects(text("accept", 1)))
-        self.assertEqual(len(nft_objects(text("drop", 1, "filter"))[1]), 1)
+        native = {"rule": {"family": "ip", "table": "filter", "expr": [{"accept": None}]}}
+        self.assertEqual(len(nft_objects(json.dumps({"nftables": [native]}))[1]), 1)
+
+
+def publisher(*seen: dict, salt: bytes = b"salt", keep: tuple[str, ...] = ()) -> Publisher:
+    out = Publisher(salt, lambda: set(keep))
+    for snapshot in seen:
+        out.learn(snapshot)
+    return out
 
 
 class Publish(unittest.TestCase):
     def test_foreign_names_are_hidden_and_stable(self) -> None:
-        one = publish(plus(GOOD), b"salt", keep={LINK, BRIDGE})
+        one = publisher(keep=(LINK, BRIDGE)).publish(plus(GOOD))
         text = json.dumps(one, ensure_ascii=False)
         for secret in ("shop", ALIEN, "vethalien01", "172.20.", "11111111-2222", "DAEMON-1"):
             self.assertNotIn(secret, text)
         for kept in ("ipv6/conf/all/forwarding = 0", ":FORWARD DROP", LINK, BRIDGE, "docker0"):
             self.assertIn(kept, text)
-        self.assertEqual(one, publish(plus(GOOD), b"salt", keep={LINK, BRIDGE}))
-        self.assertNotEqual(one, publish(plus(GOOD), b"other", keep={LINK, BRIDGE}))
+        self.assertEqual(one, publisher(keep=(LINK, BRIDGE)).publish(plus(GOOD)))
+        self.assertNotEqual(one, publisher(salt=b"x", keep=(LINK, BRIDGE)).publish(plus(GOOD)))
 
     def test_a_change_survives_publication(self) -> None:
         now = plus({"маршруты IPv6": ["fe80::/64 dev vethalien01"]})
-        a, b = (publish(x, b"s") for x in (BASE, now))
+        a, b = (publisher().publish(x) for x in (BASE, now))
         self.assertEqual(len(differences(a, b, Own())), 1)
+
+    def test_every_form_of_address(self) -> None:
+        rng = random.Random(37)  # noqa: S311 - воспроизводимые данные, не секрет
+        forms = ["fe80::1", "fd00::", "2a01:4f8::1", "1::", "::ffff:10.1.2.3", "10.1.2.3"]
+        for _ in range(300):
+            groups = [rng.choice((0, 0, rng.randrange(1, 65536))) for _ in range(7)]
+            number = sum(g << 16 * i for i, g in enumerate(groups)) | 0xFD00 << 112
+            value = ipaddress.IPv6Address(number)
+            forms += [value.compressed, value.exploded, value.compressed.upper()]
+        clean = publisher().clean
+        for form in forms:
+            for line in ("{}/64 dev x", "src={},", "[{}]:443", '"{}"', "a: {}", "via {}"):
+                self.assertNotIn(form, clean(line.format(form)))
+        self.assertNotIn("10.1.2.3", clean("10.1.2.3:443 a:10.1.2.3 10.1.2.3-10.1.2.9"))
+        self.assertNotIn("0a:1b", clean("lladdr 0a:1b:2c:3d:4e:5f"))
+        for plain in ("tcp_mem = 1 2 3", "filter: :INPUT ACCEPT", "127.0.0.1", "::1", "ff02::1"):
+            self.assertEqual(clean(plain), plain)
+
+    def test_names_first_seen_later(self) -> None:
+        note = 'filter: -A INPUT -m comment --comment "to bob"'
+        late = plus(
+            {
+                "контейнеры": [f"{'e' * 64} payroll-db exited acme/payroll:7"],
+                "интерфейсы": [link("wg-acme", 40)],
+                "iptables": ["filter: :ACME-CHAIN -", note],
+            }
+        )
+        text = f"payroll-db {'e' * 64} acme/payroll:7 wg-acme ACME-CHAIN {note}"
+        cleaned = publisher(BASE, late).clean(text)
+        for secret in ("payroll", "acme", "ACME", "eeee", "bob"):
+            self.assertNotIn(secret, cleaned)
+
+    def test_error_text_keeps_only_known_words(self) -> None:
+        """Объекта нет ни в одном снимке: имя известно только из вывода чужой программы."""
+        out = publisher(BASE, keep=(LINK,)).words(
+            "docker rm: Error response from daemon: container bob-laptop.lan is in use by alice; "
+            f"{LINK} 192.168.7.9 fd12::9 {'f' * 12} /home/alice/x sha256:{'1' * 64} порт 443"
+        )
+        for secret in ("bob", "alice", "192.168", "fd12", "ffff", "home", "1111"):
+            self.assertNotIn(secret, out)
+        for kept in ("docker rm: Error response from daemon: container", LINK, "порт 443"):
+            self.assertIn(kept, out)
+
+    def test_nested_values(self) -> None:
+        out = publisher().tree({"why": "адрес 10.1.2.3", "n": 1, "list": [["alice", None]]})
+        self.assertNotRegex(json.dumps(out), "10.1.2.3|alice")
+        self.assertEqual(out["n"], 1)
 
 
 if __name__ == "__main__":

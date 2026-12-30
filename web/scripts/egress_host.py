@@ -232,6 +232,19 @@ def leftovers(prefix: str, sessions: Path, network: str) -> list[str]:
     return found
 
 
+def bridge_of(network: str) -> str:
+    return "br-" + docker("GET", f"/networks/{network}", 2)["Id"][:12]
+
+
+def index_of(link: str) -> int:
+    return int(Path(f"/sys/class/net/{link}/ifindex").read_text())
+
+
+def master_of(link: str) -> str | None:
+    path = Path(f"/sys/class/net/{link}/master")
+    return path.resolve().name if path.exists() else None
+
+
 def holders(inode: int) -> list[str]:
     """Кто ещё удерживает сетевое пространство: процессы и открытые дескрипторы."""
     found = []
@@ -319,6 +332,7 @@ class Exit:
         self.closed: dict[str, Any] | None = None
         self.renewals: list[float] = []  # время ПЕРЕД командой продления
         self.leased = self.linked = False
+        self.index: int | None = None  # ifindex линка: вместе с именем доказывает, что он свой
         self.loaded = ""  # правила и билет: то, что обязано быть в ядре, кроме аренды
         self.path = area.run_dir / f"{ticket.id}.jsonl"
 
@@ -457,7 +471,7 @@ class Exit:
         правил не выполняется."""
         if not getattr(self, "verified", False):
             raise EgressError("правила не сверены: линк не создаётся")
-        bridge = "br-" + docker("GET", f"/networks/{self.area.network}", 2)["Id"][:12]
+        bridge = bridge_of(self.area.network)
         peer = f"/proc/self/fd/{self.ns}"
         ip = ("ip", "link")
         self.linked = True  # до команды: оборванная команда могла успеть создать интерфейс
@@ -474,7 +488,8 @@ class Exit:
             peer,
             fds=(self.ns,),
         )
-        self.note("created", index=int(Path(f"/sys/class/net/{self.name}/ifindex").read_text()))
+        self.index = index_of(self.name)
+        self.note("created", index=self.index)
         run(*ip, "set", self.name, "master", bridge)
         mac = Path(f"/sys/class/net/{bridge}/address").read_text().strip()
         batch = (
@@ -624,6 +639,8 @@ class Exit:
     def remove_link(self) -> None:
         if not os.path.lexists(f"/sys/class/net/{self.name}"):
             return  # исчез вместе с пространством остановленного контейнера
+        if self.index is None or index_of(self.name) != self.index:
+            raise EgressError(f"{self.name}: не доказано, что линк создан этим билетом")
         try:
             run("ip", "link", "delete", self.name)
         except EgressError:
@@ -669,6 +686,7 @@ def cleanup(area: Area) -> list[str]:
         except OSError:
             raise EgressError("выход держит работающий наблюдатель") from None
         done = []
+        bridge = bridge_of(area.network)
         for path in sorted(area.run_dir.glob("*.jsonl")):
             text = path.read_text(encoding="utf-8")
             if '"ev": "closed"' in text:
@@ -678,8 +696,8 @@ def cleanup(area: Area) -> list[str]:
             if not re.fullmatch(re.escape(area.prefix) + r"[0-9a-f]{8}", link):
                 raise EgressError("имя линка в журнале не похоже на своё")
             if os.path.lexists(f"/sys/class/net/{link}"):
-                if index and index[0] != int(Path(f"/sys/class/net/{link}/ifindex").read_text()):
-                    raise EgressError(f"интерфейс {link} создан не этим билетом")
+                if not index or index[0] != index_of(link) or master_of(link) != bridge:
+                    raise EgressError(f"{link}: не доказано, что линк создан этим билетом")
                 run("ip", "link", "delete", link)
                 done.append(link)
             with open(path, "a", encoding="utf-8") as file:
