@@ -42,6 +42,9 @@ KNOWN_LOC = frozenset(
         "changed",
         "format",
         "download",
+        "site_id",
+        "revision_id",
+        "permit_id",
     }
 )
 

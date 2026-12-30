@@ -366,7 +366,11 @@ function TargetRow({ target, query }: { target: Target; query: TargetsQuery }) {
         </div>
       </td>
       <td>
-        <span className="mono">{target.lab_profile_id ?? target.stand_id}</span>
+        <span className="mono">
+          {target.target_type === "EXTERNAL_SITE"
+            ? t.targets.typeSite
+            : (target.lab_profile_id ?? target.stand_id)}
+        </span>
         {target.target_type === "WEB_APPLICATION" && (
           <Link className="link ml-3" to={`/targets/${target.id}`}>
             {t.targets.scope}
@@ -394,9 +398,11 @@ function TargetRow({ target, query }: { target: Target; query: TargetsQuery }) {
       </td>
       <td className="whitespace-nowrap text-slate-300">{formatDate(target.created_at)}</td>
       <td className="text-right whitespace-nowrap">
-        <Link className="link" to={`/audits?target=${target.id}`}>
-          {t.targets.newAuditFor}
-        </Link>
+        {target.target_type !== "EXTERNAL_SITE" && (
+          <Link className="link" to={`/audits?target=${target.id}`}>
+            {t.targets.newAuditFor}
+          </Link>
+        )}
       </td>
     </tr>
   );

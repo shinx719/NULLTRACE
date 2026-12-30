@@ -88,6 +88,7 @@ from nulltrace.reports.report_schemas import (
     SeverityChangeItem,
     SeverityCount,
     TargetInfo,
+    TargetType,
     VariantItem,
     Versions,
     WebAuditInfo,
@@ -226,7 +227,9 @@ def _target_info(t: Target) -> TargetInfo:
 def _web_target_info(t: Target) -> WebTargetInfo:
     if t.stand_id is None:  # pragma: no cover - CHECK схемы: веб-цель имеет стенд
         raise AppError(ErrorCode.INTERNAL_ERROR)
-    return WebTargetInfo(id=t.id, name=t.name, target_type=t.target_type, stand_id=t.stand_id)
+    return WebTargetInfo(
+        id=t.id, name=t.name, target_type=TargetType(t.target_type), stand_id=t.stand_id
+    )
 
 
 def _web_audit_info(a: Audit, scope: WebScope) -> WebAuditInfo:

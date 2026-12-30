@@ -91,6 +91,8 @@ def read_web_scope(s: Session, audit_id: uuid.UUID) -> WebScope | None:
 
 
 def _load(s: Session, audit: Audit, target: Target) -> AuditResults:
+    if target.target_type is TargetType.EXTERNAL_SITE:
+        raise AppError(ErrorCode.EXTERNAL_SITE_DISABLED)
     endpoint_rows = s.scalars(select(Endpoint).where(Endpoint.audit_id == audit.id)).all()
     finding_rows = s.scalars(select(Finding).where(Finding.audit_id == audit.id)).all()
     occurrence_rows = s.scalars(

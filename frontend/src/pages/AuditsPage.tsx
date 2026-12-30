@@ -115,7 +115,8 @@ function CreateAudit({
   listQuery: QueryState<unknown>;
 }) {
   const navigate = useNavigate();
-  const enabled = targets.filter((x) => x.enabled);
+  // Аудит внешнего сайта сервер отклоняет всегда (EXTERNAL_SITE_DISABLED).
+  const enabled = targets.filter((x) => x.enabled && x.target_type !== "EXTERNAL_SITE");
   const [targetId, setTargetId] = useState(initialTarget);
   const [mode, setMode] = useState<AuditMode>("BLACK_BOX");
   const [profileId, setProfileId] = useState("");

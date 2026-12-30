@@ -42,6 +42,9 @@ allowed-confusables = ["∪", "−"]
 "tests/**" = ["S101"]
 # Сообщения оператору о манифестах стендов (T-024, T-026): русский текст и диапазоны «1–200».
 "src/nulltrace_webcore/manifest.py" = ["RUF001"]
+# То же для манифеста и разрешения внешнего сайта (T-036).
+"src/nulltrace_webcore/site.py" = ["RUF001"]
+"src/nulltrace_webcore/permit.py" = ["RUF001"]
 
 [tool.mypy]
 python_version = "3.12"

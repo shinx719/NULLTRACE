@@ -642,7 +642,7 @@ def test_restore_of_v010_copy_migrates_to_head(tmp_path: Path) -> None:
     result = restore(backup, working)
     assert result.check.source_revision == "0003" and result.check.needs_migration
     url = sqlite_url_for(working)
-    assert current_revision(url) == head_revision(url) == "0006"
+    assert current_revision(url) == head_revision(url) == "0007"
     conn = sqlite3.connect(working)
     try:
         rows = conn.execute("SELECT name, target_type, stand_id FROM target").fetchall()

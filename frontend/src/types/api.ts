@@ -20,7 +20,7 @@ export type ResponseClass = (typeof RESPONSE_CLASSES)[number];
 export const DIFF_GROUPS = ["BASELINE_ONLY", "CANDIDATE_ONLY", "COMMON"] as const;
 export type DiffGroup = (typeof DIFF_GROUPS)[number];
 
-export type TargetType = "TRAINING_LAB" | "WEB_APPLICATION";
+export type TargetType = "TRAINING_LAB" | "WEB_APPLICATION" | "EXTERNAL_SITE";
 export type ScopeStatus = "DRAFT" | "APPROVED" | "REVOKED";
 export type SessionState = "NOT_OPENED" | "TERMINATED" | "NOT_TERMINATED";
 

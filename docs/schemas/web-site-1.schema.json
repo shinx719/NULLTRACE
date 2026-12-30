@@ -1,0 +1,135 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/shinx719/NULLTRACE/docs/schemas/web-site-1.schema.json",
+  "title": "NULLTRACE web-site/1 — манифест внешнего сайта (D-026, T-036)",
+  "description": "Файл оператора, только для чтения; в Git настоящие сайты не хранятся. Структурная схема; dot-сегменты, слова действий, похожее на секреты, повторы маршрутов и порядок тайм-аутов проверяет nulltrace_webcore.site.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "site_id",
+    "origin",
+    "routes",
+    "limits"
+  ],
+  "properties": {
+    "schema": {
+      "const": "web-site/1"
+    },
+    "site_id": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9-]{0,31}$"
+    },
+    "origin": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "scheme",
+        "host",
+        "port"
+      ],
+      "properties": {
+        "scheme": {
+          "const": "https"
+        },
+        "host": {
+          "type": "string",
+          "maxLength": 253,
+          "pattern": "^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+test$"
+        },
+        "port": {
+          "const": 443
+        }
+      }
+    },
+    "routes": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 50,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "route_id",
+          "method",
+          "path",
+          "read_only_ack",
+          "expect_denied"
+        ],
+        "properties": {
+          "route_id": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9-]{0,31}$"
+          },
+          "method": {
+            "enum": [
+              "GET",
+              "HEAD"
+            ]
+          },
+          "path": {
+            "type": "string",
+            "maxLength": 512,
+            "pattern": "^/([A-Za-z0-9._~-]{1,128}(/[A-Za-z0-9._~-]{1,128})*/?)?$"
+          },
+          "read_only_ack": {
+            "const": true
+          },
+          "expect_denied": {
+            "type": "boolean"
+          }
+        }
+      }
+    },
+    "limits": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "max_header_bytes",
+        "max_body_bytes",
+        "max_run_bytes",
+        "connect_timeout_s",
+        "exchange_timeout_s",
+        "run_timeout_s",
+        "min_interval_s"
+      ],
+      "properties": {
+        "max_header_bytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 16384
+        },
+        "max_body_bytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1048576
+        },
+        "max_run_bytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 33554432
+        },
+        "connect_timeout_s": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 5
+        },
+        "exchange_timeout_s": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 15
+        },
+        "run_timeout_s": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 900
+        },
+        "min_interval_s": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 60
+        }
+      }
+    }
+  }
+}

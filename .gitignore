@@ -55,6 +55,8 @@ lab/.secrets/
 lab/.secrets-v02dev/
 web/.secrets-v02dev/
 web/.attest-v02dev/
+# Манифесты и разрешения внешних сайтов (T-036): только у оператора, REQ-219
+web/.sites/
 web/.check-results/
 backups-v02dev/
 # Проверенная итоговая конфигурация Compose обёрток v02dev (временный файл, 0600).

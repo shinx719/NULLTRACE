@@ -37,6 +37,7 @@ from nulltrace.api.report_routes import router as report_router
 from nulltrace.api.routes import router as v1_router
 from nulltrace.api.scope_routes import router as scope_router
 from nulltrace.api.security import ApiGuardMiddleware
+from nulltrace.api.site_routes import router as site_router
 from nulltrace.audits.executor import AuditExecutor, UnavailableExecutor
 from nulltrace.audits.results import ResultsService
 from nulltrace.audits.router import ExecutorRouter
@@ -52,6 +53,7 @@ from nulltrace.lab.runner_client import LabRunnerExecutor, RunnerClient, UnixSoc
 from nulltrace.reports.service import ReportService
 from nulltrace.web.executor import UnavailableWebExecutor, WebAuditExecutor
 from nulltrace.web.manifest import ManifestRegistry
+from nulltrace.web.sites import SiteRegistry, SiteService
 from nulltrace.web.socket_executor import SocketWebExecutor
 
 log = logging.getLogger("nulltrace")
@@ -104,6 +106,12 @@ def create_app(
         if settings.web_manifests_dir is not None
         else ManifestRegistry()
     )
+    # Внешние сайты (T-036): только регистрация и разрешение; исполнителя для них нет.
+    sites = (
+        SiteRegistry.from_directory(settings.site_manifests_dir)
+        if settings.site_manifests_dir is not None
+        else SiteRegistry()
+    )
     service = AuditService(factory, runner, manifests, router)
     controller_lock = ControllerLock(lock_path_for_database(settings.database_url))
 
@@ -137,6 +145,7 @@ def create_app(
     app = FastAPI(title="NULLTRACE", version=__version__, lifespan=lifespan)
     app.state.settings = settings
     app.state.audit_service = service
+    app.state.site_service = SiteService(factory, sites)
     results_service = ResultsService(factory)
     comparison_service = ComparisonService(factory)
     app.state.results_service = results_service
@@ -157,6 +166,7 @@ def create_app(
 
     app.include_router(v1_router)
     app.include_router(scope_router)
+    app.include_router(site_router)
     app.include_router(comparison_router)
     app.include_router(report_router)
     return app

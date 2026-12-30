@@ -65,6 +65,13 @@ EXPECTED_API_ROUTES = {
     ("POST", "/v1/targets/{target_id}/revisions/{revision_id}/revoke"),
     ("GET", "/v1/targets/{target_id}/auth-profiles"),
     ("GET", "/v1/audits/{audit_id}/plan"),
+    # T-036: внешние сайты — регистрация, разрешение, отзыв; запуска и пробы нет
+    ("GET", "/v1/sites"),
+    ("POST", "/v1/sites/{site_id}/targets"),
+    ("GET", "/v1/targets/{target_id}/site-revisions"),
+    ("POST", "/v1/targets/{target_id}/site-revisions"),
+    ("POST", "/v1/targets/{target_id}/site-revisions/{revision_id}/permit"),
+    ("POST", "/v1/targets/{target_id}/site-revisions/{revision_id}/revoke"),
 }
 EXPECTED_SERVICE_PATHS = {"/openapi.json", "/docs", "/docs/oauth2-redirect", "/redoc"}
 

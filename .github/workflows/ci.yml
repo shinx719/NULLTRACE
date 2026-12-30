@@ -254,6 +254,8 @@ jobs:
         run: |
           set -euo pipefail
           python3 web/tools/test_stand_manifest.py
+          python3 web/tools/test_site_guard.py
+          python3 -I web/tools/site_guard.py
           python3 scripts/v02dev/test_compose_guard.py
           python3 web/probe/test_probe.py
           python3 web/scripts/test_area_inspect.py

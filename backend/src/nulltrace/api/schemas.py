@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import (
     BaseModel,
@@ -26,11 +26,14 @@ from nulltrace.db.models import (
     AuditStatus,
     AuthKind,
     Confidence,
+    ControlOutcome,
     HttpMethod,
+    PermitBasis,
     PlanStepRole,
     ScopeStatus,
     SessionState,
     Severity,
+    SiteStatus,
     TargetType,
 )
 
@@ -73,7 +76,10 @@ class TargetCreate(StrictInput):
     """
 
     name: TargetName
-    target_type: TargetType = TargetType.TRAINING_LAB
+    # Внешний сайт регистрируется отдельным маршрутом (`POST /v1/sites/{site_id}/targets`).
+    target_type: Literal[TargetType.TRAINING_LAB, TargetType.WEB_APPLICATION] = (
+        TargetType.TRAINING_LAB
+    )
     lab_profile_id: LabProfileId | None = None
     stand_id: ManifestId | None = None
     route_ids: RouteIds | None = None
@@ -207,6 +213,84 @@ class WebStandOut(BaseModel):
     manifest_digest: str
     routes: list[ScopeRouteOut]
     auth_supported: bool
+
+
+PERMIT_NOTE = (
+    "Оператор заявил, что разрешение получено. NULLTRACE проверяет форму, срок и привязку "
+    "разрешения к манифесту. Подлинность, юридическая сила и контроль сайта не проверяются. "
+    "Аудит внешних сайтов не реализован и не запускается."
+)
+
+
+class EmptyInput(StrictInput):
+    """Тело без полей: любое поле (URL, маршрут, исход пробы) отклоняется."""
+
+
+class SiteTargetCreate(StrictInput):
+    name: TargetName
+
+
+class SitePermitIn(StrictInput):
+    permit_id: ManifestId
+
+
+class SiteRouteOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    route_id: str
+    method: HttpMethod
+    path: str
+    expect_denied: bool
+
+
+class SitePermitOut(BaseModel):
+    """Разрешение `web-permit/1`: без имён, адресов и текста документа."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    permit_id: str
+    permit_digest: str
+    basis: PermitBasis
+    document_sha256: str
+    valid_from: datetime
+    valid_until: datetime
+    utc_offset: str
+    hours_from: str
+    hours_to: str
+    note: str = PERMIT_NOTE
+
+
+class SiteOut(BaseModel):
+    """Манифест `web-site/1` оператора и разрешения, выданные именно на него."""
+
+    site_id: str
+    origin: str
+    manifest_digest: str
+    routes: list[SiteRouteOut]
+    permits: list[SitePermitOut]
+
+
+class SiteRevisionOut(BaseModel):
+    """Ревизия внешнего сайта. `control_file` — содержимое файла контроля (не секрет, §3.2)."""
+
+    id: uuid.UUID
+    target_id: uuid.UUID
+    revision_no: int
+    status: SiteStatus
+    origin: str
+    manifest_digest: str
+    policy_version: str
+    route_set_digest: str
+    plan_digest: str | None
+    routes: list[SiteRouteOut]
+    permit: SitePermitOut | None
+    control_file: str
+    control_outcome: ControlOutcome | None  # до T-038 всегда null: пробы нет
+    control_checked_at: datetime | None
+    created_at: datetime
+    permitted_at: datetime | None
+    approved_at: datetime | None
+    closed_at: datetime | None
 
 
 class PlanStepOut(BaseModel):

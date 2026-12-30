@@ -1,0 +1,76 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/shinx719/NULLTRACE/docs/schemas/web-permit-1.schema.json",
+  "title": "NULLTRACE web-permit/1 — разрешение на проверку сайта (D-027, T-036)",
+  "description": "Файл оператора; в Git не хранится. Форма, срок (не больше 90 дней) и привязка к манифесту проверяются, подлинность и юридическая сила — нет. Календарь, срок и границы часов проверяет nulltrace_webcore.permit.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "permit_id",
+    "manifest_digest",
+    "basis",
+    "document_sha256",
+    "valid_from",
+    "valid_until",
+    "hours",
+    "hosting_rules_ack"
+  ],
+  "properties": {
+    "schema": {
+      "const": "web-permit/1"
+    },
+    "permit_id": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9-]{0,31}$"
+    },
+    "manifest_digest": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "basis": {
+      "enum": [
+        "OWNER",
+        "WRITTEN_PERMISSION"
+      ]
+    },
+    "document_sha256": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "valid_from": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"
+    },
+    "valid_until": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"
+    },
+    "hours": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "utc_offset",
+        "from",
+        "to"
+      ],
+      "properties": {
+        "utc_offset": {
+          "type": "string",
+          "pattern": "^[+-](0[0-9]|1[0-4]):(00|15|30|45)$"
+        },
+        "from": {
+          "type": "string",
+          "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$"
+        },
+        "to": {
+          "type": "string",
+          "pattern": "^(([01][0-9]|2[0-3]):[0-5][0-9]|24:00)$"
+        }
+      }
+    },
+    "hosting_rules_ack": {
+      "const": true
+    }
+  }
+}

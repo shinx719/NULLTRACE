@@ -46,6 +46,12 @@
 | POST | `/v1/targets/{id}/revisions/{rev}/revoke` | 200 | `APPROVED → REVOKED`; ответ `{revision, stop_requested}` — T-026 |
 | GET | `/v1/targets/{id}/auth-profiles` | 200 | Профили аутентификации веб-цели: только имя слота — T-026 |
 | GET | `/v1/audits/{id}/plan` | 200 | Неизменяемый план веб-аудита (`AuditPlan` и шаги); у учебного аудита — 404 — T-026 |
+| GET | `/v1/sites` | 200 | Внешние сайты из файлов оператора: источник, маршруты, digest, разрешения; без каталога — пустой список — T-036 |
+| POST | `/v1/sites/{site_id}/targets` | 201 | Цель `EXTERNAL_SITE` и ревизия `DRAFT`: только `{"name"}` — T-036 |
+| GET | `/v1/targets/{id}/site-revisions` | 200 | Ревизии внешнего сайта (новые сначала) — T-036 |
+| POST | `/v1/targets/{id}/site-revisions` | 201 | Новая ревизия `DRAFT` по текущему манифесту: `{}` — T-036 |
+| POST | `/v1/targets/{id}/site-revisions/{rev}/permit` | 200 | `DRAFT → PERMITTED`: `{"permit_id"}` — T-036 |
+| POST | `/v1/targets/{id}/site-revisions/{rev}/revoke` | 200 | `PERMITTED → REVOKED`: `{}` — T-036 |
 | GET | `/health` | 200 | Проверка работоспособности |
 
 DELETE не реализован. Служебные маршруты FastAPI: `/openapi.json`, `/docs`, `/docs/oauth2-redirect`, `/redoc`.
@@ -82,7 +88,7 @@ error_code, cancel_requested`. Все даты — UTC (ISO 8601). Списки:
 | 403 | `FORBIDDEN_HOST`, `FORBIDDEN_ORIGIN` |
 | 404 | `NOT_FOUND` |
 | 405 | `METHOD_NOT_ALLOWED` |
-| 409 | `TARGET_NAME_CONFLICT`, `TARGET_DISABLED`, `LAB_PROFILE_UNAVAILABLE`, `INVALID_STATE_TRANSITION`, `AUDIT_ALREADY_RUNNING`, `RESULTS_NOT_AVAILABLE`, `AUDITS_INCOMPATIBLE`, `COMPARISON_VERSION_UNSUPPORTED`, `NOT_WEB_TARGET`, `REVISION_STATE_CONFLICT`, `SCOPE_ALREADY_APPROVED`, `SCOPE_NOT_APPROVED`, `MANIFEST_MISMATCH`, `ADMISSION_REJECTED` |
+| 409 | `TARGET_NAME_CONFLICT`, `TARGET_DISABLED`, `LAB_PROFILE_UNAVAILABLE`, `INVALID_STATE_TRANSITION`, `AUDIT_ALREADY_RUNNING`, `RESULTS_NOT_AVAILABLE`, `AUDITS_INCOMPATIBLE`, `COMPARISON_VERSION_UNSUPPORTED`, `NOT_WEB_TARGET`, `EXTERNAL_SITE_DISABLED`, `NOT_SITE_TARGET`, `PERMIT_MISMATCH`, `PERMIT_NOT_VALID`, `SITE_REVISION_ACTIVE`, `REVISION_STATE_CONFLICT`, `SCOPE_ALREADY_APPROVED`, `SCOPE_NOT_APPROVED`, `MANIFEST_MISMATCH`, `ADMISSION_REJECTED` |
 | 413 | `PAYLOAD_TOO_LARGE` |
 | 422 | `VALIDATION_ERROR`, `UNKNOWN_LAB_PROFILE`, `UNKNOWN_STAND`, `UNKNOWN_ROUTE`, `ROUTE_LIMIT_EXCEEDED`, `AUTH_NOT_SUPPORTED`, `AUTH_PROFILE_REQUIRED`, `AUTH_PROFILE_INVALID` |
 | 500 | `INTERNAL_ERROR` |
@@ -386,3 +392,15 @@ GET /v1/audits/{id}/report?format=docx
   `notice` (`ABSENCE_IS_NOT_REMEDIATION`) обязателен, как и в v0.1.0.
 - **Отчёт** (T-031): `nulltrace-report/2` — разделы v1 плюс стенд, область (ревизия и digest-ы плана), состояние сессии,
   покрытие плана по шагам и служебные действия отдельной группой. Источник, значения параметров и секреты не выводятся.
+
+## Внешние сайты: регистрация и разрешение (T-036)
+
+**Аудита внешних сайтов нет**: создание, запуск, результаты, сравнение и отчёт для цели `EXTERNAL_SITE` — `409 EXTERNAL_SITE_DISABLED` при
+любом состоянии ревизии. Ни один маршрут к сайту не обращается. Контракт — `docs/architecture/T-036-external-contracts.md`.
+
+- Сайты и разрешения берутся только из файлов оператора (`NULLTRACE_SITE_MANIFESTS_DIR`, чтение при старте). Клиент передаёт `name` и
+  `permit_id`; URL, источник, маршруты, сроки и исход проверки контроля — `422`. `POST /v1/targets` этот тип не создаёт.
+- `DRAFT → PERMITTED → REVOKED | EXPIRED`. Отказы допуска: `422 UNKNOWN_PERMIT`, `409 PERMIT_MISMATCH` (другой манифест), `409
+  PERMIT_NOT_VALID` (срок), `409 MANIFEST_MISMATCH` (файл изменился), `409 SITE_REVISION_ACTIVE`, `409 REVISION_STATE_CONFLICT`.
+- `PERMITTED` — оператор заявил о разрешении. Подлинность, юридическая сила и технический контроль сайта не подтверждены (`note`).
+- `APPROVED`, `control_outcome` и `control_checked_at` описаны для T-038 и сейчас не заполняются.

@@ -4,7 +4,15 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { COMPARISON, TARGET, audit, page } from "../test/fixtures";
 import { apiError, deferred, json, mockApi } from "../test/mockApi";
 import { renderAt } from "../test/render";
+import type { Target } from "../types/api";
 
+const SITE: Target = {
+  ...TARGET,
+  id: "33333333-3333-4333-8333-333333333333",
+  name: "Сайт",
+  lab_profile_id: null,
+  target_type: "EXTERNAL_SITE",
+};
 const health = {
   "GET /health": json(200, { status: "ok", service: "nulltrace-backend", version: "0.1.0" }),
 };
@@ -114,6 +122,24 @@ describe("targets", () => {
   });
 });
 
+describe("external site", () => {
+  it("is listed without a way to audit it", async () => {
+    mockApi({
+      ...health,
+      "GET /v1/lab-profiles": json(200, [PROFILE]),
+      "GET /v1/targets": json(200, page([SITE], 1)),
+      [`GET /v1/targets/${SITE.id}`]: json(200, SITE),
+    });
+    const { unmount } = renderAt("/targets");
+    expect(await screen.findByText("Внешний сайт")).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Новый аудит" })).toBeNull();
+    unmount();
+    renderAt(`/targets/${SITE.id}`);
+    expect(await screen.findByText(/аудит в этой версии невозможен/)).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Новый аудит" })).toBeNull();
+  });
+});
+
 describe("audits", () => {
   it("offers only enabled targets", async () => {
     mockApi({
@@ -129,8 +155,9 @@ describe("audits", () => {
               name: "Отключённая",
               enabled: false,
             },
+            { ...SITE },
           ],
-          2,
+          3,
           200,
         ),
       ),

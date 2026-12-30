@@ -84,6 +84,8 @@ from nulltrace.db.models import (
     ScopePolicyRevision,
     ScopeStatus,
     SessionState,
+    Target,
+    TargetType,
     WebObservationSnapshot,
     WebSessionOutcome,
     WebStepObservation,
@@ -321,6 +323,17 @@ class AuditRunner:
         """Точка инъекции ошибок создания потоков в тестах."""
         thread.start()
 
+    def _type_matches(self, job: ExecutionJob | WebExecutionJob) -> bool:
+        """Сохранённый тип цели — тип исполнителя задания: `EXTERNAL_SITE` не подходит ни одному."""
+        web = isinstance(job, WebExecutionJob)
+        with session_scope(self._factory) as s:
+            stored = s.scalar(
+                select(Target.target_type)
+                .join(Audit, Audit.target_id == Target.id)
+                .where(Audit.id == job.audit_id)
+            )
+        return stored is (TargetType.WEB_APPLICATION if web else TargetType.TRAINING_LAB)
+
     def _web_start_allowed(self, audit_id: uuid.UUID) -> bool:
         """Сохранённый статус ревизии плана веб-аудита — APPROVED (короткая транзакция чтения)."""
         with session_scope(self._factory) as s:
@@ -337,10 +350,11 @@ class AuditRunner:
         """Точка допуска запуска: итог без вызова исполнителя или None — запускать."""
         if self._revoke_requested(run):
             return Finalization(AuditStatus.FAILED, ErrorCode.SCOPE_REVOKED)
-        if not isinstance(job, WebExecutionJob):
-            return None
         try:
-            allowed = self._web_start_allowed(job.audit_id)
+            if not self._type_matches(job):
+                log.error("audit %s: target type does not match the executor", job.audit_id)
+                return Finalization(AuditStatus.FAILED, ErrorCode.EXECUTOR_START_FAILED)
+            allowed = not isinstance(job, WebExecutionJob) or self._web_start_allowed(job.audit_id)
         except Exception as exc:
             log.warning(
                 "audit %s: start admission check failed: %s", job.audit_id, type(exc).__name__
