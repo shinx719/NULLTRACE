@@ -16,6 +16,7 @@
 import argparse
 import collections
 import hashlib
+import hmac
 import ipaddress
 import itertools
 import json
@@ -104,8 +105,29 @@ def _strip(value: object) -> object:
     return [_strip(v) for v in value] if isinstance(value, list) else value
 
 
+def settled(text: str) -> str:
+    """Вывод nft без того, что меняется само. Номера правил (handle) остаются."""
+    return re.sub(r'"(packets|bytes|expires)": \d+', r'"\1": 0', text)
+
+
+NF_TABLES = "iptables читает nf_tables, старых таблиц нет"
+
+
+def backend() -> list[str]:
+    """Доказательство, что `iptables-save` печатает те же правила ядра, что и `nft`: обе программы
+    собраны для nf_tables, а в старом интерфейсе ядра таблиц нет."""
+    versions = [_run(x, "--version").strip() for x in ("iptables", "iptables-save")]
+    old = Path("/proc/net/ip_tables_names")
+    legacy = old.read_text().split() if old.exists() else []
+    proven = all(x.endswith("(nf_tables)") for x in versions) and not legacy
+    return [*versions, NF_TABLES if proven else "происхождение правил iptables не доказано"]
+
+
 def iptables(text: str) -> list[str]:
-    """Каждая строка - с именем таблицы; счётчики убраны, политики остаются."""
+    """Каждая строка - с именем таблицы; счётчики убраны, политики остаются. Таблица, которую
+    iptables не смогла прочитать, - ошибка: вид неполон."""
+    if "incompatible" in text:
+        raise RuntimeError("iptables не разобрала часть таблиц nft")
     table, out = "", []
     for line in text.splitlines():
         if line.startswith("*"):
@@ -118,7 +140,13 @@ def iptables(text: str) -> list[str]:
 
 def collect() -> Snapshot:
     """Полный снимок. Любая ошибка чтения - исключение: неполный снимок ничего не подтверждает."""
-    shape, rules = nft_objects(_run("nft", "-j", "list", "ruleset"))
+    # Два представления одних правил читаются между двумя одинаковыми чтениями nft: иначе сравнивать
+    # их по местам нельзя.
+    ruleset = _run("nft", "-j", "list", "ruleset")
+    v4, v6 = iptables(_run("iptables-save")), iptables(_run("ip6tables-save"))
+    if settled(_run("nft", "-j", "list", "ruleset")) != settled(ruleset):
+        raise RuntimeError("правила менялись во время чтения")
+    shape, rules = nft_objects(ruleset)
     links = json.loads(_run("ip", "-j", "-d", "link", "show"))
     names = {x["ifindex"]: x["ifname"] for x in links}
     interfaces = [
@@ -145,10 +173,11 @@ def collect() -> Snapshot:
             "ядро " + os.uname().release,
             "docker " + _run(*DOCKER, "version", "--format", "{{.Server.Version}}").strip(),
             "демон " + _run(*DOCKER, "info", "--format", "{{.ID}}").strip(),
+            *backend(),
         ],
         "sysctl": _sysctl(),
-        "iptables": iptables(_run("iptables-save")),
-        "ip6tables": iptables(_run("ip6tables-save")),
+        "iptables": v4,
+        "ip6tables": v6,
         "nft: таблицы и цепочки": shape,
         "nft: правила": rules,
         "маршруты IPv4": _routes("-4"),
@@ -277,10 +306,17 @@ def _native(match: dict) -> tuple:
     return key, sign, right
 
 
-def same_rule(line: str, text: str) -> bool:
+OPAQUE = {"conntrack": "ct"}  # только то, у чего в iptables-nft нет собственной формы nft
+
+
+def same_rule(line: str, text: str, proven: bool = False) -> bool:
     """Правило nft - то же самое, что строка iptables-save: таблица, цепочка, каждое условие
-    вместе с отрицанием, действие. Модуль iptables, который nft не раскрывает, допустим, только
-    если он назван в строке; ничего сверх строки быть не может."""
+    вместе с отрицанием, действие. Ничего сверх строки быть не может.
+
+    Содержимого `conntrack` и `MASQUERADE` nft не показывает. Имя модуля ничего не доказывает,
+    поэтому такое правило принимается лишь при `proven`: это то же правило ядра, что и строка, а
+    его точные значения разобрала iptables и они совпали с ожидаемыми. Прочее непрозрачное - отказ.
+    """
     try:
         body = json.loads(text.removeprefix("rule "))
         if set(body) != {"family", "table", "chain", "expr"} or not text.startswith("rule "):
@@ -289,17 +325,19 @@ def same_rule(line: str, text: str) -> bool:
         if (body["family"], body["table"] + ":", body["chain"]) != ("ip", words[0], words[2]):
             return False
         wanted, modules, target = _conditions(line)
-        native, opaque, verdict = [], set(), None
+        native, hidden, verdict = [], [], None
         for item in body["expr"]:
             ((kind, value),) = item.items()
             if verdict is not None:
                 return False  # после действия ничего быть не может
             if kind == "match":
                 native.append(_native(value))
-            elif kind == "xt" and value.get("type") == "match":
-                opaque.add(value["name"])
-            elif kind == "xt" and value.get("type") == "target":
-                verdict = value["name"] == target
+            elif kind == "xt" and value == {"type": "match", "name": value["name"]}:
+                if not proven or value["name"] not in modules:
+                    return False
+                hidden.append(OPAQUE[value["name"]])
+            elif kind == "xt" and value == {"type": "target", "name": "MASQUERADE"}:
+                verdict = proven and target == "MASQUERADE"
             elif kind in ("accept", "drop"):
                 verdict = VERDICTS.get(target) == kind
             elif kind == "masquerade":
@@ -310,35 +348,54 @@ def same_rule(line: str, text: str) -> bool:
                 return False
     except (KeyError, ValueError, TypeError, AttributeError, IndexError):
         return False
-    covered = {"conntrack": "ct", "tcp": "tcp dport", "udp": "udp dport"}
-    hidden = {covered.get(x) for x in opaque}
-    ports = {x[0].split()[0] for x in native if isinstance(x[0], str) and x[0].endswith(" dport")}
-    missing = [
-        x
-        for x in wanted
-        if x not in native and x[0] not in hidden and not (x[0] == "proto" and x[2] in ports)
-    ]
-    extra = [x for x in native if x not in wanted]
-    return bool(verdict) and not missing and not extra and opaque <= modules
+    # Протокол nft опускает, когда его уже требует условие на порт.
+    ports = {x[0].split()[0] for x in native if x[0].endswith(" dport") and x[1] == "=="}
+    seen = [x[0] for x in native] + hidden
+    implied = [x for x in wanted if x[:2] == ("proto", "==") and x[2] in ports and x not in native]
+    rest = [x for x in wanted if x not in native and x not in implied]
+    return (
+        bool(verdict)
+        and all(x in wanted for x in native)
+        and sorted(x[0] for x in rest) == sorted(hidden)
+        and len(seen) == len(set(seen))
+    )
+
+
+IPTABLES = ("raw", "mangle", "nat", "filter", "security")
 
 
 def _unpaired(now: Snapshot, extra: list[str], own: Own) -> list[str]:
-    """Добавленные правила nft обязаны один к одному, цепочка за цепочкой, повторять добавленные
-    правила iptables. Так видно и правило, вписанное в таблицу iptables в обход iptables."""
-    lines: dict[str, list[str]] = {}
+    """Оба вида сравниваются по местам: в каждой цепочке таблиц iptables правил поровну, и
+    добавленное правило nft стоит на том же месте, что и повторяемая им строка. Так видно и правило,
+    вписанное в обход iptables."""
+    lines: dict[tuple[str, str], list[str]] = {}
+    rules: dict[tuple[str, str], list[str]] = {}
     for line in now["iptables"]:
-        if line in own.rules:
-            words = line.split()
-            lines.setdefault(words[0] + words[2], []).append(line)
-    wrong = []
-    for text in extra:
+        words = line.split()
+        if words[1] == "-A":
+            lines.setdefault((words[0][:-1], words[2]), []).append(line)
+    left = collections.Counter(extra)
+    added, wrong = [], []
+    for text in now["nft: правила"]:
         body = json.loads(text.partition(" ")[2])
-        queue = lines.get(f"{body.get('table')}:{body.get('chain')}", [])
-        if queue and same_rule(queue[0], text):
-            queue.pop(0)
-        else:
-            wrong.append(text)
-    return wrong + [f"нет в nft: {x}" for rest in lines.values() for x in rest]
+        place = (body.get("table"), body.get("chain"))
+        inside = text.startswith("rule ") and body.get("family") == "ip" and place[0] in IPTABLES
+        if inside:
+            rules.setdefault(place, []).append(text)
+        if _take(left, text):
+            if inside:
+                added.append((place, len(rules[place]) - 1))
+            else:
+                wrong.append(text)
+    proven = NF_TABLES in now["машина"]
+    for place in lines.keys() | rules.keys():
+        if len(lines.get(place, [])) != len(rules.get(place, [])):
+            wrong.append(f"{place[0]} {place[1]}: в iptables и nft разное число правил")
+    for place, n in added:
+        line = lines.get(place, [])[n : n + 1]
+        if not line or line[0] not in own.rules or not same_rule(line[0], rules[place][n], proven):
+            wrong.append(rules[place][n])
+    return wrong
 
 
 def _own_route(line: str, own: Own) -> bool:
@@ -485,6 +542,12 @@ class Publisher:
             return value
         digest = hashlib.sha256(self.salt + value.encode("utf-8", "surrogatepass")).hexdigest()
         return f"<{kind}-{digest[:8]}>"
+
+    def stamp(self, snapshot: Snapshot) -> str:
+        """Отпечаток исходного снимка с ключом, который нигде не публикуется."""
+        text = json.dumps(snapshot, sort_keys=True, ensure_ascii=False)
+        data = text.encode("utf-8", "surrogatepass")
+        return "k" + hmac.new(self.salt, data, hashlib.sha256).hexdigest()[:11]
 
     def learn(self, snapshot: Snapshot) -> None:
         def add(kind: str, *values: str) -> None:

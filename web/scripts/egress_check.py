@@ -134,6 +134,9 @@ EMPTY = {"last": 0.0, "n": 0, "bad": [], "syn": [], "arp": 0, "longest": 0.0}
 # --- Стенд
 
 
+CHECK_S = 1.0  # дольше этого неподтверждённая машина не держит открытый выход
+
+
 class HostChangedError(Exception):
     """Машина изменилась не так, как объясняют собственные ресурсы стенда. Дальше - только
     уборка."""
@@ -167,9 +170,11 @@ class Stand:
         self.sockets = self.dir / "s"
         self.made: list[str] = []
         self.nets: list[str] = []
+        self.tickets: list[str] = []
         self.links: dict[str, int | None] = {}  # имя -> ifindex; None, пока команда не завершилась
         self.procs: list[subprocess.Popen] = []
-        self.shots = self.expected = 0
+        self.shots = self.expected = self.steps = 0
+        self.unsure: float | None = None  # с какого момента состояние машины не подтверждено
         self.site = SITE
         self.bridge = self.site_bridge = ""
         self.expected_rules: dict[str, int] = {}
@@ -184,23 +189,55 @@ class Stand:
     # Контроль машины
 
     def check(self, where: str, keep: bool = False) -> None:
-        """После КАЖДОГО изменяющего шага. Отличие запрещает все дальнейшие шаги, кроме уборки."""
-        now = es.collect()
-        self.names.learn(now)
-        found = es.differences(self.before, now, self.own)
-        found += es.absent(now, self.own)
-        found += es.reordered(self.built, now) if self.built else []
-        if keep or found:
-            self.save(where, now)
-        if found:
+        """После КАЖДОГО изменяющего шага. Отличие или ошибка сверки запрещает все дальнейшие шаги,
+        кроме уборки. Запрет действует раньше, чем снимок сохранён: его сразу видит источник
+        состояния, и наблюдатель закрывает выход."""
+        self.unsure = time.monotonic()
+        started, now = eh.boottime(), None
+        try:
+            now = es.collect()
+            found = es.differences(self.before, now, self.own)
+            found += es.absent(now, self.own)
+            found += es.reordered(self.built, now) if self.built else []
+            self.stopped = self.stopped or bool(found)
+        except BaseException as error:
             self.stopped = True
+            self.record(where, started, now, f"ошибка сверки: {type(error).__name__}")
+            raise
+        self.unsure = None
+        self.names.learn(now)
+        shot = self.save(where, now) if keep or found else None
+        self.record(where, started, now, f"отличий {len(found)}" if found else "совпало", shot)
+        if found:
             raise HostChangedError(f"{where}: {len(found)}; " + "; ".join(found[:20]))
+
+    def record(
+        self, where: str, started: float, now: es.Snapshot | None, outcome: str, shot: str = ""
+    ) -> None:
+        """Журнал сверок: каждый шаг, его исход и отпечаток машины. Отпечаток - с ключом, поэтому
+        сравнивать шаги между собой можно, а угадать по нему содержимое снимка - нет."""
+        self.steps += 1
+        old = self.before
+        item = {
+            "n": self.steps, "шаг": where, "начат": started, "длился": eh.boottime() - started,
+            "исход": outcome, "снимок": shot or None,
+            "отличаются от исходного": [k for k in now if now[k] != old.get(k)] if now else None,
+        }  # fmt: skip
+        item = self.names.tree(item) | {"отпечаток": self.names.stamp(now) if now else None}
+        with open(self.out / "steps.jsonl", "a", encoding="utf-8") as file:
+            file.write(json.dumps(item, ensure_ascii=False) + "\n")
+
+    def answer(self) -> dict:
+        """Что источник состояния говорит наблюдателю. Машина не подтверждена - «остановиться»."""
+        since = self.unsure
+        late = since is not None and time.monotonic() - since > CHECK_S
+        return {**self.state, "stop": True} if self.stopped or late else dict(self.state)
 
     def act(self, *args: str) -> str:
         """Команда Docker, которая что-то меняет, и сверка сразу после неё."""
         self.go()
         done = docker(*args)
-        self.check(f"docker {args[0]}")
+        self.check(f"docker {args[0]} {args[-1]}")
         return done
 
     def go(self) -> None:
@@ -210,13 +247,15 @@ class Stand:
     def mine(self) -> set[str]:
         nets = {x for n in self.nets for x in (n, f"{self.id}-out", f"{self.id}-site")}
         fixed = {self.id, GATEWAY, EGRESS, "10.239.100.0", LOCAL6, ULA6, *INSIDE6}
-        return {*nets, *self.made, *self.links, *self.own.interfaces, *fixed}
+        return {*nets, *self.made, *self.links, *self.tickets, *self.own.interfaces, *fixed}
 
-    def save(self, where: str, snapshot: es.Snapshot) -> None:
+    def save(self, where: str, snapshot: es.Snapshot) -> str:
         self.shots += 1
         head = {"шаг": where, "снят": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
         text = json.dumps(head | self.names.publish(snapshot), ensure_ascii=False, indent=1)
-        (self.out / f"host-{self.shots:03}.json").write_text(text, encoding="utf-8")
+        name = f"host-{self.shots:03}.json"
+        (self.out / name).write_text(text, encoding="utf-8")
+        return name
 
     # Создание
 
@@ -298,8 +337,9 @@ class Stand:
         )  # fmt: skip
 
     def adopt(self, watcher: "Observer") -> str:
-        """Машина ещё раз сверяется при открытом выходе; сам линк уже учтён на шагах открытия."""
-        self.check("выход открыт")
+        """Выход открыт: последняя сверка, «линк включён», прошла до первой аренды, и с тех пор на
+        хосте ничего не менялось."""
+        self.go()
         return watcher.link
 
     def unlink(self, name: str) -> None:
@@ -334,7 +374,7 @@ class Stand:
                     time.sleep(0.4)
                 elif self.state_mode == "answer":
                     conn.sendall(
-                        json.dumps({"ticket": request["ticket"], **self.state}).encode() + b"\n"
+                        json.dumps({"ticket": request["ticket"], **self.answer()}).encode() + b"\n"
                     )
 
     def egress(self, hostile: bool = True) -> str:
@@ -410,7 +450,7 @@ class Stand:
         if container not in self.made:
             return  # уже удалён самим испытанием
         self.remove(container)
-        self.check("docker rm")
+        self.check(f"docker rm {container}")
 
     def remove(self, container: str) -> None:
         label = docker("inspect", "-f", f'{{{{index .Config.Labels "{LABEL}"}}}}', container)
@@ -432,11 +472,17 @@ class Stand:
         problems: list[str] = []
 
         def step(what: str, action, *args) -> None:
+            started, outcome = eh.boottime(), "выполнено"
             try:
                 action(*args)
             except Exception as error:
                 problems.append(f"уборка, {what}: {type(error).__name__}: {error}")
                 self.stopped = True
+                outcome = f"ошибка: {type(error).__name__}"
+            try:
+                self.record(f"уборка: {what}", started, None, outcome)
+            except Exception as error:  # уборку это не прерывает, но итог - отказ
+                problems.append(f"журнал сверок: {type(error).__name__}")
 
         def links() -> None:
             for path in self.dir.glob("*.jsonl"):
@@ -502,7 +548,7 @@ class Stand:
 class Barrier(eh.Exit):
     """Рабочий код без изменений, но после каждого шага, видимого на хосте, ждёт сверки машины
     стендом. Нет ответа, стенд остановлен или процесс стенда исчез - следующий шаг не
-    выполняется."""
+    выполняется. Во время ожидания ничего не продлевается: аренды до последней сверки нет."""
 
     steps = 0
 
@@ -512,16 +558,12 @@ class Barrier(eh.Exit):
         print(json.dumps(step, ensure_ascii=False), flush=True)
         deadline = time.monotonic() + 30
         while time.monotonic() < deadline:
-            # Аренда короче сверки: пока выход открывается, продлеваем её как обычно, по условиям.
             if select.select([0], [], [], eh.PERIOD_S)[0]:
                 answer = os.read(0, 4096).decode()
                 if not answer:
                     break
                 if f"go {self.steps}\n" in answer:
                     return
-            elif self.leased and self.closed is None:
-                self.check_conditions(armed=False)
-                self.renew()
         raise eh.EgressError("сверка машины не подтверждена")
 
 
@@ -621,6 +663,7 @@ class Observer:
     ) -> None:
         self.stand = stand
         self.ticket = secrets.token_hex(16)
+        stand.tickets.append(self.ticket)
         self.t_call = eh.boottime()
         area = stand.area(egress)
         self.result = stand.dir / f"{self.ticket}.result"
@@ -667,7 +710,8 @@ class Observer:
         else:
             self.stand.links[name] = self.stand.own.interfaces[name] = index
         self.stand.go()
-        self.stand.check(f"наблюдатель: {item['step']}")
+        keep = item["step"] in ("линк включён", "линк снят")
+        self.stand.check(f"наблюдатель {self.ticket}: {item['step']}", keep=keep)
         with contextlib.suppress(BrokenPipeError):
             self.proc.stdin.write(f"go {item['n']}\n".encode())
             self.proc.stdin.flush()
@@ -1018,7 +1062,7 @@ def raw_link(stand: Stand, container: str, rules: str, v6: bool = False) -> str:
     eh.run("ip", "link", "set", name, "master", stand.bridge)
     stand.check("линк на своём мосту")
     eh.run("ip", "link", "set", name, "up")
-    stand.check("линк включён")
+    stand.check("линк включён", keep=True)
     steps = [f"addr add {LINK} dev out0"]
     if v6:  # link-local, ULA и глобальный адрес через маршрут по умолчанию
         eh.run(*ns, "sysctl", "-qw", "net.ipv6.conf.out0.disable_ipv6=0")

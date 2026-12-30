@@ -512,9 +512,8 @@ class Exit:
         in_ns(self.ns, "ip", "-batch", "-", text=batch)
         self.changed("адрес и маршрут внутри egress")
         self.check_conditions(armed=False)
-        self.renew()
         self.note("link")
-        run(*ip, "set", self.name, "up")
+        run(*ip, "set", self.name, "up")  # аренды ещё нет: правила отбрасывают всё, даже сайт
         self.changed("линк включён")
 
     def probe(self) -> None:
@@ -538,11 +537,13 @@ class Exit:
                 else:
                     raise EgressError("IPv6 доступен")
         self.denied0 = self.counters()["denied"]
-        if self.denied0 != before + len(targets) or names != ["lo", "out0"]:
+        # Процесс внутри мог пробовать и сам, поэтому «не меньше»: отказ ядра уже виден выше.
+        if self.denied0 < before + len(targets) or names != ["lo", "out0"]:
             raise EgressError("проверка запрета не подтверждена счётчиком")
 
     def arm(self) -> None:
-        """Шаг 5: поколение то же - билет выдаётся именно ему."""
+        """Шаг 5: поколение то же - билет выдаётся именно ему. Первая аренда - последней командой:
+        до неё линк стоит, но ни один пакет не проходит."""
         self.check_conditions(armed=False)
         boot = self.control({"cmd": "status"})["boot"]
         ticket = {
@@ -725,6 +726,8 @@ def cleanup(area: Area) -> list[str]:
                 if not index or index[0] != index_of(link) or master_of(link) != bridge:
                     raise EgressError(f"{link}: не доказано, что линк создан этим билетом")
                 run("ip", "link", "delete", link)
+                if os.path.lexists(f"/sys/class/net/{link}"):  # команда - ещё не доказательство
+                    raise EgressError(f"{link}: линк остался после удаления")
                 done.append(link)
             with open(path, "a", encoding="utf-8") as file:
                 file.write(json.dumps({"at": boottime(), "ev": "closed", "why": "cleanup"}) + "\n")

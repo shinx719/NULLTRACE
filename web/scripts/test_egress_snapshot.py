@@ -8,6 +8,7 @@ import random
 import subprocess
 import sys
 import unittest
+from unittest import mock
 
 import egress_snapshot as es
 from egress_snapshot import Own, Publisher, differences, iptables, nft_objects, reordered, same_rule
@@ -77,7 +78,7 @@ FOREIGN = [
     "filter: -A DOCKER -i eth0 -j ACCEPT",
 ]
 BASE = {
-    "машина": ["boot_id 11111111-2222-3333-4444-555555555555", "демон DAEMON-1"],
+    "машина": ["boot_id 11111111-2222-3333-4444-555555555555", "демон DAEMON-1", es.NF_TABLES],
     "sysctl": ["ipv6/conf/all/forwarding = 0", "ipv4/ip_forward = 1"],
     "iptables": [
         "filter: таблица",
@@ -176,7 +177,8 @@ class Differences(unittest.TestCase):
         ):
             with self.subTest(line):
                 now = plus(GOOD | {section: [*GOOD.get(section, []), line]})
-                self.assertEqual(len(differences(BASE, now, OWN)), 1)
+                found = differences(BASE, now, OWN)
+                self.assertTrue(found and all(line in x or "разное число" in x for x in found))
 
     def test_disappearance_is_never_explained(self) -> None:
         for section, lines in BASE.items():
@@ -184,7 +186,7 @@ class Differences(unittest.TestCase):
                 now = copy.deepcopy(BASE)
                 del now[section][i]
                 with self.subTest(lines[i]):
-                    self.assertEqual(len(differences(BASE, now, Own())), 1)
+                    self.assertTrue(any(lines[i] in x for x in differences(BASE, now, Own())))
 
     def test_repeated_line_counts(self) -> None:
         line = BASE["iptables"][2]
@@ -220,9 +222,9 @@ class Differences(unittest.TestCase):
     def test_nft_rule_must_repeat_iptables(self) -> None:
         for line in RULES:
             text = nft_rule(line)
-            self.assertTrue(same_rule(line, text), line)
+            self.assertTrue(same_rule(line, text, proven=True), line)
             for other in RULES:
-                self.assertEqual(same_rule(other, text), other == line)
+                self.assertEqual(same_rule(other, text, proven=True), other == line)
 
         port = next(x for x in RULES if "--dport 443" in x)
         good = json.loads(nft_rule(port)[5:])
@@ -257,10 +259,79 @@ class Differences(unittest.TestCase):
             "не правило": variant([match, *rest]).replace("rule ", "set ", 1),
         }.items():
             with self.subTest(title):
-                self.assertFalse(same_rule(port, text))
-        opaque = [x for x in good["expr"] if "443" not in json.dumps(x)]
-        opaque.insert(0, {"xt": {"type": "match", "name": "tcp"}})
-        self.assertTrue(same_rule(port, variant(opaque)))  # порт виден в самой строке iptables
+                self.assertFalse(same_rule(port, text, proven=True))
+        for name in ("tcp", "conntrack"):  # порт скрыт за именем модуля: значения не видно - отказ
+            opaque = [x for x in good["expr"] if "443" not in json.dumps(x)]
+            opaque.insert(0, {"xt": {"type": "match", "name": name}})
+            self.assertFalse(same_rule(port, variant(opaque), proven=True))
+
+    def test_opaque_parts_need_proof(self) -> None:
+        """`conntrack` и `MASQUERADE` nft не раскрывает: имени мало, нужно то же правило ядра."""
+        ct = next(x for x in RULES if "conntrack" in x)
+        body = json.loads(nft_rule(ct)[5:])
+        out, state, *rest = body["expr"]
+        hidden = {"xt": {"type": "match", "name": "conntrack"}}
+
+        def text(*expr: dict) -> str:
+            return "rule " + json.dumps({**body, "expr": list(expr)})
+
+        self.assertTrue(same_rule(ct, text(out, hidden, *rest), proven=True))
+        for title, bad in {
+            "без доказательства": (text(out, hidden, *rest), False),
+            "условие пропущено": (text(out, *rest), True),
+            "модуль дважды": (text(out, hidden, hidden, *rest), True),
+            "и скрыто, и открыто": (text(out, hidden, state, *rest), True),
+            "другой модуль": (text(out, {"xt": {"type": "match", "name": "state"}}, *rest), True),
+            "лишнее поле": (text(out, {"xt": {**hidden["xt"], "rev": 3}}, *rest), True),
+            "скрытый интерфейс": (text(hidden, *rest), True),
+            "непрозрачная цель": (
+                text(out, hidden, {"xt": {"type": "target", "name": "ACCEPT"}}),
+                True,
+            ),
+        }.items():
+            with self.subTest(title):
+                self.assertFalse(same_rule(ct, bad[0], proven=bad[1]))
+        weak = json.loads(json.dumps(state))
+        weak["match"]["right"] = ["established", "new", "related"]
+        self.assertFalse(same_rule(ct, text(out, weak, *rest), proven=True))
+        nat = next(x for x in RULES if "MASQUERADE" in x)
+        self.assertTrue(same_rule(nat, nft_rule(nat), proven=True))
+        self.assertFalse(same_rule(nat, nft_rule(nat)))
+        self.assertFalse(same_rule(nat, nft_rule(nat).replace('"MASQUERADE"', '"SNAT"'), True))
+
+    def test_no_proof_of_backend(self) -> None:
+        now = plus(GOOD)
+        now["машина"] = [x for x in now["машина"] if x != es.NF_TABLES]
+        base = {**BASE, "машина": now["машина"]}
+        self.assertTrue(differences(base, now, OWN))
+
+        def seen(version: str, old: str = "") -> bool:
+            with (
+                mock.patch.object(es, "_run", return_value=version),
+                mock.patch.object(es.Path, "exists", return_value=bool(old)),
+                mock.patch.object(es.Path, "read_text", return_value=old),
+            ):
+                return es.NF_TABLES in es.backend()
+
+        self.assertTrue(seen("iptables v1.8.10 (nf_tables)"))
+        self.assertFalse(seen("iptables v1.8.10 (legacy)"))
+        self.assertFalse(seen("iptables v1.8.10 (nf_tables)", "filter"))
+        with self.assertRaises(RuntimeError):
+            iptables("# Table `nat' is incompatible, use 'nft' tool.\n")
+
+    def test_places_must_match(self) -> None:
+        """Все нужные правила есть в обоих видах, но стоят на разных местах."""
+        lines = GOOD["iptables"]
+        rules = [nft_rule(x) for x in lines]
+        chain = [i for i, x in enumerate(lines) if x.startswith("filter: -A DOCKER ")]
+        a, b = chain[0], chain[-1]
+        rules[a], rules[b] = rules[b], rules[a]
+        self.assertTrue(differences(BASE, with_rules(lines, rules), OWN))
+
+    def test_settled_keeps_rule_numbers(self) -> None:
+        one = '{"handle": 4, "packets": 10, "bytes": 99}'
+        self.assertEqual(es.settled(one), es.settled(one.replace("10", "11")))
+        self.assertNotEqual(es.settled(one), es.settled(one.replace("4", "5")))
 
     def test_rule_present_only_in_one_view(self) -> None:
         lines, rules = GOOD["iptables"], GOOD["nft: правила"]
@@ -273,9 +344,10 @@ class Differences(unittest.TestCase):
             a = now[section].index(BASE[section][-2])
             now[section][a], now[section][a + 1] = now[section][a + 1], now[section][a]
             self.assertEqual(len(differences(BASE, now, OWN)), 1)
-            now = plus(GOOD)
+        now = plus(GOOD)  # свои правила Docker вставил перед чужими - в обоих видах одинаково
+        for section in ("iptables", "nft: правила"):
             now[section] = [*GOOD[section], *BASE[section]]
-            self.assertEqual(differences(BASE, now, OWN), [])
+        self.assertEqual(differences(BASE, now, OWN), [])
 
     def test_own_rules_are_frozen_after_build(self) -> None:
         built, now = plus(GOOD), plus(GOOD)

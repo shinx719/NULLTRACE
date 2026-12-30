@@ -48,9 +48,10 @@ def datagrams(host: str, port: int) -> None:
 def stream(host: str) -> None:
     while True:
         with socket.socket() as sock:
-            sock.settimeout(1)
+            sock.settimeout(0.2)  # до первой аренды SYN отбрасывается: пробуем чаще
             try:
                 sock.connect((host, 443))
+                sock.settimeout(1)
                 while True:
                     sock.sendall(b"x" * 100)
                     time.sleep(0.005)

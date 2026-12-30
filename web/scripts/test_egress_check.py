@@ -1,10 +1,12 @@
 """Предохранители стенда и выхода T-037 без root, Docker и сети. Только Linux: python3 <файл>."""
 
 import argparse
+import json
 import os
 import signal
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -80,14 +82,183 @@ class Unlink(unittest.TestCase):
             ec.Stand.remove_link(mock.Mock(links={}), "eth0")
 
 
+def bare_stand() -> ec.Stand:
+    stand = ec.Stand.__new__(ec.Stand)
+    stand.stopped, stand.before, stand.built, stand.own = False, {}, None, ec.es.Own()
+    stand.names, stand.save, stand.record = mock.Mock(), mock.Mock(), mock.Mock()
+    stand.unsure, stand.state = None, {"state": "ACTIVE", "revoked": False, "stop": False}
+    return stand
+
+
+class Unconfirmed(unittest.TestCase):
+    """Машина не подтверждена - выход не открывается и не продлевается."""
+
+    def setUp(self) -> None:
+        self.now = 100.0
+        for target, name in ((ec.time, "monotonic"), (eh, "boottime")):
+            patch = mock.patch.object(target, name, side_effect=lambda: self.now)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def check(self, stand: ec.Stand, found: list[str] | Exception, seen: list) -> None:
+        """Сверка, во время которой источник состояния спрашивают через 0.5 и 1.5 с."""
+
+        def collect() -> dict:
+            for _ in range(2):
+                self.now += 0.5 if not seen else 1.0
+                seen.append(stand.answer()["stop"])
+            if isinstance(found, Exception):
+                raise found
+            return {}
+
+        with (
+            mock.patch.object(ec.es, "collect", side_effect=collect),
+            mock.patch.object(ec.es, "differences", return_value=found),
+        ):
+            stand.check("шаг")
+
+    def test_state_source(self) -> None:
+        stand, seen = bare_stand(), []
+        self.assertFalse(stand.answer()["stop"])
+        self.check(stand, [], seen)
+        self.assertEqual(seen, [False, True])  # сверка задержалась - «остановиться»
+        self.assertFalse(stand.answer()["stop"])  # подтверждена - можно продолжать
+        for found, error in ((["sysctl: x"], ec.HostChangedError), (OSError("x"), OSError)):
+            stand = bare_stand()
+            with self.assertRaises(error):
+                self.check(stand, found, [])
+            self.assertTrue(stand.answer()["stop"] and stand.stopped)
+
+    def test_stop_is_visible_before_the_snapshot_is_saved(self) -> None:
+        stand = bare_stand()
+        stand.save = mock.Mock(side_effect=lambda *_: self.assertTrue(stand.answer()["stop"]))
+        with self.assertRaises(ec.HostChangedError):
+            self.check(stand, ["sysctl: x"], [])
+        stand.save.assert_called_once()
+
+    def test_open_exit_closes(self) -> None:
+        """Рабочий цикл продления с настоящим ответом стенда при открытом линке."""
+
+        def silent() -> dict:
+            raise eh.EgressError("нет ответа")
+
+        for event in ("сверка задержалась", "отличие", "нет ответа"):
+            stand, out = bare_stand(), exit_for()
+            out.egress, out.companions, out.flows = "e", {}, mock.Mock(lost=0)
+            out.flows.read.return_value = []
+            out.boot, out.t_end = "b", self.now + 60
+            out.boot0 = out.mono0 = self.now
+            out.real0 = ec.time.time()
+            out.state = lambda s=stand, o=out: {"ticket": o.ticket.id, **s.answer()}
+            out.control = lambda _, o=out: {"boot": "b", "ticket": o.ticket.id}
+            out.journal_whole, out.note, out.renew = lambda: True, mock.Mock(), mock.Mock()
+            out.close = lambda why, o=out: setattr(o, "closed", {"why": why})
+
+            def sleep(_: float, s=stand, o=out, e=event) -> None:
+                if o.renew.call_count == 3:  # до события продление идёт
+                    if e == "сверка задержалась":
+                        s.unsure = self.now - ec.CHECK_S - 0.1
+                    elif e == "отличие":
+                        s.stopped = True
+                    else:
+                        o.state = silent
+
+            with (
+                self.subTest(event),
+                mock.patch.object(eh, "instance", return_value="e"),
+                mock.patch.object(eh.time, "sleep", side_effect=sleep),
+                mock.patch.object(eh.time, "time", return_value=out.real0),
+            ):
+                out.watch()
+                self.assertEqual(out.renew.call_count, 3)  # после события - ни одного
+
+    def test_waiting_renews_nothing(self) -> None:
+        for answers, fine in (([None, None, b"go 1\n"], True), ([None] * 200, False)):
+            out = exit_for(kind=ec.Barrier)
+            out.leased, out.renew = True, mock.Mock()
+            queue = iter(answers)
+            box: list[bytes] = []
+
+            def select(*_: object, q=queue, b=box) -> tuple:
+                self.now += eh.PERIOD_S
+                item = next(q)
+                b[:] = [item] if item else []
+                return ([0] if item else [], [], [])
+
+            with (
+                self.subTest(fine=fine),
+                mock.patch.object(ec.select, "select", side_effect=select),
+                mock.patch.object(ec.os, "read", side_effect=lambda *_, b=box: b[0]),
+                mock.patch("builtins.print"),
+            ):
+                if fine:
+                    out.changed("x")
+                else:
+                    with self.assertRaisesRegex(eh.EgressError, "не подтверждена"):
+                        out.changed("x")
+            out.renew.assert_not_called()
+
+    def test_first_lease_is_the_last_command(self) -> None:
+        """До подтверждения «линк включён» аренды нет: билет и аренда - только в arm()."""
+        calls: list[str] = []
+        out = exit_for()
+        out.verified, out.t_end = True, self.now + 60
+        for name in ("check_conditions", "renew", "verify", "note"):
+            setattr(out, name, lambda *a, n=name, **k: calls.append(n))
+        reply = {"boot": "b", "ticket": out.ticket.id}
+        out.control = lambda request: calls.append(request["cmd"]) or reply
+        with (
+            mock.patch.object(eh, "run"),
+            mock.patch.object(eh, "in_ns"),
+            mock.patch.object(eh, "bridge_of", return_value="br-own"),
+            mock.patch.object(eh, "index_of", return_value=7),
+            mock.patch.object(eh.Path, "read_text", return_value="mac"),
+        ):
+            out.ns = 5
+            out.changed = lambda what: calls.append(what)
+            out.add_link()
+            self.assertNotIn("renew", calls)
+            self.assertEqual(calls[-1], "линк включён")
+            out.arm()
+        self.assertLess(calls.index("arm"), calls.index("renew"))
+
+
+class Journal(unittest.TestCase):
+    def test_every_check_is_recorded(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            stand = bare_stand()
+            del stand.record
+            stand.out, stand.steps, stand.before = Path(folder), 0, {"sysctl": ["a = 1"]}
+            stand.names = ec.es.Publisher(b"x")
+            stand.save = mock.Mock(return_value="host-001.json")
+            good, bad = {"sysctl": ["a = 1"]}, {"sysctl": ["a = 2"]}
+            with (
+                mock.patch.object(ec.es, "collect", side_effect=[good, bad, OSError("alice")]),
+                mock.patch.object(ec.es, "absent", return_value=[]),
+                mock.patch.object(ec.es.Publisher, "learn"),
+                mock.patch.object(eh, "boottime", return_value=1.0),
+            ):
+                stand.check("один")
+                for error in (ec.HostChangedError, OSError):
+                    with self.assertRaises(error):
+                        stand.check("alice")
+            text = (Path(folder) / "steps.jsonl").read_text(encoding="utf-8")
+        items = [json.loads(x) for x in text.splitlines()]
+        self.assertEqual([x["n"] for x in items], [1, 2, 3])
+        self.assertEqual(items[0]["исход"], "совпало")
+        self.assertEqual(items[1]["отличаются от исходного"], ["sysctl"])
+        self.assertTrue(items[2]["исход"].startswith("ошибка сверки"))
+        self.assertNotEqual(items[0]["отпечаток"], items[1]["отпечаток"])
+        self.assertNotIn("alice", text)
+
+
 class Halt(unittest.TestCase):
     """Первое отличие запрещает все дальнейшие изменяющие шаги."""
 
     def test_nothing_runs_after_a_difference(self) -> None:
-        stand = ec.Stand.__new__(ec.Stand)
-        stand.stopped, stand.before, stand.built, stand.own = False, {}, None, ec.es.Own()
-        stand.names, stand.save = mock.Mock(), mock.Mock()
+        stand = bare_stand()
         with (
+            mock.patch.object(eh, "boottime", return_value=1.0),
             mock.patch.object(ec, "docker") as docker,
             mock.patch.object(ec.es, "collect", return_value={}),
             mock.patch.object(ec.es, "differences", side_effect=[[], ["sysctl: x"]]) as compare,
@@ -150,7 +321,7 @@ class Steps(unittest.TestCase):
     def test_no_answer_when_the_machine_differs(self) -> None:
         """Со стороны стенда: отличие - значит, разрешение наблюдателю не отправлено."""
         watcher = ec.Observer.__new__(ec.Observer)
-        watcher.stand, watcher.proc = mock.Mock(links={}), mock.Mock()
+        watcher.stand, watcher.proc, watcher.ticket = mock.Mock(links={}), mock.Mock(), "t"
         watcher.stand.own.interfaces = {}
         line = '{"n": 1, "step": "линк создан", "link": "nxaa", "index": 7}'
         watcher.stand.check.side_effect = ec.HostChangedError("x")
@@ -255,6 +426,31 @@ class Library(unittest.TestCase):
         ):
             with self.subTest(state=state, seen=seen):
                 self.assertEqual(self.removal(state, seen, [True]), (False, False))
+
+    def test_operator_cleanup_proves_removal(self) -> None:
+        for exists, done in (([True, False], True), ([True, True], False)):
+            with tempfile.TemporaryDirectory() as folder:
+                path = Path(folder) / "t.jsonl"
+                path.write_text(
+                    '{"ev": "opening", "link": "nteaabbccdd"}\n{"ev": "created", "index": 7}\n'
+                )
+                area = mock.Mock(run_dir=Path(folder), prefix="nte")
+                with (
+                    self.subTest(done=done),
+                    mock.patch.object(eh, "run"),
+                    mock.patch.object(eh, "boottime", return_value=1.0),
+                    mock.patch.object(eh, "bridge_of", return_value="br-own"),
+                    mock.patch.object(eh, "index_of", return_value=7),
+                    mock.patch.object(eh, "master_of", return_value="br-own"),
+                    mock.patch.object(eh.os.path, "lexists", side_effect=exists),
+                    mock.patch.object(eh.os, "O_CLOEXEC", 0, create=True),
+                ):
+                    if done:
+                        self.assertEqual(eh.cleanup(area), ["nteaabbccdd"])
+                    else:
+                        with self.assertRaisesRegex(eh.EgressError, "остался"):
+                            eh.cleanup(area)
+                self.assertEqual('"ev": "closed"' in path.read_text(), done)
 
     def test_unsuccessful_removal_is_not_recorded(self) -> None:
         self.assertEqual(self.removal((7, True), (7, "br-own"), [True, True]), (True, False))
