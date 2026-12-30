@@ -1,0 +1,28 @@
+old messages нужно   0 есть   0 start=[] прочитано 0 совпало с эталоном: да; наблюдений: endpoints 0, findings 0
+old messages нужно   1 есть   3 start=[0] прочитано 3 совпало с эталоном: да; наблюдений: endpoints 1, findings 1
+old messages нужно  49 есть  49 start=[0] прочитано 49 совпало с эталоном: да; наблюдений: endpoints 47, findings 47
+old messages нужно  50 есть  50 start=[0] прочитано 50 совпало с эталоном: да; наблюдений: endpoints 48, findings 48
+old messages нужно  51 есть  51 start=[0, 50] прочитано 52 совпало с эталоном: НЕТ; ОТКАЗ: zap message invalid
+old messages нужно 101 есть 101 start=[0, 50] прочитано 100 совпало с эталоном: НЕТ; ОТКАЗ: zap message invalid
+old alerts   нужно   0 есть   0 start=[] прочитано 0 совпало с эталоном: да; наблюдений: endpoints 0, findings 0
+old alerts   нужно   1 есть   1 start=[0] прочитано 1 совпало с эталоном: да; наблюдений: endpoints 1, findings 1
+old alerts   нужно  49 есть  49 start=[] прочитано 0 совпало с эталоном: НЕТ; ОТКАЗ: zap message invalid
+old alerts   нужно  50 есть  50 start=[] прочитано 0 совпало с эталоном: НЕТ; ОТКАЗ: zap message invalid
+old alerts   нужно  51 есть  51 start=[] прочитано 0 совпало с эталоном: НЕТ; ОТКАЗ: zap message invalid
+old alerts   нужно 101 есть 101 start=[] прочитано 0 совпало с эталоном: НЕТ; ОТКАЗ: zap message invalid
+old только _page, находок 100: прочитано 100, разных 99, пропущено 1; без отказа
+old расхождений: 7
+new messages нужно   0 есть   0 start=[] прочитано 0 совпало с эталоном: да; наблюдений: endpoints 0, findings 0
+new messages нужно   1 есть   3 start=[1] прочитано 3 совпало с эталоном: да; наблюдений: endpoints 1, findings 1
+new messages нужно  49 есть  49 start=[1] прочитано 49 совпало с эталоном: да; наблюдений: endpoints 47, findings 47
+new messages нужно  50 есть  50 start=[1] прочитано 50 совпало с эталоном: да; наблюдений: endpoints 48, findings 48
+new messages нужно  51 есть  51 start=[1, 51] прочитано 51 совпало с эталоном: да; наблюдений: endpoints 49, findings 49
+new messages нужно 101 есть 101 start=[1, 51, 101] прочитано 101 совпало с эталоном: да; наблюдений: endpoints 99, findings 99
+new alerts   нужно   0 есть   0 start=[] прочитано 0 совпало с эталоном: да; наблюдений: endpoints 0, findings 0
+new alerts   нужно   1 есть   1 start=[1] прочитано 1 совпало с эталоном: да; наблюдений: endpoints 1, findings 1
+new alerts   нужно  49 есть  49 start=[1] прочитано 49 совпало с эталоном: да; наблюдений: endpoints 49, findings 49
+new alerts   нужно  50 есть  50 start=[1] прочитано 50 совпало с эталоном: да; наблюдений: endpoints 50, findings 50
+new alerts   нужно  51 есть  51 start=[1, 51] прочитано 51 совпало с эталоном: да; наблюдений: endpoints 51, findings 51
+new alerts   нужно 101 есть 101 start=[1, 51, 101] прочитано 101 совпало с эталоном: да; наблюдений: endpoints 101, findings 101
+new только _page, находок 100: прочитано 100, разных 100, пропущено 0; без отказа
+new расхождений: 0
