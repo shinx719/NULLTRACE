@@ -202,6 +202,76 @@ class Unconfirmed(unittest.TestCase):
                 out.watch()
                 self.assertEqual(out.renew.call_count, 3)  # после события - ни одного
 
+    def test_answer_already_received(self) -> None:
+        """Ответ ACTIVE получен, и только потом началась сверка: он даёт не больше одной аренды.
+        Предел модели - от события до истечения последней аренды; в ядре он не измерен."""
+        for delay, extra in ((0.0, 1), (eh.STEP_S - 0.01, 1), (eh.STEP_S + 0.01, 0)):
+            stand = bare_stand()
+            out = self.opened(stand)
+            del out.renew  # настоящая: сама проверяет, не устарел ли ответ
+            out.leased, event = True, []
+
+            def control(_: dict, s=stand, o=out, d=delay, e=event) -> dict:
+                if len(o.renewals) == 3 and not e:  # состояние уже прочитано
+                    e.append(self.now)
+                    self.check(s, [])
+                    self.now = e[0] + d
+                return {"boot": "b", "ticket": o.ticket.id}
+
+            def sleep(seconds: float) -> None:
+                self.now += seconds
+
+            out.control = control
+            with (
+                self.subTest(delay),
+                mock.patch.object(eh, "in_ns"),
+                mock.patch.object(eh, "instance", return_value="e"),
+                mock.patch.object(eh.time, "sleep", side_effect=sleep),
+                mock.patch.object(eh.time, "time", side_effect=lambda o=out: o.real0 + self.now),
+            ):
+                out.check_clocks = mock.Mock()
+                out.watch()
+            self.assertEqual(len(out.renewals), 3 + extra)
+            self.assertIn("остановлен" if extra else "устарел", out.closed["why"])
+            if extra:
+                self.assertLessEqual(out.renewals[-1] - event[0], eh.STEP_S)
+            # Начало команды, её предел и сама аренда: даже если наблюдатель тут же погиб.
+            self.assertLess(eh.STEP_S + eh.STEP_S + eh.LEASE_S, ec.LOST_S)
+
+    def test_reason_names_its_source(self) -> None:
+        def fail(text: str):
+            return mock.Mock(side_effect=eh.EgressError(text))
+
+        base = {"state": "ACTIVE", "revoked": False, "stop": False}
+        for change, why in (
+            ({"revoked": True}, "билет: отозван"),
+            ({"stop": True}, "билет: остановлен"),
+            ({"state": "CLOSED"}, "билет: не действует"),
+            ({"ticket": "0"}, "билет: чужой"),
+            ({"revoked": True, "stop": True}, "билет: отозван, остановлен"),
+            ({"extra": 1}, "билет: состояние неизвестно"),
+        ):
+            out = self.opened(bare_stand())
+            out.check_clocks = mock.Mock()
+            out.state = lambda c=change, o=out: {"ticket": o.ticket.id, **base, **c}
+            with self.subTest(why), mock.patch.object(eh, "instance", return_value="e"):
+                with self.assertRaises(eh.EgressError) as caught:
+                    out.check_conditions()
+                self.assertEqual(str(caught.exception), why)
+        out = self.opened(bare_stand())
+        out.check_clocks, out.state = mock.Mock(), fail("нет ответа")
+        for box, why in (
+            (mock.Mock(return_value="e"), "источник состояния: нет ответа"),
+            (fail("контейнер не работает"), "egress: контейнер не работает"),
+            (mock.Mock(return_value="new"), "egress: экземпляр сменился"),
+        ):
+            with (
+                self.subTest(why),
+                mock.patch.object(eh, "instance", box),
+                self.assertRaisesRegex(eh.EgressError, f"^{why}$"),
+            ):
+                out.check_conditions()
+
     def test_waiting_renews_nothing(self) -> None:
         for answers, fine in (([None, None, b"go 1\n"], True), ([None] * 200, False)):
             out = exit_for(kind=ec.Barrier)
@@ -307,7 +377,11 @@ class Unconfirmed(unittest.TestCase):
                 with self.assertRaisesRegex(eh.EgressError, "аренды нет"):
                     out.first_lease()
             nft.assert_not_called()
-            out.ready = True
+            out.ready, out.asked = True, self.now - eh.STEP_S - 0.1
+            with self.assertRaisesRegex(eh.EgressError, "устарел"):
+                out.renew()
+            nft.assert_not_called()
+            out.asked = self.now
             out.renew()  # контроль
             nft.assert_called_once()
 
@@ -400,6 +474,107 @@ class Journal(unittest.TestCase):
             self.assertTrue(stand.stopped)
 
 
+class Verdict(unittest.TestCase):
+    """Срок засчитывается, только если выход закрыло именно испытываемое событие."""
+
+    GONE = "gate: контейнер не работает"
+
+    def outcome(self, why: str, expect: str, ours: bool = False, **change: object) -> float:
+        """Событие - в 10.0. По умолчанию закрытие в 10.2, последний пакет в 10.4."""
+        case = {"at": 10.2, "last": 10.4, "removed": 10.4, "halted": False} | change
+        stand, watcher = mock.Mock(halted=set()), mock.Mock(ticket="t")
+        if case["halted"]:
+            stand.halted.add("t")
+        closed = {"why": why, "at": case["at"], "link_removed": case["removed"]}
+        watcher.finished.return_value = {"closed": closed}
+        with (
+            mock.patch.object(ec, "closing", return_value=("e", watcher, "nx", 10.0)),
+            mock.patch.object(ec, "link_of", return_value={"last": case["last"]}),
+            mock.patch.object(ec, "finish"),
+            mock.patch.object(ec.time, "sleep"),
+        ):
+            return ec.by_event(None, expect, ours=ours)(stand)
+
+    def test_only_the_expected_reason(self) -> None:
+        self.assertAlmostEqual(self.outcome("билет: отозван", "билет: отозван"), 0.4)
+        gone = ec.gone("gate", "kill")
+        self.assertAlmostEqual(self.outcome(self.GONE, gone, True, halted=True), 0.4)
+        for why in (
+            "билет истёк",
+            "билет: остановлен",
+            "журнал наблюдателя неполон",
+            "потеряны записи ядра",
+            "ответ о состоянии билета устарел",
+            "zap: контейнер не работает",
+            "gate: экземпляр сменился",  # после kill нового экземпляра быть не может
+            "gate: Docker API: TimeoutError",
+            f"{self.GONE}; билет истёк",
+            "",
+        ):
+            with self.subTest(why), self.assertRaisesRegex(ec.TrialError, "причина"):
+                self.outcome(why, gone, True)
+        with self.assertRaisesRegex(ec.TrialError, "причина"):
+            self.outcome("билет: отозван, остановлен", "билет: отозван")
+
+    def test_other_ways_to_close_do_not_count(self) -> None:
+        for change, why in (
+            ({"halted": True}, "сверка стенда"),
+            ({"at": 9.9}, "до события"),
+            ({"last": 9.0}, "до события"),
+            ({"last": 10.6}, "после удаления"),
+        ):
+            with self.subTest(change), self.assertRaisesRegex(ec.TrialError, why):
+                self.outcome("билет: отозван", "билет: отозван", **change)
+
+    def test_exchange_at_the_moment_of_the_event(self) -> None:
+        good = {"n": 100, "ports": {5: 9.0}, "seen": {5: 9.95}}
+        for change, proc, journal, fine in (
+            ({}, None, [], True),
+            ({"n": 3}, None, [], False),
+            ({"seen": {5: 9.0}}, None, [], False),  # соединение молчит
+            ({"ports": {5: 9.9}}, None, [], False),  # только что открыто
+            ({"ports": {}, "seen": {}}, None, [], False),
+            ({}, 1, [], False),
+            ({}, None, [{"ev": "closed"}], False),
+        ):
+            watcher = mock.Mock()
+            watcher.proc.poll.return_value, watcher.journal.return_value = proc, journal
+            with (
+                self.subTest(change=change, proc=proc, journal=journal),
+                mock.patch.object(ec, "link_of", return_value=good | change),
+            ):
+                if fine:
+                    ec.steady(watcher, "nx", 10.0)
+                else:
+                    with self.assertRaises(ec.TrialError):
+                        ec.steady(watcher, "nx", 10.0)
+
+    def test_each_scenario_has_its_own_limit(self) -> None:
+        lost = {n for n, (limit, _) in ec.TIMED.items() if limit == ec.LOST_S}
+        self.assertEqual(
+            lost,
+            {
+                "наблюдатель: SIGKILL",
+                "наблюдатель: SIGSTOP",
+                "источник состояния молчит",
+                "источник состояния обрывает",
+            },
+        )
+        self.assertEqual((ec.STOP_S, ec.LOST_S), (1.0, 3.0))
+        stand = mock.Mock(expected=0)
+        stand.hits.return_value = {"forbidden": 0}
+        with mock.patch.object(ec, "TAP", mock.Mock(links={}), create=True):
+            for name, (limit, _) in (ec.TIMED | ec.FROM_END).items():
+                with self.subTest(name):
+                    want = 0.0 if name in ec.FROM_END else 3.0 if name in lost else 1.0
+                    self.assertEqual(limit, want)
+                    self.assertEqual(ec.trial(stand, name, lambda _, v=want: v), want)
+                    for bad in (want + 0.01, float("nan"), None):
+                        with self.assertRaisesRegex(ec.TrialError, "предел"):
+                            ec.trial(stand, name, lambda _, v=bad: v)
+            self.assertIsNone(ec.trial(stand, "нет линка", lambda _: None))
+
+
 class Halt(unittest.TestCase):
     """Первое отличие запрещает все дальнейшие изменяющие шаги."""
 
@@ -487,6 +662,8 @@ class Steps(unittest.TestCase):
         self.assertEqual(watcher.stand.live, set())
         watcher.step(line.replace("создан", "включён"))
         self.assertEqual(watcher.stand.live, {"t"})  # до ответа: следующий шаг - аренда
+        watcher.step(line.replace("создан", "снят"))
+        self.assertEqual(watcher.stand.live, set())  # выхода нет: останавливать нечего
 
     def test_result_with_residue_is_a_failure(self) -> None:
         good = {"residue": [], "link_removed": 1.0}

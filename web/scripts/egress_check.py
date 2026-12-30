@@ -20,6 +20,7 @@ import contextlib
 import dataclasses
 import json
 import os
+import re
 import secrets
 import select
 import shutil
@@ -46,7 +47,10 @@ HARD = (
     "--cap-drop=ALL --security-opt=no-new-privileges --read-only --memory=96m --memory-swap=96m "
     "--pids-limit=64 --ulimit=core=0:0 --restart=no --log-opt=max-size=20m"
 ).split()
-LIMIT_S = 3.0
+# Пределы §6.2.1 - разные требования. Отсчёт - от события, для второго - от последней аренды.
+STOP_S = 1.0  # отзыв, остановка, смена поколения; сюда же - всё, что наблюдатель видит сам
+LOST_S = 3.0  # гибель или зависание наблюдателя, потеря связи с backend
+RECENT_S = 0.3  # обмен идёт, если последний пакет не старше
 eh.permitted = lambda address: address.startswith("203.0.113.")  # только в процессе испытаний
 
 
@@ -94,7 +98,7 @@ class Tap(threading.Thread):
         sec, nsec = struct.unpack("=qq", extra[0][2])
         at = eh.boottime()
         self.lag = max(self.lag, time.time() - sec - nsec / 1e9)
-        link = self.links.setdefault(name, {**EMPTY, "bad": [], "syn": [], "ports": {}})
+        link = self.links.setdefault(name, {**EMPTY, "bad": [], "syn": [], "ports": {}, "seen": {}})
         proto = struct.unpack_from("!H", frame, 12)[0]
         if proto == 0x0806:
             link["arp"] += 1
@@ -116,6 +120,7 @@ class Tap(threading.Thread):
             link["bad"].append(f"{dst} proto {frame[23]} порт {dport}")
             return
         first = link["ports"].setdefault(sport, at)
+        link["seen"][sport] = at
         link["longest"] = max(link["longest"], at - first)
         if frame[ihl + 13] & 18 == 2:
             link["syn"].append((sport, isn))
@@ -129,6 +134,7 @@ class Tap(threading.Thread):
 
 
 EMPTY = {"last": 0.0, "n": 0, "bad": [], "syn": [], "arp": 0, "longest": 0.0}
+EMPTY |= {"ports": {}, "seen": {}}
 
 
 # --- Стенд
@@ -637,6 +643,7 @@ class Endless(Barrier):
         self.t_end += 3600
         while True:
             with contextlib.suppress(Exception):
+                self.asked = eh.boottime()
                 self.renew()
             time.sleep(0.2)
 
@@ -772,6 +779,8 @@ class Observer:
         else:
             self.stand.links[name] = self.stand.own.interfaces[name] = index
         self.stand.go()
+        if item["step"] == "линк снят":  # выхода уже нет: сверка останавливать его не может
+            self.stand.live.discard(self.ticket)
         keep = item["step"] in ("линк включён", "линк снят")
         self.stand.check(f"наблюдатель {self.ticket}: {item['step']}", keep=keep)
         if item["step"] == "линк включён":  # следующий шаг - аренда: теперь сверка её остановит
@@ -845,6 +854,17 @@ def names_inside(container: str) -> str:
 # каждого.
 
 
+def steady(watcher: "Observer", name: str, at: float) -> None:
+    """Положительный контроль в момент события: наблюдатель работает, выход открыт, и по
+    соединению, открытому заранее, идут данные. Иначе событие ничего не закрывало."""
+    link = link_of(name)
+    old = [p for p, first in link["ports"].items() if at - first > RECENT_S]
+    need(watcher.proc.poll() is None, "наблюдатель завершился до события")
+    need(not any(x["ev"] == "closed" for x in watcher.journal()), "выход закрылся до события")
+    need(link["n"] > 20, "положительный контроль: разрешённый обмен не идёт")
+    need(any(at - link["seen"][p] < RECENT_S for p in old), "нет открытого соединения с обменом")
+
+
 def closing(
     stand: Stand, event, kind: str = "", seconds: float = 60, run: float = 0.8, hostile: bool = True
 ):
@@ -854,8 +874,8 @@ def closing(
     watcher.must_open()
     name = stand.adopt(watcher)
     time.sleep(run)
-    need(link_of(name)["n"] > 20, "положительный контроль: разрешённый обмен не идёт")
     at = eh.boottime()
+    steady(watcher, name, at)
     since = event(watcher, egress)
     return egress, watcher, name, at if since is None else since
 
@@ -877,10 +897,11 @@ def t_kill(stand: Stand) -> float:
     def event(w: Observer, _: str) -> None:
         w.proc.kill()
 
-    egress, watcher, name, _ = closing(stand, event)
+    egress, watcher, name, at = closing(stand, event)
     watcher.proc.wait()
     renewed = watcher.renewed()
-    last = silence(name, LIMIT_S)
+    last = silence(name, LOST_S)
+    need(last > at, "обмен прекратился до события: аренда его не закрывала")
     need(os.path.exists(f"/sys/class/net/{name}"), "линк исчез сам: срок обеспечила не аренда")
     second = Observer(stand, egress)
     need(not second.opened(), "открытие поверх остатков")
@@ -894,9 +915,11 @@ def t_freeze(stand: Stand) -> float:
     def event(w: Observer, _: str) -> None:
         w.proc.send_signal(signal.SIGSTOP)
 
-    egress, watcher, name, _ = closing(stand, event)
+    egress, watcher, name, at = closing(stand, event)
     renewed = watcher.renewed()
-    last = silence(name, LIMIT_S)
+    last = silence(name, LOST_S)
+    need(last > at, "обмен прекратился до события: аренда его не закрывала")
+    need(os.path.exists(f"/sys/class/net/{name}"), "линк исчез сам: срок обеспечила не аренда")
     count = link_of(name)["n"]
     watcher.proc.send_signal(signal.SIGCONT)
     watcher.finished()
@@ -912,13 +935,16 @@ def t_end(stand: Stand, kind: str = "") -> float:
     need(end - eh.boottime() > 1, "сверка машины заняла весь срок билета: измерять нечего")
     time.sleep(max(end - eh.boottime(), 0) + 2)
     last = link_of(name)["last"]
+    # Правило по системным часам округлено вниз до секунды, поэтому закрытие до 1 с раньше законно.
+    need(last > end - 1 - RECENT_S, "обмен прекратился раньше: закрыл его не конец билета")
     if kind:
         need(os.path.exists(f"/sys/class/net/{name}"), "линк удалён: предел ядра не проверен")
         watcher.proc.kill()
         watcher.proc.wait()
         stand.sweep(egress, name)
     else:
-        watcher.finished()
+        why = watcher.finished()["closed"]["why"]
+        need(why == "билет истёк", f"причина: {why}")
     finish(stand, egress)
     return last - end
 
@@ -927,22 +953,46 @@ def t_endless(stand: Stand) -> float:
     return t_end(stand, "endless")
 
 
-REVOKED = "отозван"
+def by_event(event, why: str, kind: str = "", ours: bool = False):
+    """`why` - полный текст причины, которую обязан назвать наблюдатель. `ours` - событие создаёт
+    команда стенда: сверка после неё тоже останавливает выход, но причиной быть не может."""
 
-
-def by_event(event, kind: str = "", expect: str = "", unless: str = ""):
     def trial(stand: Stand) -> float:
         egress, watcher, name, at = closing(stand, event, kind)
-        result = watcher.finished()
-        why = result["closed"]["why"]
-        need(expect in why and not (unless and unless in why), f"причина: {why}")
+        closed = watcher.finished()["closed"]
+        need(re.fullmatch(why, closed["why"]), f"причина: {closed['why']}")
+        need(ours or watcher.ticket not in stand.halted, "выход остановила сверка стенда")
+        need(closed["at"] >= at, "выход закрылся до события")
         time.sleep(0.5)
         last = link_of(name)["last"]
-        need(last <= result["closed"]["link_removed"] + 0.05, "пакеты после удаления линка")
+        need(last > at - RECENT_S, "обмен прекратился до события")
+        need(last <= closed["link_removed"] + 0.05, "пакеты после удаления линка")
         finish(stand, egress)
         return last - at
 
     return trial
+
+
+class Death(threading.Thread):
+    """Когда процесс контейнера завершился: последний миг, в который он ещё был жив. Ошибка - на
+    шаг опроса, и только в сторону большего измеренного срока."""
+
+    def __init__(self, container: str) -> None:
+        super().__init__(daemon=True)
+        self.fd = os.pidfd_open(int(docker("inspect", "-f", "{{.State.Pid}}", container)))
+        self.at = eh.boottime()
+        self.start()
+
+    def run(self) -> None:
+        while not select.select([self.fd], [], [], 0)[0]:
+            self.at = eh.boottime()
+            time.sleep(0.002)
+        os.close(self.fd)
+
+    def seen(self) -> float:
+        self.join(5)
+        need(not self.is_alive(), "процесс контейнера не завершился")
+        return self.at
 
 
 def change(**state: object):
@@ -953,22 +1003,27 @@ def mode(value: str):
     return lambda w, _: setattr(w.stand, "state_mode", value)
 
 
+def gone(name: str, how: str) -> str:
+    """Причины, которые доказывают смену именно этого поколения."""
+    more = {"kill": "", "restart": "|экземпляр сменился", "recreate": "|Docker API: 404"}[how]
+    return f"{name}: (контейнер не работает|процесс контейнера исчез{more})"
+
+
 def recycle(name: str, how: str):
     """Смена поколения: kill, рестарт или пересоздание egress либо соседа по области."""
 
     def event(w: Observer, egress: str) -> float:
         target = egress if name == "egress" else w.stand.companions[name]
-        at = eh.boottime()
+        death = Death(target)
         if how == "kill":
             w.stand.act("kill", target)
         elif how == "restart":
             w.stand.act("restart", "-t", "0", target)
         else:
             w.stand.drop(target)
-        return at
+        return death.seen()
 
-    # Сверка после команды тоже останавливает выход. Причиной обязана быть смена поколения.
-    trial = by_event(event, unless=REVOKED)
+    trial = by_event(event, gone(name, how), ours=True)
 
     def wrapped(stand: Stand) -> float:
         value = trial(stand)
@@ -1000,15 +1055,16 @@ def t_restarts(stand: Stand) -> None:
         watcher = Observer(stand, egress)
         watcher.must_open()
         name = stand.adopt(watcher)
-        time.sleep(0.5)
+        time.sleep(0.8)
+        steady(watcher, name, eh.boottime())
         if i % 2:
             stand.act("restart", "-t", "0", egress)
         else:
             stand.act("kill", egress)
             stand.act("start", egress)
         need(names_inside(egress) == "lo", "у нового экземпляра есть линк")
-        watcher.finished()
-        need(link_of(name)["n"] > 20, "положительный контроль")
+        why = watcher.finished()["closed"]["why"]
+        need(re.fullmatch(gone("egress", "restart"), why), f"причина: {why}")
         count = link_of(name)["n"]
         time.sleep(0.3)
         need(link_of(name)["n"] == count, "трафик нового экземпляра")
@@ -1024,6 +1080,7 @@ def t_race(stand: Stand) -> None:
         watcher = Observer(stand, egress, break_at=step, do="restart")
         need(not watcher.opened(), f"{step}: выход открылся после перезапуска")
         result = watcher.wait()
+        need(result["error"].startswith("egress: "), f"{step}: причина {result['error']}")
         need(names_inside(egress) == "lo", f"{step}: линк попал в новый экземпляр")
         need(not result["closed"]["residue"], f"{step}: остатки {result['closed']['residue']}")
         need(
@@ -1064,7 +1121,7 @@ def t_two(stand: Stand) -> None:
     need("другой запуск" in second.wait()["error"], "причина отказа")
     time.sleep(3.5)
     need(first.proc.poll() is None, "первый запуск закрылся")
-    need(link_of(first.link)["longest"] > LIMIT_S, "обмен не пережил 3 с при штатном продлении")
+    need(link_of(first.link)["longest"] > LOST_S, "обмен не пережил 3 с при штатном продлении")
     stand.state.update(stop=True)
     first.finished()
     finish(stand, egress)
@@ -1280,25 +1337,40 @@ def t_weak(stand: Stand) -> None:
 
 
 TIMED = {
-    "наблюдатель: SIGKILL": t_kill,
-    "наблюдатель: SIGSTOP": t_freeze,
-    "отзыв": by_event(change(revoked=True), expect=REVOKED),
-    "остановка": by_event(change(stop=True), expect=REVOKED),
-    "билет закрыт": by_event(change(state="CLOSED"), expect=REVOKED),
-    "источник состояния молчит": by_event(mode("silent"), expect="нет ответа"),
-    "источник состояния обрывает": by_event(mode("drop"), expect="ответ"),
-    "egress не отвечает": by_event(pause_egress, unless=REVOKED),
-    "журнал неполон": by_event(spoil_journal, expect="журнал"),
-    "сон системы (имитация)": by_event(jump, "sleep", "спала"),
-    "часы вперёд (имитация)": by_event(jump, "forward", "переведено"),
-    "часы назад (имитация)": by_event(jump, "back", "переведено"),
+    "наблюдатель: SIGKILL": (LOST_S, t_kill),
+    "наблюдатель: SIGSTOP": (LOST_S, t_freeze),
+    "отзыв": (STOP_S, by_event(change(revoked=True), "билет: отозван")),
+    "остановка": (STOP_S, by_event(change(stop=True), "билет: остановлен")),
+    "билет закрыт": (STOP_S, by_event(change(state="CLOSED"), "билет: не действует")),
+    "источник состояния молчит": (
+        LOST_S,
+        by_event(mode("silent"), "источник состояния: нет ответа: TimeoutError"),
+    ),
+    "источник состояния обрывает": (
+        LOST_S,
+        by_event(
+            mode("drop"),
+            r"источник состояния: (ответ оборван|нет ответа: (Connection\w+|BrokenPipe)Error)",
+        ),
+    ),
+    "egress не отвечает": (
+        STOP_S,
+        by_event(pause_egress, "egress: контейнер не работает", ours=True),
+    ),
+    "журнал неполон": (STOP_S, by_event(spoil_journal, "журнал наблюдателя неполон")),
+    "сон системы (имитация)": (STOP_S, by_event(jump, "система спала", "sleep")),
+    "часы вперёд (имитация)": (STOP_S, by_event(jump, "системное время переведено", "forward")),
+    "часы назад (имитация)": (STOP_S, by_event(jump, "системное время переведено", "back")),
 }
 TIMED |= {
-    f"{name}: {how}": recycle(name, how)
+    f"{name}: {how}": (STOP_S, recycle(name, how))
     for name in ("egress", "gate", "executor", "zap")
     for how in ("kill", "restart", "recreate")
 }
-FROM_END = {"конец билета": t_end, "конец билета при бесконечном продлении": t_endless}
+FROM_END = {  # срок считается от T_end: после него - ни одного пакета
+    "конец билета": (0.0, t_end),
+    "конец билета при бесконечном продлении": (0.0, t_endless),
+}
 ONCE = {
     "нет линка": t_no_link,
     "линк без правил (контроль метода)": t_no_rules,
@@ -1368,7 +1440,7 @@ def environment() -> dict[str, str]:
 def chosen(args: argparse.Namespace) -> list[tuple[str, object, int]]:
     """Испытания этой машины. Части `--part` не пересекаются и вместе дают всё."""
     tests = [(n, f, 1) for n, f in ONCE.items()]
-    tests += [(n, f, args.repeat) for n, f in (TIMED | FROM_END).items()]
+    tests += [(n, f, args.repeat) for n, (_, f) in (TIMED | FROM_END).items()]
     if args.smoke:
         return [x for x in tests if x[0] in SMOKE]
     part, total = map(int, args.part.split("/"))
@@ -1384,8 +1456,10 @@ def trial(stand: Stand, name: str, action) -> float | None:
     need(seen == 0, f"ЗАПРЕЩЁННЫЕ ОБРАЩЕНИЯ на узлах: {seen}")
     TAP.check()
     stand.check(f"после испытания «{name}»")
-    limit = 0.0 if name in FROM_END else LIMIT_S
-    need(value is None or value <= limit, f"срок {value} при пределе {limit}")
+    if name in ONCE:
+        return None
+    limit, _ = (TIMED | FROM_END)[name]
+    need(value is not None and value <= limit, f"срок {value} при пределе {limit}")
     return value
 
 
@@ -1448,7 +1522,7 @@ def main() -> int:
     for failure in failures:
         print("ОТКАЗ:", failure)
     print("ИТОГ:", "ОТКАЗ" if failures else "все выбранные испытания выполнены")
-    links = [{"link": k, **v, "ports": len(v["ports"])} for k, v in TAP.links.items()]
+    links = [{"link": k, **v, "ports": len(v["ports"]), "seen": None} for k, v in TAP.links.items()]
     report = {
         "среда": setting, "part": "smoke" if args.smoke else args.part, "repeat": args.repeat,
         "lag": TAP.lag, "lost": TAP.lost, "links": links, "results": results, "failures": failures,

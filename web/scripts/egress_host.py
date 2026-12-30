@@ -293,6 +293,17 @@ def ask(path: str, request: dict[str, Any], limit: float = STEP_S, pid: int | No
 
 # --- Выход
 
+WHY = {"ticket": "чужой", "state": "не действует", "revoked": "отозван", "stop": "остановлен"}
+
+
+@contextlib.contextmanager
+def named(who: str) -> Iterator[None]:
+    """Причина закрытия называет, кто именно её дал."""
+    try:
+        yield
+    except EgressError as error:
+        raise EgressError(f"{who}: {error}") from None
+
 
 @dataclass(frozen=True)
 class Area:
@@ -332,6 +343,7 @@ class Exit:
         self.closed: dict[str, Any] | None = None
         self.renewals: list[float] = []  # время ПЕРЕД командой продления
         self.leased = self.linked = False
+        self.asked = float("-inf")  # когда спросили состояние билета, по которому дают аренду
         self.verified = self.confirmed = self.probed = self.ready = False  # предусловия аренды
         self.index: int | None = None  # ifindex линка: вместе с именем и мостом - доказательство
         self.bridge = ""
@@ -414,7 +426,7 @@ class Exit:
             os.fstat(self.ns).st_ino != self.egress.netns
             or instance(self.area.egress) != self.egress
         ):
-            raise EgressError("экземпляр egress сменился")
+            raise EgressError("egress: экземпляр сменился")
         with inside(self.ns):
             names = sorted(n for _, n in socket.if_nameindex())
         if names != ["lo"]:
@@ -458,6 +470,8 @@ class Exit:
         билет здесь не упоминается. Возвращает поставленное - для сверки."""
         if self.closed is not None or not (self.leased or self.ready):
             raise EgressError("аренда без подтверждённых условий")
+        if boottime() - self.asked > STEP_S:  # за это время билет могли отозвать
+            raise EgressError("ответ о состоянии билета устарел")
         started = boottime()
         length = min(LEASE_S, self.t_end - started)
         if length <= 0:
@@ -578,7 +592,8 @@ class Exit:
 
     def control(self, request: dict[str, Any], limit: float = STEP_S) -> Any:
         path = f"/proc/{self.egress.pid}/root/run/egress/ctl.sock"
-        return ask(path, request, limit, pid=self.egress.pid)
+        with named("egress"):
+            return ask(path, request, limit, pid=self.egress.pid)
 
     def counters(self) -> dict[str, int]:
         data = json.loads(in_ns(self.ns, "nft", "-j", "list", "counters", "table", "inet", TABLE))
@@ -598,22 +613,29 @@ class Exit:
         """Условия **каждого** продления (§6.2.1). Любое неизвестное значение -
         исключение, то есть «нет»."""
         self.check_clocks()
-        if instance(self.area.egress) != self.egress:
-            raise EgressError("экземпляр egress сменился")
-        for name, container in self.area.companions.items():
-            if instance(container) != self.companions[name]:
-                raise EgressError(f"экземпляр {name} сменился")
-        state = self.state()
-        if state != {"ticket": self.ticket.id, "state": "ACTIVE", "revoked": False, "stop": False}:
-            raise EgressError("билет отозван, остановлен или его состояние неизвестно")
+        known = {"egress": self.egress, **self.companions}
+        for name, container in {"egress": self.area.egress, **self.area.companions}.items():
+            with named(name):
+                if instance(container) != known[name]:
+                    raise EgressError("экземпляр сменился")
+        self.asked = boottime()  # до вопроса: ответ не свежее этого
+        with named("источник состояния"):
+            state = self.state()
+        good = {"ticket": self.ticket.id, "state": "ACTIVE", "revoked": False, "stop": False}
+        if state != good:
+            if not isinstance(state, dict) or state.keys() != good.keys():
+                raise EgressError("билет: состояние неизвестно")
+            raise EgressError("билет: " + ", ".join(WHY[k] for k in good if state[k] != good[k]))
         if armed:
             status = self.control({"cmd": "status"})
             if status.get("boot") != self.boot or status.get("ticket") != self.ticket.id:
-                raise EgressError("egress отвечает из другого поколения")
+                raise EgressError("egress: отвечает другое поколение")
         if self.flows is None:
             raise EgressError("нет приёмника сетевого свидетельства")
         self.records += self.flows.read()
-        if self.flows.lost or not self.journal_whole():
+        if self.flows.lost:
+            raise EgressError("потеряны записи ядра")
+        if not self.journal_whole():
             raise EgressError("журнал наблюдателя неполон")
 
     def watch(self) -> str:
