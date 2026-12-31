@@ -89,8 +89,8 @@ UNREADABLE = re.compile(r"<не читается: \d{1,3}>")
 # Модули, которые ядро загружает само для правила `log group` и для veth. Настройками не являются.
 MODULES = {"nft_log", "nfnetlink_log", "veth"}
 # Только для стенда на одноразовой машине GitHub: эти два модуля появлялись между снимками до и
-# после первого `docker start`. Причина в самом Docker - предположение, а не доказанный факт.
-# Допускаются один раз, на этом шаге; сами собой после уборки не исчезают.
+# после первого `docker start`. Допускаются один раз, на этом шаге, и только вместе с доказанной
+# там же причиной, см. `egress_cause`; сами собой после уборки не исчезают.
 START_MODULES = frozenset({"xt_nat", "nf_conntrack_netlink"})
 START_DOCKER = "29.10.1"
 FIRST_CREATE, FIRST_START = "docker create: первый узел", "docker start: первый узел"
@@ -640,7 +640,7 @@ def _key_in(text: str, own: set[str]) -> re.Match[str] | None:
 @functools.cache
 def vocabulary() -> set[str]:
     here = Path(__file__).resolve().parent
-    names = ("check", "host", "flows", "snapshot", "publish", "verdict")
+    names = ("cause", "check", "final", "flows", "host", "publish", "snapshot", "verdict")
     text = "".join((here / f"egress_{n}.py").read_text(encoding="utf-8") for n in names)
     return {x.lower() for x in re.findall(r"\w+", text)}
 

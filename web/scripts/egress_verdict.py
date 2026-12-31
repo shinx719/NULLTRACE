@@ -11,6 +11,7 @@ from collections import Counter
 from collections.abc import Callable
 from typing import Any
 
+import egress_cause
 import egress_flows
 import egress_snapshot as es
 
@@ -80,6 +81,7 @@ ANSWERS = {GOOD, "молчание", "обрыв", "иное"} | {
 }
 MEASURED = {*REASONS, KILLED, ENDLESS} - {RELAY}  # остальным испытаниям предел не нужен
 TARGETS = 6  # запрещённых целей: у сайта, канарейки и хоста, IPv4 и IPv6
+CLOCKS_S = 0.1  # окно журнала ядра по двум часам: машина не засыпала
 LATE_S = 5.0  # больше чем настолько чтение кадра отставать не может
 FIRST, BUILT, FINAL = "до первого шага", "стенд собран", "после уборки"
 BEGUN, SAME, DONE = "начат", "совпало", "выполнено"
@@ -111,6 +113,7 @@ def verdict(files: dict[str, str], plan: Plan) -> list[str]:
         "снимки не подтверждают шаги": Run.shots,
         "после уборки машина не прежняя": Run.restored,
         "модули ядра не подтверждены": Run.modules,
+        "причина загрузки модулей не доказана": Run.cause,
         "нет положительного контроля": Run.control,
         "нет сетевых свидетельств": Run.network,
         "нет свидетельств наблюдателя": Run.observers,
@@ -278,6 +281,20 @@ class Run:
             seen["допущены"] == seen["остались"] == sorted(fresh)
             and all(set(x["модули"]) <= known for x in shots[:at])
             and all(fresh <= set(x["модули"]) <= known | fresh for x in shots[at:])
+        )
+
+    def cause(self) -> bool:
+        """Модули загрузил Docker, и это видно по записям ядра именно этого шага."""
+        cause = json.loads(self.files["cause.json"])
+        bound = cause["привязка"]
+        (step,) = [x for x in self.log if x["шаг"] == es.FIRST_START and x["исход"] == SAME]
+        begun = self.log[step["начало"] - 1]
+        length = cause["окно"]["длилось"] / 1e6
+        return (
+            egress_cause.judge(cause) == []
+            and (bound["шаг"], bound["отпечаток"]) == (step["n"], step["отпечаток"])
+            and begun["начат"] <= bound["с"] < bound["до"] <= step["начат"]
+            and abs(bound["до"] - bound["с"] - length) < CLOCKS_S
         )
 
     def control(self) -> bool:

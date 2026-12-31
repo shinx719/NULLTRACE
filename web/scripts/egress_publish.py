@@ -13,6 +13,7 @@ from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
 from typing import Any
 
+import egress_cause as ec
 import egress_snapshot as es
 import egress_verdict as ev
 
@@ -89,9 +90,51 @@ KINDS = {
     r"steps\.jsonl": "журнал сверок",
     r"result\.json": "итог",
     r"events\.jsonl": "журнал событий",
+    r"cause\.json": "причина загрузки модулей",
     r"observers/[^/]+\.jsonl": "журнал наблюдателя",
     r"observers/[^/]+\.result": "итог наблюдателя",
 }
+
+
+FINAL, REFUSED = "final.json", "refused.json"
+
+
+def known(name: object) -> bool:
+    """Имя файла, который вообще может быть в опубликованном наборе."""
+    return isinstance(name, str) and (
+        name in (FINAL, REFUSED) or any(re.fullmatch(x, name) for x in KINDS)
+    )
+
+
+SHA = match(r"[0-9a-f]{40}")
+RUN = record({"run_id": whole(10**13, 1), "попытка": whole(1, 1), "активация": SHA, "код": SHA})
+CLEANED = record({"удалён": flag, "общий журнал": record(
+    dict.fromkeys((*ec.COMMON, ec.INSTANCES), flag))})  # fmt: skip
+
+
+def cause() -> Check:
+    """`cause.json`: только числа и слова из закрытых списков."""
+    who, at = match(r"P[1-9]\d{0,4}"), whole(10**9, -(10**9))
+    return record({
+        "привязка": record({"запуск": RUN, "шаг": COUNT, "отпечаток": match(r"k[0-9a-f]{11}"),
+                            "с": UP, "до": UP}),
+        "окно": record({"длилось": whole(10**9)}),
+        "запросы": many(record({"процесс": who, "в": at, "ждёт": flag, "имя": one_of(ec.ASKED)})),
+        "modprobe": many(record({"процесс": who, "запущен": at})),
+        "загрузки": many(record({"процесс": who, "в": at, "модуль": one_of(ec.LOADED)})),
+        "выгрузки": COUNT,
+        "контроль": many(record({"процесс": who, "до": at, "после": at, "запущен": maybe(at)})),
+        "псевдонимы": record({k: many(one_of(v)) for k, v in ec.EXPECTED.items()}),
+        "процессы": many(record({"процесс": who, "роль": maybe(one_of(ec.ROLES)),
+                                 "родитель": maybe(who), "рождён": maybe(at),
+                                 "завершён": maybe(at)})),
+        "полнота": many(record({"cpu": whole(4096), "записей": COUNT, "разобрано": COUNT,
+                                **dict.fromkeys(ec.LOSSES, COUNT)})),
+        "процессоров": COUNT,
+        "событий": record(dict.fromkeys(ec.EVENTS, COUNT)),
+        "демоны": record(dict.fromkeys(ec.DAEMONS, flag)),
+        "уборка": CLEANED,
+    })  # fmt: skip
 
 
 class Gate:
@@ -157,6 +200,7 @@ class Gate:
                                          "остались": many(loaded)}))}
             ),
             "журнал событий": lambda v: happened(v) or answered(v),
+            "причина загрузки модулей": cause(),
             "журнал наблюдателя": self.events(
                 opening={"ticket": mine, "link": mine, "egress": mine, "t_end": UP},
                 created={"index": COUNT}, attached={}, link={}, armed={"boot": text}, renewed={},
@@ -295,7 +339,7 @@ def checked(target: Path, own: set[str]) -> Iterator[Path]:
             files, found = {}, ["контроль не выполнен"]
         shutil.rmtree(work)
         if found:
-            files = {"refused.json": json.dumps({"отказ": found}, ensure_ascii=False, indent=1)}
+            files = {REFUSED: json.dumps({"отказ": found}, ensure_ascii=False, indent=1)}
         for name, text in files.items():
             (target / name).parent.mkdir(exist_ok=True)
             (target / name).write_text(text, encoding="utf-8")

@@ -20,7 +20,9 @@ import egress_flows as ef
 import egress_publish as ep
 import egress_snapshot as es
 import egress_verdict as ev
+import test_egress_cause as tc
 from egress_snapshot import Own, Publisher, differences, iptables, nft_objects, reordered, same_rule
+from test_egress_cause import Cause, Cleaning, Shape, Trace  # noqa: F401 - CI запускает их отсюда
 
 NET, BOX, ALIEN = "a" * 64, "b" * 64, "c" * 64
 BRIDGE, VETH, LINK = "br-aaaaaaaaaaaa", "veth1234567", "nx00aabbccdd"
@@ -651,6 +653,7 @@ def evidence(plan: ev.Plan = SMOKE_PLAN) -> dict[str, object]:
     pair("сеть site", keep=True)
     pair(es.FIRST_CREATE, keep=True)
     pair(es.FIRST_START, keep=True)
+    bound = tc.good(steps[-1]["n"], steps[-1]["отпечаток"], steps[-2]["начат"] + 0.001)
     note("стенд собран", "совпало", keep=True)
     note("правила после сборки", "совпало")
     pair("линк включён", keep=True, link=RAW[0])
@@ -707,7 +710,7 @@ def evidence(plan: ev.Plan = SMOKE_PLAN) -> dict[str, object]:
         "модули": {"одноразовая": True, "допущены": sorted(es.START_MODULES),
                    "остались": sorted(es.START_MODULES)},
     }  # fmt: skip
-    return files | {"result.json": result, "steps.jsonl": steps}
+    return files | {"result.json": result, "steps.jsonl": steps, "cause.json": bound}
 
 
 def dump(files: dict[str, object]) -> dict[str, str]:

@@ -1,8 +1,8 @@
 """Испытания контролируемого выхода (T-037, checkpoint 1: И1-И8, И12). Нужны root, Docker, nft,
 nsenter.
 
-    python3 -I web/scripts/egress_check.py --out каталог --docker 29.10.1 [--smoke | --part 1/6]
-    [--repeat 20]
+    python3 -I web/scripts/egress_check.py --out каталог --docker 29.10.1 --origin файл --seal файл
+    --owned файл [--smoke | --part 1/6] [--repeat 20]
 
 ТОЛЬКО одноразовая машина GitHub: в любом другом месте, в том числе в WSL, программа отказывается
 начинать.
@@ -39,6 +39,8 @@ from typing import Any
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+import egress_cause
+import egress_final as ef
 import egress_host as eh
 import egress_publish as ep
 import egress_snapshot as es
@@ -301,6 +303,9 @@ class Stand:
         self.stopped = False
         self.own = es.Own()
         self.disposable = False  # пока не доказано обратное, см. `run`
+        self.origin: dict[str, Any] = {}  # запись GitHub об этом задании
+        self.owned = Path()  # расписка о своём журнале ядра
+        self.last: dict[str, Any] = {}  # последняя запись журнала сверок
         self.id = "nt037-" + secrets.token_hex(8)
         self.prefix = "nx" + secrets.token_hex(2)
         self.dir = Path(tempfile.mkdtemp(prefix=self.id, dir="/run"))
@@ -407,6 +412,7 @@ class Stand:
         except BaseException:
             self.stopped = True  # шаг без записи недоказуем
             raise
+        self.last = item
         return self.steps
 
     def gaps(self) -> list[str]:
@@ -535,7 +541,7 @@ class Stand:
             self.ever.add(made)
             self.own.containers.add(made)
         with self.change(es.FIRST_START if first else "docker start", keep=first):
-            docker("start", made)
+            watched = self.observed(made) if first else docker("start", made)
             if args[:2] != ("--network", "none"):  # veth создаёт Docker: имя и индекс - от ядра
                 pid = docker("inspect", "-f", "{{.State.Pid}}", made)
                 ns = ("nsenter", f"--net=/proc/{pid}/ns/net")
@@ -543,7 +549,32 @@ class Stand:
                 index = shown[0]["link_index"]
                 self.own.interfaces[socket.if_indextoname(index)] = index
                 self.own.rules |= self.expected_rules
+        if first:
+            self.prove(*watched)
         return made
+
+    def observed(self, made: str) -> tuple[dict[str, Any], float, float]:
+        """Первый запуск под журналом ядра. Журнал убран раньше, чем кончится шаг."""
+        with egress_cause.Watch(self.receipt) as watch:
+            since = eh.boottime()
+            docker("start", made)
+            until = eh.boottime()
+        need(watch.cause, "журнал ядра пуст")
+        return watch.cause, since, until
+
+    def receipt(self, mark: list[int]) -> None:
+        with open(self.owned, "x", encoding="utf-8") as file:
+            json.dump({"запуск": self.origin["запуск"], "метка": mark}, file)
+
+    def prove(self, cause: dict[str, Any], since: float, until: float) -> None:
+        """Кто загрузил модули - до любых следующих шагов. Не доказано - стенд остановлен."""
+        step = {"запуск": self.origin["запуск"], "шаг": self.last["n"],
+                "отпечаток": self.last["отпечаток"], "с": since, "до": until}  # fmt: skip
+        text = json.dumps({"привязка": step, **cause}, ensure_ascii=False, indent=1)
+        (self.out / "cause.json").write_text(text, encoding="utf-8")
+        if found := egress_cause.judge(cause):
+            self.stopped = True
+            raise HostChangedError("причина загрузки модулей не доказана: " + "; ".join(found))
 
     def node(self, ip: str) -> str:
         ports = [("tcp", 443), ("tcp", 8443), ("udp", 5353)]
@@ -1727,15 +1758,43 @@ def main() -> int:
     parser.add_argument("--repeat", type=int, default=20)
     parser.add_argument("--part", default="1/1")
     parser.add_argument("--smoke", action="store_true")
+    parser.add_argument("--origin", type=Path, required=True)  # пишет `egress_final.py origin`
+    parser.add_argument("--seal", type=Path, required=True)  # отпечатки проверенных файлов
+    parser.add_argument("--owned", type=Path, required=True)  # её читает `egress_final.py after`
     args = parser.parse_args()
     es.Publisher(secrets.token_bytes(32)).guard()  # до стенда: любая ошибка только через словарь
-    if why := refusal(args.docker):
+    if why := unproven(args.origin) or refusal(args.docker):
         print("ОТКАЗ НАЧИНАТЬ:", "; ".join(why), file=sys.stderr)
         return 2
-    signal.signal(
-        signal.SIGTERM, lambda *_: sys.exit(3)
-    )  # отмена задания тоже проходит через уборку
-    return ep.report(Path(args.out), lambda out, own: run(args, out, own), plan(args))
+    out = Path(args.out)
+    for number in STOPS:
+        signal.signal(number, leave)  # отмена задания и свой срок тоже проходят через уборку
+    if args.smoke:
+        signal.alarm(SMOKE_S)
+    try:
+        return ep.report(out, lambda work, own: run(args, work, own), plan(args))
+    finally:
+        with open(args.seal, "x", encoding="utf-8") as file:
+            json.dump(ef.prints(out), file)
+
+
+SMOKE_S = 420  # раньше срока шага: остальное время - на уборку
+STOPS = tuple(getattr(signal, x) for x in ("SIGINT", "SIGTERM", "SIGALRM") if hasattr(signal, x))
+
+
+def leave(*_: object) -> None:
+    """Первый сигнал прекращает работу, остальные не прерывают уборку."""
+    for number in STOPS:
+        signal.signal(number, signal.SIG_IGN)
+    sys.exit(3)
+
+
+def unproven(path: Path) -> list[str]:
+    try:
+        fine = ef.proven(json.loads(path.read_text(encoding="utf-8")))
+    except (OSError, ValueError):
+        fine = False
+    return [] if fine else ["происхождение машины не доказано"]
 
 
 FACTS = ("контроль", "метод", "IPv6", "модули")
@@ -1755,7 +1814,10 @@ def run(args: argparse.Namespace, out: Path, own: set[str]) -> tuple[int, list[s
     started = time.monotonic()
     stand = Stand(before, out)
     stand.names.guard()
-    stand.disposable = not elsewhere() and setting["docker"] == es.START_DOCKER
+    stand.origin = json.loads(args.origin.read_text(encoding="utf-8"))
+    stand.owned = args.owned
+    hosted = not elsewhere() and ef.proven(stand.origin)
+    stand.disposable = hosted and setting["docker"] == es.START_DOCKER
     current = "сборка"
     try:
         TAP = Tap(stand.prefix, EGRESS, SITE)

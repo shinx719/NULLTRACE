@@ -16,6 +16,8 @@ from unittest import mock
 
 import egress_check as ec
 import egress_host as eh
+import test_egress_cause as tc
+from test_egress_final import Cleanup, Draft, FromGit, Inputs, Origin, Published, Sealed  # noqa: F401 - CI запускает их отсюда
 
 HOSTED = {"GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "github-hosted"}
 BOX = "a" * 64
@@ -94,6 +96,8 @@ class Modules(unittest.TestCase):
         stand, steps = self.ready(), []
         stand.made, stand.ever, stand.id = [], set(), "nt037-x"
         stand.check = lambda where, keep=False, begun=None: steps.append((where, keep))
+        seen: list[object] = []
+        stand.observed, stand.prove = lambda made: (made,), seen.append
         with (
             mock.patch.object(ec, "docker", side_effect=lambda *a: BOX + str(len(steps))),
             mock.patch.object(eh, "boottime", return_value=1.0),
@@ -105,6 +109,67 @@ class Modules(unittest.TestCase):
                 stand.container("--network", "none", "x")
         first = [(ec.es.FIRST_CREATE, True), (ec.es.FIRST_START, True)]
         self.assertEqual(steps, first + [("docker create", False), ("docker start", False)] * 2)
+        self.assertEqual(len(seen), 1)  # причина доказывается один раз, на первом запуске
+
+
+class Observed(unittest.TestCase):
+    """Первый запуск идёт под журналом ядра; без доказанной причины стенд останавливается."""
+
+    def setUp(self) -> None:
+        self.stand = bare_stand()
+        there = tempfile.TemporaryDirectory()
+        self.addCleanup(there.cleanup)
+        self.stand.out, self.stand.origin = Path(there.name), {"запуск": tc.RUN}
+        self.stand.owned = self.stand.out / "owned"
+        self.stand.last = {"n": 8, "отпечаток": "k8d80ffc149e"}
+        self.kernel = tc.Kernel()
+
+    def start(self, action=tc.docker_start) -> None:
+        ready = tc.watch(self.kernel)
+        with (
+            mock.patch.object(
+                ec.egress_cause, "Watch", lambda own: setattr(ready, "own", own) or ready
+            ),
+            mock.patch.object(ec, "docker", side_effect=lambda *_: action(self.kernel)),
+            mock.patch.object(eh, "boottime", side_effect=[5.0, 6.0]),
+        ):
+            self.stand.prove(*self.stand.observed(BOX))
+
+    def saved(self) -> dict:
+        return json.loads((self.stand.out / "cause.json").read_text(encoding="utf-8"))
+
+    def test_proven(self) -> None:
+        self.start()
+        bound = {"запуск": tc.RUN, "шаг": 8, "отпечаток": "k8d80ffc149e", "с": 5.0, "до": 6.0}
+        self.assertEqual((self.saved()["привязка"], self.stand.stopped), (bound, False))
+        receipt = json.loads(self.stand.owned.read_text(encoding="utf-8"))
+        self.assertEqual(receipt, {"запуск": tc.RUN, "метка": [12, 71]})
+        self.assertFalse(self.kernel.made)  # к проверке журнала ядра уже нет
+
+    def test_not_proven_stops_the_stand(self) -> None:
+        with self.assertRaises(ec.HostChangedError):
+            self.start(lambda k: k.modprobe("xt_nat", "nf_conntrack_netlink"))
+        self.assertTrue(self.stand.stopped)
+        self.assertEqual(self.saved()["загрузки"][0]["модуль"], "xt_nat")  # отказ тоже публикуется
+
+    def test_failed_command_cleans_the_journal(self) -> None:
+        with self.assertRaises(RuntimeError):
+            self.start(mock.Mock(side_effect=RuntimeError))
+        self.assertFalse(self.kernel.made)
+        self.assertFalse((self.stand.out / "cause.json").exists())
+
+    def test_machine_must_be_proven_before_docker(self) -> None:
+        path = self.stand.out / "origin.json"
+        self.assertTrue(ec.unproven(path))
+        for text in ("", "null", "{}", '{"запуск": {}, "происхождение": {}}'):
+            path.write_text(text, encoding="utf-8")
+            self.assertTrue(ec.unproven(path), text)
+
+    def test_second_signal_does_not_break_cleaning(self) -> None:
+        with mock.patch.object(ec.signal, "signal") as put, self.assertRaises(SystemExit):
+            ec.leave()
+        self.assertEqual([x.args for x in put.call_args_list],
+                         [(x, ec.signal.SIG_IGN) for x in ec.STOPS])  # fmt: skip
 
 
 class Parts(unittest.TestCase):
