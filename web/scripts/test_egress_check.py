@@ -9,6 +9,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -41,6 +42,71 @@ class Refusal(unittest.TestCase):
         self.assertTrue(self.why("6.8.0", HOSTED | {"RUNNER_ENVIRONMENT": "self-hosted"}))
 
 
+class Modules(unittest.TestCase):
+    """Два модуля допускаются только на первом `docker start` и только на одноразовой машине."""
+
+    BOTH = ("nf_conntrack_netlink", "xt_nat")
+
+    def check(self, stand: ec.Stand, step: str, *names: str) -> None:
+        now = {x: [] for x in ("модули", "iptables")} | {"модули": ["veth", *names]}
+        with (
+            mock.patch.object(ec.es, "collect", return_value=now),
+            mock.patch.object(eh, "boottime", return_value=1.0),
+        ):
+            stand.check(step)
+
+    def ready(self, disposable: object = True) -> ec.Stand:
+        stand = bare_stand()
+        stand.before, stand.disposable = {"модули": ["veth"], "iptables": []}, disposable
+        return stand
+
+    def test_only_this_step(self) -> None:
+        stand = self.ready()
+        self.check(stand, ec.es.FIRST_CREATE)
+        self.check(stand, ec.es.FIRST_START, *self.BOTH)
+        self.check(stand, "docker start", *self.BOTH)  # дальше они уже известны
+        self.assertEqual((stand.own.modules, stand.stopped), (set(self.BOTH), False))
+        with self.assertRaises(ec.HostChangedError):  # допущенный исчез - тоже изменение
+            self.check(stand, "docker start", "xt_nat")
+        self.assertTrue(stand.stopped)
+
+    def test_refused(self) -> None:
+        first = ec.es.FIRST_START
+        for disposable, step, names in (
+            (False, first, self.BOTH), (None, first, self.BOTH), (1, first, self.BOTH),
+            (True, "docker start", self.BOTH), (True, ec.es.FIRST_CREATE, ["xt_nat"]),
+            (True, f"{first}: после сбоя", ["xt_nat"]), (True, first, [*self.BOTH, "xt_set"]),
+            (True, first, ["xt_nat2"]), (True, first, ["nf_nat"]),
+        ):  # fmt: skip
+            stand = self.ready(disposable)
+            with self.subTest(d=disposable, step=step, names=names):
+                with self.assertRaises(ec.HostChangedError):
+                    self.check(stand, step, *names)
+                self.assertTrue(stand.stopped)
+
+    def test_second_module_later(self) -> None:
+        stand = self.ready()
+        self.check(stand, ec.es.FIRST_START, "xt_nat")
+        with self.assertRaises(ec.HostChangedError):
+            self.check(stand, "docker start", *self.BOTH)
+
+    def test_step_name_belongs_to_first_container(self) -> None:
+        stand, steps = self.ready(), []
+        stand.made, stand.ever, stand.id = [], set(), "nt037-x"
+        stand.check = lambda where, keep=False, begun=None: steps.append((where, keep))
+        with (
+            mock.patch.object(ec, "docker", side_effect=lambda *a: BOX + str(len(steps))),
+            mock.patch.object(eh, "boottime", return_value=1.0),
+        ):
+            for built in (None, None, {}):
+                stand.built = built
+                if built is not None:
+                    stand.made = []  # все контейнеры удалены, но сборка давно закончена
+                stand.container("--network", "none", "x")
+        first = [(ec.es.FIRST_CREATE, True), (ec.es.FIRST_START, True)]
+        self.assertEqual(steps, first + [("docker create", False), ("docker start", False)] * 2)
+
+
 class Parts(unittest.TestCase):
     def test_parts_cover_everything_once(self) -> None:
         def names(**kw) -> list[str]:
@@ -52,6 +118,35 @@ class Parts(unittest.TestCase):
         split = [n for i in range(1, 7) for n in names(part=f"{i}/6")]
         self.assertEqual(sorted(split), sorted(everything))
         self.assertEqual(sorted(names(smoke=True)), sorted(ec.SMOKE))
+
+    def test_plan_names_every_trial_with_its_limit(self) -> None:
+        args = argparse.Namespace(docker="29.10.1", repeat=1, smoke=True, part="1/1")
+        smoke = ec.plan(args)
+        self.assertEqual((smoke.part, smoke.tests), ("smoke", dict.fromkeys(ec.SMOKE, (1, None))))
+        full = ec.plan(argparse.Namespace(**vars(args) | {"smoke": False, "repeat": 20}))
+        for name, (count, limit) in full.tests.items():
+            self.assertEqual((count, limit is None), (1, True) if name in ec.ONCE else (20, False))
+
+    def test_trial_leaves_its_own_evidence(self) -> None:
+        """Строка испытания - то, по чему потом решается успех."""
+        for name, timed in (("отзыв", ec.Timed("nxb", 5.0, 6.0)), ("нет линка", None)):
+            tap = mock.Mock(links={"nxa": {}})
+            tap.seal.return_value = {"bad": [], "last": 5.5}
+            stand = mock.Mock(rows=[], tickets=["old"], expected=0)
+            stand.hits.return_value = {"forbidden": 0}
+
+            def action(_: object, tap=tap, stand=stand, timed=timed) -> ec.Timed | None:
+                tap.links["nxb"] = {}
+                stand.tickets.append("new")
+                return timed
+
+            with mock.patch.object(ec, "TAP", tap), mock.patch.object(ec.time, "sleep"):
+                value = ec.trial(stand, name, action)
+            row = {"испытание": name, "линки": ["nxb"], "билеты": ["new"], "запрещено": 0}
+            numbers = (1.0, "nxb", 5.0, 5.5, 6.0, 0.5) if timed else (None,) * 6
+            keys = ("предел", "линк", "с", "последний", "до", "значение")
+            row |= {"узлы": 0, "процесс": None} | dict(zip(keys, numbers, strict=True))
+            self.assertEqual((stand.rows, value), ([row], row["значение"]))
 
 
 class Unlink(unittest.TestCase):
@@ -88,7 +183,7 @@ def bare_stand() -> ec.Stand:
     stand = ec.Stand.__new__(ec.Stand)
     stand.stopped, stand.before, stand.built, stand.own = False, {}, None, ec.es.Own()
     stand.names, stand.save, stand.record = mock.Mock(), mock.Mock(), mock.Mock()
-    stand.live, stand.halted = set(), set()
+    stand.live, stand.halted, stand.disposable = set(), set(), False
     stand.state = {"state": "ACTIVE", "revoked": False, "stop": False}
     return stand
 
@@ -690,10 +785,10 @@ class Verdict(unittest.TestCase):
 
     GONE = "gate: контейнер не работает"
 
-    def outcome(self, why: str, expect: str, ours: bool = False, **change: object) -> float:
+    def outcome(self, why: str, test: str, ours: bool = False, **change: object) -> float:
         """Событие - в 10.0. По умолчанию закрытие в 10.2, последний пакет в 10.4."""
         case = {"at": 10.2, "last": 10.4, "alive": 10.3, "removed": 10.4, "halted": False} | change
-        stand, watcher = mock.Mock(halted=set()), mock.Mock(ticket="t")
+        stand, watcher = mock.Mock(halted=set()), mock.Mock(ticket="t", proof=None)
         watcher.flow.alive = case["alive"]
         if case["halted"]:
             stand.halted.add("t")
@@ -705,13 +800,13 @@ class Verdict(unittest.TestCase):
             mock.patch.object(ec, "finish"),
             mock.patch.object(ec.time, "sleep"),
         ):
-            timed = ec.by_event(None, expect, ours=ours)(stand)
+            timed = ec.by_event(None, test, ours=ours)(stand)
             self.assertEqual(timed, ec.Timed("nx", 10.0, case["removed"] + 0.05))
             return case["last"] - timed.since
 
     def test_only_the_expected_reason(self) -> None:
-        self.assertAlmostEqual(self.outcome("билет: отозван", "билет: отозван"), 0.4)
-        gone = ec.gone("gate", "kill")
+        self.assertAlmostEqual(self.outcome("билет: отозван", "отзыв"), 0.4)
+        gone = "gate: kill"
         self.assertAlmostEqual(self.outcome(self.GONE, gone, True, halted=True), 0.4)
         for why in (
             "билет истёк",
@@ -728,7 +823,7 @@ class Verdict(unittest.TestCase):
             with self.subTest(why), self.assertRaisesRegex(ec.TrialError, "причина"):
                 self.outcome(why, gone, True)
         with self.assertRaisesRegex(ec.TrialError, "причина"):
-            self.outcome("билет: отозван, остановлен", "билет: отозван")
+            self.outcome("билет: отозван, остановлен", "отзыв")
 
     def test_other_ways_to_close_do_not_count(self) -> None:
         for change, why in (
@@ -737,7 +832,7 @@ class Verdict(unittest.TestCase):
             ({"alive": 9.0}, "до события"),
         ):
             with self.subTest(change), self.assertRaisesRegex(ec.TrialError, why):
-                self.outcome("билет: отозван", "билет: отозван", **change)
+                self.outcome("билет: отозван", "отзыв", **change)
 
     def test_exchange_at_the_moment_of_the_event(self) -> None:
         good = {"n": 100, "flows": exchange(8.0, 9.95)}
@@ -804,7 +899,7 @@ class Verdict(unittest.TestCase):
                 tap.links["nx"]["last"] = 100.0 + late
             return more.get("result", ec.Timed("nx", 100.0))
 
-        stand = mock.Mock(expected=0)
+        stand = mock.Mock(expected=0, tickets=[])
         stand.hits.return_value = {"forbidden": 0}
         with (
             mock.patch.object(ec, "TAP", tap),
@@ -829,6 +924,9 @@ class Verdict(unittest.TestCase):
             watcher.renewed.return_value, watcher.flow.alive = 9.0, 29.9
             watcher.journal.return_value = [{"t_end": 30.0}]
             watcher.proc.poll.return_value = 0
+            watcher.proc.wait.return_value = -9
+            kind = "SIGSTOP" if run is ec.t_freeze else "SIGKILL"
+            watcher.proof = watcher.fate.return_value = {"вид": kind, "рождён": 5}
             second = mock.Mock()
             second.opened.return_value = False
             second.wait.return_value = {"error": "остатки"}
@@ -841,10 +939,21 @@ class Verdict(unittest.TestCase):
                 mock.patch.object(ec.os.path, "exists", return_value=True),
                 mock.patch.object(ec.time, "sleep"),
                 mock.patch.object(ec.signal, "SIGCONT", 18, create=True),
+                mock.patch.object(ec, "state_of", return_value=("T", "5")) as state,
                 mock.patch.object(eh, "boottime", return_value=10.0),
             ):
-                self.assertEqual(run(stand), ec.Timed("nx", since))
+                timed = run(stand)
+                self.assertEqual((timed.link, timed.since), ("nx", since))
+                self.assertEqual(timed.proof["исход"], ec.ev.FATES[kind])
                 finish.assert_called_once()
+                # Событие, которого ядро не подтвердило, ничего не измеряет.
+                state.return_value = ("S", "5") if run is ec.t_freeze else ("T", "5")
+                watcher.proc.wait.return_value = 0
+                with self.assertRaisesRegex(ec.TrialError, "не подтверждено"):
+                    run(stand)
+                state.return_value, watcher.proc.wait.return_value = ("T", "6"), 0
+                with self.assertRaisesRegex(ec.TrialError, "не подтверждено"):
+                    run(stand)
 
 
 class Halt(unittest.TestCase):
@@ -852,6 +961,7 @@ class Halt(unittest.TestCase):
 
     def test_nothing_runs_after_a_difference(self) -> None:
         stand = bare_stand()
+        stand.made, stand.ever = [], set()
         with (
             mock.patch.object(eh, "boottime", return_value=1.0),
             mock.patch.object(ec, "docker") as docker,
@@ -871,6 +981,141 @@ class Halt(unittest.TestCase):
                 with self.assertRaises(ec.HostChangedError):
                     step()
             self.assertEqual(docker.call_count, 2)
+
+
+class Names(unittest.TestCase):
+    """Своё имя остаётся своим и после удаления: иначе журнал шагов не сошёлся бы сам с собой, а
+    контроль публикации отверг бы даже удачный прогон."""
+
+    def test_removed_container(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            stand = bare_stand()
+            del stand.record
+            stand.out, stand.steps, stand.id = Path(folder), 0, "nt037-" + "0" * 16
+            stand.nets, stand.links, stand.tickets = [], {}, []
+            stand.made, stand.ever = [BOX], {BOX}
+            stand.names = ec.es.Publisher(b"x", stand.mine)
+            empty = {x: [] for x in ec.ep.SECTIONS}
+            stand.before = empty
+            stand.names.learn(empty | {"контейнеры": [f"{BOX} nt037-x running python"]})
+            with (
+                mock.patch.object(ec, "docker", return_value=stand.id),
+                mock.patch.object(ec.es, "collect", return_value=empty),
+                mock.patch.object(eh, "boottime", return_value=1.0),
+            ):
+                stand.drop(BOX)
+            text = (Path(folder) / "steps.jsonl").read_text(encoding="utf-8")
+        names = [json.loads(x)["шаг"] for x in text.splitlines()]
+        self.assertEqual((names, stand.made), ([f"docker rm {BOX}"] * 2, []))
+        self.assertEqual(ec.ep.leaks({"steps.jsonl": text}, stand.mine()), [])
+
+    def test_link_that_was_never_created(self) -> None:
+        watcher = ec.Observer.__new__(ec.Observer)
+        watcher.stand, watcher.proc = mock.Mock(prefix="nxaa", ever=set()), mock.Mock()
+        watcher.lines = lambda limit: iter(())
+        watcher.result = mock.Mock()
+        watcher.result.read_text.return_value = '{"link": "nxaa01"}'
+        watcher.wait()
+        self.assertEqual(watcher.stand.ever, {"nxaa01"})
+        watcher.result.read_text.return_value = '{"link": "eth0"}'
+        with self.assertRaises(ec.TrialError):
+            watcher.wait()
+
+
+class Moments(unittest.TestCase):
+    """Начало срока записывает стенд, а миг, с которого ответ изменился, - источник состояния."""
+
+    def stand(self, folder: str) -> ec.Stand:
+        stand = bare_stand()
+        stand.out, stand.moments, stand.writing = Path(folder), 0, threading.Lock()
+        stand.state_mode = "answer"
+        return stand
+
+    def records(self, folder: str) -> list[dict]:
+        text = (Path(folder) / "events.jsonl").read_text(encoding="utf-8")
+        self.assertEqual(ec.ep.leaks({"events.jsonl": text}, {"t"}), [])
+        return [json.loads(x) for x in text.splitlines()]
+
+    def test_every_answer_is_recorded(self) -> None:
+        good = {"ticket": "t", "state": "ACTIVE", "revoked": False, "stop": False}
+        for change, mode, said, reply in (
+            ({}, "answer", "верно", good),
+            ({"revoked": True}, "answer", "билет: отозван", good | {"revoked": True}),
+            ({"stop": True}, "answer", "билет: остановлен", good | {"stop": True}),
+            ({"state": "CLOSED"}, "answer", "билет: не действует", good | {"state": "CLOSED"}),
+            ({"ticket": "x"}, "answer", "иное", good | {"ticket": "x"}),
+            ({"extra": 1}, "answer", "иное", good | {"extra": 1}),
+            ({}, "silent", "молчание", None),
+            ({}, "drop", "обрыв", None),
+        ):
+            with self.subTest(said=said, change=change), tempfile.TemporaryDirectory() as folder:
+                stand = self.stand(folder)
+                stand.state |= change
+                stand.state_mode = mode
+                with mock.patch.object(eh, "boottime", side_effect=[1.0, 2.0]):
+                    self.assertEqual(stand.reply("t"), reply)
+                want = {"n": 1, "билет": "t", "ответ": said, "начато": 1.0, "кончено": 2.0}
+                self.assertEqual(self.records(folder), [want])
+
+    def test_answer_without_a_record_is_not_given(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            stand = self.stand(folder + "/нет")
+            clock = mock.patch.object(eh, "boottime", return_value=1.0)
+            with clock, self.assertRaises(OSError):
+                stand.reply("t")
+            self.assertEqual(stand.moments, 0)
+
+    def test_event_is_recorded_when_it_happens(self) -> None:
+        """Время берётся до события, запись делается сразу после него и до закрытия выхода."""
+        for own in (None, 7.0):
+            with tempfile.TemporaryDirectory() as folder:
+                stand, log = self.stand(folder), []
+                watcher = mock.Mock(ticket="t", stand=stand)
+
+                def closing(_: object, event, kind: str, watcher=watcher, log=log) -> tuple:
+                    log.append(event(watcher, "e"))
+                    raise InterruptedError
+
+                with (
+                    mock.patch.object(ec, "closing", closing),
+                    mock.patch.object(eh, "boottime", side_effect=[1.0, 2.0]),
+                    self.assertRaises(InterruptedError),
+                ):
+                    ec.by_event(lambda *_, own=own: own, "отзыв")(stand)
+                if own is None:
+                    want = {"n": 1, "билет": "t", "событие": "отзыв", "начато": 1.0, "кончено": 2.0}
+                    self.assertEqual((log, self.records(folder)), ([1.0], [want]))
+                else:  # исход процесса записывает своё свидетельство сам
+                    self.assertEqual((log, stand.moments), ([7.0], 0))
+
+    def test_table_names_the_same_events(self) -> None:
+        self.assertEqual(ec.ev.RECORDED - ec.TIMED.keys(), set())
+        self.assertEqual(ec.ev.MEASURED, ec.TIMED.keys() | ec.FROM_END.keys())
+
+
+class Witness(unittest.TestCase):
+    """Чей это процесс, говорит ядро, а не переменная стенда."""
+
+    def test_ticket_from_the_command_line(self) -> None:
+        watcher = ec.Observer.__new__(ec.Observer)
+        watcher.stand, watcher.proc = ec.Stand.__new__(ec.Stand), mock.Mock(pid=42)
+        watcher.ticket = "t"
+        for ticket, fine in (("t", True), ("other", False)):
+            config = json.dumps({"ticket": {"id": ticket}}).encode()
+            line = b"py\0_observe\0" + config + b"\0"
+            with (
+                self.subTest(ticket),
+                mock.patch.object(ec.Path, "read_bytes", return_value=line),
+                mock.patch.object(ec, "state_of", return_value=("S", "77")),
+                mock.patch.object(eh, "boottime", return_value=1.0),
+            ):
+                if fine:
+                    proof = watcher.fate("SIGKILL")
+                    self.assertEqual((proof["билет"], proof["рождён"]), ("t", 77))
+                    self.assertEqual(ec.confirm(proof, True)["исход"], "убит сигналом 9")
+                else:
+                    with self.assertRaisesRegex(ec.TrialError, "не того билета"):
+                        watcher.fate("SIGKILL")
 
 
 class Steps(unittest.TestCase):
@@ -983,8 +1228,9 @@ class Library(unittest.TestCase):
         self.assertFalse(eh.same_rules("", ""))
 
     def test_stop_reaches_only_the_checked_process(self) -> None:
-        out, other = exit_for(), subprocess.Popen([sys.executable, "-c", "input()"], stdin=-1)
-        own = subprocess.Popen([sys.executable, "-c", "input()"], stdin=-1)
+        out = exit_for()
+        other = subprocess.Popen([sys.executable, "-c", "open(0).read()"], stdin=-1)
+        own = subprocess.Popen([sys.executable, "-c", "open(0).read()"], stdin=-1)
         try:
             out.pidfd = os.pidfd_open(own.pid)
             again = os.dup(out.pidfd)
@@ -994,6 +1240,7 @@ class Library(unittest.TestCase):
             out.stop_egress()
             self.assertIsNone(other.poll())
         finally:
+            own.communicate()
             other.communicate()
 
     def removal(self, state: tuple, seen: tuple, exists: list[bool]) -> tuple[bool, bool]:

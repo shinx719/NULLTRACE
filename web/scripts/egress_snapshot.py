@@ -15,6 +15,7 @@
 
 import argparse
 import collections
+import functools
 import hashlib
 import hmac
 import ipaddress
@@ -30,14 +31,69 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 Snapshot = dict[str, list[str]]
 DOCKER = ("docker", "--host", "unix:///var/run/docker.sock")
 # Меняются сами по себе и настройками не являются.
 VOLATILE = {"netfilter/nf_conntrack_count"}
-SECRET = ("/stable_secret", "/tcp_fastopen_key")  # ключи ядра: не читаем вовсе
+SECRET = {  # ключи ядра: не читаем вовсе
+    "stable_secret",
+    "tcp_fastopen_key",
+    "netdev_rss_key",
+}
+# Путь говорит о ключе. Незнакомый такой параметр останавливает снимок до чтения; эти разобраны по
+# исходникам ядра и ключей не содержат. По одному на строку: соседние имена сканер секретов
+# принимает за пару «ключ, значение».
+SUSPECT = re.compile(r"key|secret|seed|salt|token|cookie|passw|hmac|random")
+REVIEWED = {
+    "ipv4/fib_multipath_hash_seed",
+    "ipv4/ipfrag_secret_interval",
+    "ipv4/tcp_syncookies",
+    "ipv6/ip6frag_secret_interval",
+    "ipv6/conf/*/seg6_require_hmac",
+    "netfilter/nf_conntrack_sctp_timeout_cookie_echoed",
+    "netfilter/nf_conntrack_sctp_timeout_cookie_wait",
+}
+# Только эти настройки публикуются значением: полный путь и точный вид. Остальные скрываются
+# целиком, но их изменение видно: сверка идёт по исходным значениям, а псевдоним меняется вместе с
+# ними.
+OPEN = [
+    (re.compile(path), re.compile(value))
+    for path, value in (
+        (
+            r"ipv4/conf/\*/(accept_local|accept_redirects|accept_source_route|arp_accept|arp_announce"
+            r"|arp_filter|arp_ignore|bc_forwarding|forwarding|log_martians|mc_forwarding"
+            r"|promote_secondaries|proxy_arp|proxy_arp_pvlan|route_localnet|rp_filter"
+            r"|secure_redirects|send_redirects|shared_media|src_valid_mark)"
+            r"|ipv6/conf/\*/(accept_dad|accept_ra|accept_redirects|accept_source_route|addr_gen_mode"
+            r"|autoconf|disable_ipv6|force_forwarding|forwarding|mc_forwarding|proxy_ndp"
+            r"|use_tempaddr)"
+            r"|ipv4/(ip_forward|ip_nonlocal_bind|tcp_syncookies)|ipv6/ip_nonlocal_bind"
+            r"|bridge/bridge-nf-call-(arptables|ip6tables|iptables)|netfilter/nf_log_all_netns"
+            r"|netfilter/nf_conntrack_(acct|checksum|events|tcp_be_liberal|tcp_loose|timestamp)",
+            r"-?\d",
+        ),
+        (
+            r"(netfilter/)?nf_conntrack_max|netfilter/nf_conntrack_(buckets|expect_max)"
+            r"|netfilter/nf_conntrack_(generic|icmp|icmpv6|udp)_timeout"
+            r"|netfilter/nf_conntrack_(udp_timeout_stream|tcp_timeout_[a-z_]+)"
+            r"|ipv4/ip_unprivileged_port_start",
+            r"\d{1,7}",
+        ),
+        (r"ipv4/ip_local_port_range", r"\d{1,5} \d{1,5}"),
+        (r"ipv4/fib_multipath_hash_seed", r"0"),
+    )
+]
+UNREADABLE = re.compile(r"<не читается: \d{1,3}>")
 # Модули, которые ядро загружает само для правила `log group` и для veth. Настройками не являются.
 MODULES = {"nft_log", "nfnetlink_log", "veth"}
+# Только для стенда на одноразовой машине GitHub: эти два модуля появлялись между снимками до и
+# после первого `docker start`. Причина в самом Docker - предположение, а не доказанный факт.
+# Допускаются один раз, на этом шаге; сами собой после уборки не исчезают.
+START_MODULES = frozenset({"xt_nat", "nf_conntrack_netlink"})
+START_DOCKER = "29.10.1"
+FIRST_CREATE, FIRST_START = "docker create: первый узел", "docker start: первый узел"
 
 
 @dataclass
@@ -49,6 +105,7 @@ class Own:
     containers: set[str] = field(default_factory=set)  # полные ID
     interfaces: dict[str, int] = field(default_factory=dict)  # имя -> ifindex
     rules: dict[str, int] = field(default_factory=dict)  # строка iptables-save -> место в цепочке
+    modules: set[str] = field(default_factory=set)  # допущены на `FIRST_START`, см. `admitted`
 
 
 def _run(*args: str) -> str:
@@ -61,15 +118,33 @@ def _run(*args: str) -> str:
     return done.stdout
 
 
-def _sysctl() -> list[str]:
+def general(name: str) -> str:
+    """Полный путь параметра без имени интерфейса."""
+    return re.sub(r"^(ipv[46]/(?:conf|neigh)/)[^/]+/", r"\1*/", name)
+
+
+def keylike(name: str) -> bool:
+    path = general(name)
+    return path.rpartition("/")[2] in SECRET or bool(SUSPECT.search(path) and path not in REVIEWED)
+
+
+def is_open(name: str, value: str) -> bool:
+    """Значение этого параметра можно публиковать как есть."""
+    path = general(name)
+    known = any(p.fullmatch(path) and v.fullmatch(value) for p, v in OPEN)
+    return known or bool(UNREADABLE.fullmatch(value))
+
+
+def _sysctl(root: Path = Path("/proc/sys/net")) -> list[str]:
     """Все настройки сети, а не выбранный список: заранее неизвестно, что именно изменится."""
-    root = Path("/proc/sys/net")
     out = []
     files = (Path(top) / name for top, _, names in os.walk(root) for name in names)
     for path in sorted(files):  # os.walk не падает, если интерфейс исчез во время обхода
         name = path.relative_to(root).as_posix()
-        if name in VOLATILE or name.endswith(SECRET):
+        if name in VOLATILE or path.name in SECRET:
             continue
+        if keylike(name):
+            raise RuntimeError(f"снимок: незнакомая настройка похожа на ключ: {name}")
         try:
             value = " ".join(path.read_text().split())
         except OSError as error:
@@ -431,7 +506,7 @@ def _allowed(section: str, line: str, own: Own) -> bool:
         return line.split()[0] in own.networks
     if section == "контейнеры":
         return line.split()[0] in own.containers
-    return section == "модули" and line in MODULES
+    return section == "модули" and (line in MODULES or line in own.modules)
 
 
 def _take(left: collections.Counter, line: str) -> bool:
@@ -479,10 +554,18 @@ def differences(before: Snapshot, now: Snapshot, own: Own) -> list[str]:
     return found
 
 
+def admitted(step: str, before: Snapshot, now: Snapshot, disposable: bool) -> set[str]:
+    """Модули, которые появились на единственном шаге, где это допустимо. Иначе - ничего."""
+    if step != FIRST_START or disposable is not True:
+        return set()
+    return (set(now["модули"]) - set(before["модули"])) & START_MODULES
+
+
 def absent(now: Snapshot, own: Own) -> list[str]:
     """Ожидаемые правила Docker, которых нет: список версии неверен, и сверке по нему верить
     нельзя."""
-    return [f"нет ожидаемого правила: {x}" for x in own.rules if x not in now["iptables"]]
+    gone = [f"допущенный модуль исчез: {x}" for x in sorted(own.modules) if x not in now["модули"]]
+    return [f"нет ожидаемого правила: {x}" for x in own.rules if x not in now["iptables"]] + gone
 
 
 def reordered(built: Snapshot, now: Snapshot) -> list[str]:
@@ -514,14 +597,51 @@ postrouting set map flags timeout interval elem rule counter verdict cubic reno 
 pfifo_fast fq noqueue NONE none azure generic microsoft standard WSL2 v0 utility iproute2 libbpf
 nf_tables legacy ubuntu24 """
 KINDS = "сеть|контейнер|образ|интерфейс|boot_id|демон|id|mac|ip|ip6|текст|слово|модуль|число"
-MODULE = re.compile(r"(?:nf|nft|xt|ip|ip6|ipt|br|veth|bridge|overlay|tun|tap|llc|stp)[a-z0-9_]*")
+# Имена модулей ядра, которые публикуются как есть: точный список, а не приставка. Это не список
+# допустимых изменений (`MODULES`): тот решает, что считать отличием, и сверяет исходные имена.
+OPEN_MODULES = set(
+    """br_netfilter bridge ip6_tables ip6table_filter ip6table_nat ip6table_raw ip_set ip_tables
+    iptable_filter iptable_nat iptable_raw llc nf_conntrack nf_conntrack_netlink nf_defrag_ipv4
+    nf_defrag_ipv6 nf_log_syslog nf_nat nf_reject_ipv4 nf_reject_ipv6 nf_tables nfnetlink
+    nfnetlink_log nft_chain_nat nft_compat nft_counter nft_ct nft_limit nft_log nft_masq nft_nat
+    nft_redir nft_reject nft_reject_inet nft_reject_ipv4 nft_reject_ipv6 overlay stp tap tun veth
+    x_tables xt_LOG xt_MASQUERADE xt_addrtype xt_comment xt_conntrack xt_mark xt_nat xt_owner xt_set
+    xt_tcpudp""".split()  # noqa: SIM905
+)
 ADDRESS = r"(?<![\w.])[0-9a-fA-F:.]*[0-9a-fA-F:](?!\w)"
 
 
+# Похоже на ключ в любой записи: группы через «:» или «-» (в том числе частично скрытые), длинный
+# ряд чисел, длинное число, base64. Скрывается целиком: разбор по кускам и привёл к инциденту.
+_GROUP = r"(?:[0-9a-fA-F]{2,8}|<\w+-[0-9a-f]{8}>)"
+_B64 = r"[A-Za-z0-9+/_-]"
+KEYLIKE = re.compile(
+    rf"(?<![\w<:-]){_GROUP}(?P<sep>[:-]){_GROUP}(?:(?P=sep){_GROUP}){{2,}}(?![\w:])"
+    r"|(?<![\w.])\d{1,20}(?: \d{1,20}){8,}(?![\w.])|\d{21,}"
+    rf"|(?<![\w+/=-])(?={_B64}*\d)(?={_B64}*[A-Z])(?={_B64}*[a-z]){_B64}{{32,}}=*"
+)
+ALIAS = re.compile(rf"<(?:{KINDS})-[0-9a-f]{{8}}>")
+
+
+def _key_in(text: str, own: set[str]) -> re.Match[str] | None:
+    """Адрес IPv6 без сокращений выглядит так же, но ключом не является; одни псевдонимы и свои
+    имена тоже."""
+    for match in KEYLIKE.finditer(text):
+        if match[0] in own:
+            continue
+        try:
+            ipaddress.ip_address(match[0])
+        except ValueError:
+            if re.search(r"\w", ALIAS.sub("", match[0])):
+                return match
+    return None
+
+
+@functools.cache
 def vocabulary() -> set[str]:
     here = Path(__file__).resolve().parent
-    names = ("egress_check", "egress_host", "egress_flows", "egress_snapshot")
-    text = "".join((here / f"{n}.py").read_text(encoding="utf-8") for n in names)
+    names = ("check", "host", "flows", "snapshot", "publish", "verdict")
+    text = "".join((here / f"egress_{n}.py").read_text(encoding="utf-8") for n in names)
     return {x.lower() for x in re.findall(r"\w+", text)}
 
 
@@ -586,6 +706,8 @@ class Publisher:
         text = re.sub(hexes, lambda m: self.alias("id", m[0]), text)
         mac = r"(?<![\w:])[0-9a-fA-F]{2}(?::[0-9a-fA-F]{2}){5}(?![\w:])"
         text = re.sub(mac, lambda m: self.alias("mac", m[0]), text)
+        while found := _key_in(text, keep):
+            text = text[: found.start()] + self.alias("слово", found[0]) + text[found.end() :]
         text = re.sub(ADDRESS, self._address, text)
         own = "|".join(re.escape(x) for x in sorted(keep, key=len, reverse=True)) or r"(?!)"
         # Готовые псевдонимы, свои имена и открытые адреса - как есть; остальное - по словарю.
@@ -593,7 +715,9 @@ class Publisher:
             rf"(?P<done><(?:{KINDS})-[0-9a-f]{{8}}>|(?<![\w-])(?:{own})(?![\w-]))"
             rf"|(?P<address>{ADDRESS})|(?P<word>\w+)|(?P<odd>[^\x20-\x7e«»–—…])"
         )
-        return parts.sub(self._part, text)
+        shown = parts.sub(self._part, text)
+        # Что контроль всё равно отвергнет, скрывается целиком: иначе пропал бы весь прогон.
+        return shown if closed(shown, keep) else self.alias("текст", shown)
 
     def _part(self, match: re.Match[str]) -> str:
         value = match[0]
@@ -618,7 +742,7 @@ class Publisher:
                 else self.alias("число", value)
             )
         plain = value.lower() in self.known or re.fullmatch(
-            r"[0-9]+(?:ms|s)|0x[0-9a-f]{1,8}", value
+            r"[0-9]{1,6}(?:ms|s)|0x[0-9a-f]{1,4}", value
         )
         return value if plain else self.alias("слово", value)
 
@@ -647,8 +771,8 @@ class Publisher:
             named = i == 2 and parts[1] in ("conf", "neigh") and part not in ("all", "default")
             if named or not re.fullmatch(r"[a-z0-9_-]+", part):
                 parts[i] = self.alias("интерфейс", part) if part not in KERNEL_LINKS else part
-        plain = re.fullmatch(r"[0-9 .-]*", value)
-        return "/".join(parts) + " = " + (value if plain else self.line(value))
+        shown = value if is_open(key, value) else self.alias("слово", value)  # целиком, не частями
+        return "/".join(parts) + " = " + shown
 
     def publish(self, snapshot: Snapshot) -> Snapshot:
         self.learn(snapshot)
@@ -657,22 +781,28 @@ class Publisher:
             if section == "sysctl":
                 out[section] = [self._setting(x) for x in lines]
             elif section == "модули":
-                out[section] = [
-                    x if MODULE.fullmatch(x) else self.alias("модуль", x) for x in lines
-                ]
+                out[section] = [x if x in OPEN_MODULES else self.alias("модуль", x) for x in lines]
             elif section == "интерфейсы":
                 out[section] = [self._json(x) for x in lines]
             elif section.startswith("nft"):
                 out[section] = [
-                    self.line(kind) + " " + self._json(body)
-                    for kind, _, body in (x.partition(" ") for x in lines)
+                    self._nft(kind, body) for kind, _, body in (x.partition(" ") for x in lines)
                 ]
             else:
                 out[section] = [self.line(x) for x in lines]
         return out
 
+    def _nft(self, kind: str, body: str) -> str:
+        """Объект nft незнакомой формы скрывается целиком: разбирать его по словам нельзя."""
+        line = self.line(kind) + " "
+        shown = line + self._json(body)
+        return shown if shape(shown, self.keep()) else line + self.alias("текст", body)
+
     def _json(self, text: str) -> str:
-        return json.dumps(self.tree(json.loads(text)), ensure_ascii=False)
+        def number(digits: str) -> int | str:
+            return int(digits) if len(digits) < 7 else self.alias("число", digits)
+
+        return json.dumps(self.tree(json.loads(text, parse_int=number)), ensure_ascii=False)
 
     def tree(self, value: object, key: str = "") -> object:
         """Строки и ключи внутри JSON. Комментарий правила - чужой текст, даже из знакомых слов."""
@@ -690,7 +820,10 @@ class Publisher:
 
         def show(kind: type[BaseException] | None, error: BaseException | None) -> None:
             name = kind.__name__ if kind else "?"
-            print("ОШИБКА:", self.line(f"{name}: {error}"), file=sys.stderr, flush=True)
+            text = self.line(f"{name}: {error}")
+            if not closed(text, self.keep()):
+                text = "текст скрыт: не прошёл контроль"
+            print("ОШИБКА:", text, file=sys.stderr, flush=True)
 
         sys.excepthook = lambda kind, error, _: show(kind, error)
         threading.excepthook = lambda args: show(args.exc_type, args.exc_value)
@@ -708,6 +841,128 @@ def _public_constant(address: ipaddress.IPv4Address | ipaddress.IPv6Address) -> 
     return any(address in net for net in OPEN_NETS if net.version == address.version)
 
 
+TRACES = (
+    re.compile(r"(?<!\w)(?=[0-9]*[a-fA-F])[0-9a-fA-F]{12,}(?!\w)"),
+    re.compile(r"\bgh[a-z]_\w{20}|github_pat_|PRIVATE KEY|[\w.+-]+@[\w-]+\.\w"),
+)
+
+
+def without(text: str, own: set[str]) -> str:
+    """Текст без собственных имён стенда и готовых псевдонимов."""
+    names = "|".join(re.escape(x) for x in sorted(own, key=len, reverse=True)) or "(?!)"
+    return ALIAS.sub(" ", re.sub(rf"(?<![\w-])(?:{names})(?![\w-])", " ", text))
+
+
+SERIES = 20  # знаков подряд: 64 бита ключа сюда не помещаются
+
+
+def closed(text: object, own: set[str]) -> bool:
+    """Строка состоит только из открытых слов, коротких чисел, открытых адресов, псевдонимов и
+    собственных имён стенда. Проверяет готовый текст и не знает, как он получен."""
+    if not isinstance(text, str) or len(text) > 20000 or _key_in(text, own):
+        return False
+    clean = without(text, own)
+    if any(x.search(clean) for x in TRACES) or re.search(r"[^\x20-\x7e\u0400-\u04ff«»–—…]", clean):
+        return False
+    for found in re.finditer(r"\d{1,3}(?:\.\d{1,3}){3}|[0-9a-fA-F:]*::?[0-9a-fA-F:.]*", clean):
+        try:
+            address = ipaddress.ip_address(
+                found[0].strip(":") if "::" not in found[0] else found[0]
+            )
+        except ValueError:
+            continue  # не адрес: решает словарь
+        if not _public_constant(address):
+            return False
+        clean = clean.replace(found[0], " " * len(found[0]), 1)
+    # Ключ, разбитый на короткие числа, остаётся ключом: длина ряда чисел подряд ограничена.
+    series = re.finditer(r"(?:0x)?\d\w*(?:[^\w]+\d\w*)*", clean)
+    if any(len(re.sub(r"\W", "", x[0])) > SERIES for x in series):
+        return False
+    number = r"\d{1,6}|20\d{6}|\d{1,6}(?:ms|s)|0x[0-9a-f]{1,4}"
+    known = vocabulary()
+    return all(w.lower() in known or re.fullmatch(number, w) for w in re.findall(r"\w+", clean))
+
+
+FAMILY = ("ip", "ip6", "inet", "arp", "bridge", "netdev")
+FIELDS = {  # выражение nft -> его точные поля и допустимые значения
+    "payload": {
+        "protocol": ("ip", "ip6", "tcp", "udp", "icmp", "icmpv6"),
+        "field": ("saddr", "daddr", "protocol", "nexthdr", "sport", "dport", "type"),
+    },
+    "meta": {"key": ("iifname", "oifname", "l4proto", "nfproto", "mark")},
+    "ct": {"key": ("state", "status", "mark")},
+}
+BARE = ("accept", "drop", "return", "counter", "masquerade")
+
+
+def shape(line: str, own: set[str]) -> bool:
+    """`вид {JSON}` - таблица, цепочка или правило nft точной формы: каждое поле и его тип."""
+
+    def short(value: object, high: int, low: int = 0) -> bool:
+        return type(value) is int and low <= value <= high
+
+    def name(value: object) -> bool:
+        return isinstance(value, str) and 0 < len(value) <= 80 and closed(value, own)
+
+    def left(value: Any) -> bool:
+        ((kind, body),) = value.items()
+        fields = FIELDS[kind]
+        return body.keys() == fields.keys() and all(body[k] in v for k, v in fields.items())
+
+    def right(value: Any) -> bool:
+        if isinstance(value, list):
+            return len(value) <= 16 and all(name(x) or short(x, 65535) for x in value)
+        if isinstance(value, dict):
+            ((kind, body),) = value.items()
+            if kind == "set":
+                return isinstance(body, list) and right(body)
+            fine = kind == "prefix" and body.keys() == {"addr", "len"}
+            return fine and name(body["addr"]) and short(body["len"], 128)
+        return name(value) or short(value, 65535)
+
+    def step(value: Any) -> bool:
+        ((kind, body),) = value.items()
+        if kind in BARE:
+            return body is None
+        if kind in ("jump", "goto"):
+            return body.keys() == {"target"} and name(body["target"])
+        if kind == "xt":
+            known = body["type"] in ("match", "target", "watcher")
+            return body.keys() == {"type", "name"} and known and name(body["name"])
+        fine = kind == "match" and body.keys() == {"op", "left", "right"}
+        return (
+            fine
+            and body["op"] in ("==", "!=", "in")
+            and left(body["left"])
+            and right(body["right"])
+        )
+
+    try:
+        kind, _, text = line.partition(" ")
+        body = json.loads(text)
+        if body.pop("family") not in FAMILY:
+            return False
+        if kind == "table":
+            return body.keys() == {"name"} and name(body["name"])
+        if not name(body.pop("table")):
+            return False
+        if kind == "rule":
+            steps = body.pop("expr")
+            fine = isinstance(steps, list) and len(steps) <= 32 and all(map(step, steps))
+            return fine and body.keys() == {"chain"} and name(body["chain"])
+        if kind != "chain" or not name(body.pop("name")):
+            return False
+        return not body or (
+            body.keys() == {"type", "hook", "prio", "policy"}
+            and body["type"] in ("filter", "nat", "route")
+            and body["hook"] in ("prerouting", "input", "forward", "output", "postrouting")
+            and short(body["prio"], 1000, -1000)
+            and body["policy"] in ("accept", "drop")
+        )
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return False
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--out", required=True, help="новый каталог для публикуемого снимка")
@@ -721,14 +976,17 @@ def main() -> int:
             file.write(secrets.token_bytes(32))
     names = Publisher(salt.read_bytes())
     names.guard()
-    out.mkdir(mode=0o700, parents=True, exist_ok=False)
     first = collect()
     time.sleep(3)
     second = collect()
     changed = differences(first, second, Own())
     save = {"снят": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), **names.publish(second)}
     text = json.dumps(save, ensure_ascii=False, indent=1)
-    (out / "snapshot.json").write_text(text, encoding="utf-8")
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from egress_publish import checked
+
+    with checked(out, set()) as work:
+        (work / "snapshot.json").write_text(text, encoding="utf-8")
     print("состояние устойчиво" if not changed else f"состояние меняется: {len(changed)} строк")
     return bool(changed)
 
