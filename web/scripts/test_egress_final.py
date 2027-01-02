@@ -24,7 +24,8 @@ import test_egress_cause as tc
 import test_egress_snapshot as ts
 
 TOP = Path(__file__).resolve().parents[2]
-DRAFT = TOP / "docs/research/evidence/T-037-egress/smoke-workflow-2.yml"
+DRAFT = TOP / "docs/research/evidence/T-037-egress/smoke-workflow-3.yml"
+PAST = DRAFT.with_name("smoke-workflow-2.yml")  # выполнен 2027-01-02, больше не меняется
 CODE, ACTIVE = tc.RUN["код"], tc.RUN["активация"]
 CLEAN = {"удалён": True, "общий журнал": dict.fromkeys((*ec.COMMON, ec.INSTANCES), True)}
 ENV = {
@@ -405,6 +406,12 @@ class Sealed(unittest.TestCase):
         for old, new in (
             ("timeout-minutes: 15", "timeout-minutes: 60"), (CODE, "c3" * 20),
             ("contents: read", "contents: write"), (CODE, final.ZEROS), ("sudo ", "sudo  "),
+            ("[lab/T-037-smoke-3]", "[lab/T-037-smoke-2]"), ("[lab/T-037-smoke-3]", '["lab/**"]'),
+            ("workflows/t037-smoke-3.yml/runs", "workflows/t037-smoke-2.yml/runs"),
+            (" && github.run_attempt == 1", ""), ("github.event.created && ", ""),
+            ("name: t037-smoke-3-docker", "name: t037-smoke-2-docker"),
+            ("    steps:\n", "    steps:\n      - name: Лишний\n        run: 'true'\n"),
+            ("--smoke --repeat 1", "--smoke --repeat 2"), ("\n", "\r\n"),
         ):  # fmt: skip
             changed = LIVE_TEXT.replace(old, new, 1)
             self.assertNotEqual(changed, LIVE_TEXT)
@@ -414,6 +421,35 @@ class Sealed(unittest.TestCase):
 
             with self.subTest(new):
                 self.assertTrue(self.review(git=git))
+
+    def test_past_workflow_is_not_accepted(self) -> None:
+        """Ни файл второго запуска, ни его имя, ни его проект третий запуск не подтверждают."""
+        self.close()
+        self.assertEqual(self.review(), [])
+        why = ["задание или загрузка не завершены успехом"]
+        past = PAST.read_text(encoding="utf-8")
+        old = ".github/workflows/t037-smoke-2.yml"
+
+        def same_name(sha: str, path: str) -> bytes:
+            live = past.replace(final.ZEROS, CODE).encode()
+            return live if path == final.LIVE else tree(sha, path)
+
+        def old_name(sha: str, path: str) -> bytes:
+            if path == final.LIVE:
+                raise FileNotFoundError
+            return LIVE_TEXT.encode() if path == old else tree(sha, path)
+
+        def old_draft(sha: str, path: str) -> bytes:
+            return past.encode() if path == final.DRAFT else tree(sha, path)
+
+        def no_draft(sha: str, path: str) -> bytes:
+            if path == final.DRAFT:
+                raise FileNotFoundError
+            return tree(sha, path)
+
+        for git in (same_name, old_name, old_draft, no_draft):
+            with self.subTest(git.__name__):
+                self.assertEqual(self.review(git=git), why)
 
     def test_final_cannot_claim_more_than_the_files_prove(self) -> None:
         """Отказ, переписанный в «замечаний нет» вместе с отпечатками, виден пересчёту."""
@@ -817,6 +853,45 @@ class Draft(unittest.TestCase):
         live = [x.name for x in (TOP / ".github/workflows").iterdir()]
         self.assertFalse([x for x in live if "t037" in x or "smoke" in x])
         self.assertIn(f'LAB_SHA: "{"0" * 40}"', self.text)
+
+    def test_only_the_names_differ_from_the_past_run(self) -> None:
+        """Проект третьего запуска - это проект второго, в котором заменены семь имён."""
+        text = PAST.read_bytes().decode("utf-8")
+        for old, new, times in (
+            ("второго smoke", "третьего smoke", 1),
+            ("name: T-037 smoke 2", "name: T-037 smoke 3", 1),
+            ("lab/T-037-smoke-2", "lab/T-037-smoke-3", 2), ("t037-smoke-2", "t037-smoke-3", 3),
+        ):  # fmt: skip
+            self.assertEqual(text.count(old), times, old)
+            text = text.replace(old, new)
+        self.assertEqual(text, DRAFT.read_bytes().decode("utf-8"))
+        self.assertEqual(final.DRAFT, DRAFT.relative_to(TOP).as_posix())
+        self.assertEqual(final.LIVE, ".github/workflows/t037-smoke-3.yml")
+
+    def test_runs_once(self) -> None:
+        """Запуск только от создания своей ветки и с первой попытки; второй прогон - отказ."""
+        trigger = self.text.split("\non:\n")[1].split("\npermissions:")[0]
+        self.assertEqual(trigger, "  push:\n    branches: [lab/T-037-smoke-3]")
+        (rule,) = re.findall(r"^    if: (.+)$", self.text, re.M)
+        self.assertEqual(
+            rule,
+            "github.event.created && github.run_attempt == 1"
+            " && github.repository == 'shinx719/NULLTRACE'",
+        )
+        (step,) = [x for x in blocks() if "total_count" in x]
+        address = "repos/o/r/actions/workflows/t037-smoke-3.yml/runs"
+        for count, known, fine in (("1", address, True), ("2", address, False),
+                                   ("0", address, False),
+                                   ("1", address.replace("-3", "-2"), False)):  # fmt: skip
+            with self.subTest(count=count, known=known), tempfile.TemporaryDirectory() as there:
+                fake = (
+                    f'gh() {{ case "$2" in {known}) echo {count};; */attempts/1/jobs) echo "{{}}";;'
+                    " *) return 1;; esac; }\n"
+                )
+                done = bash(fake + step, Path(there), RUNNER_TEMP=".", GITHUB_REPOSITORY="o/r",
+                            GITHUB_RUN_ID="5", GITHUB_SHA=ACTIVE, LAB_SHA=CODE)  # fmt: skip
+                self.assertEqual(done == 0, fine)
+                self.assertEqual((Path(there) / "jobs.json").exists(), fine)
 
     def test_order(self) -> None:
         first_root = min(i for i, x in enumerate(self.steps) if re.search(r"\bsudo\b", x))
