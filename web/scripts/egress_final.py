@@ -39,8 +39,8 @@ SOURCES = (
     *(f"web/scripts/egress_{x}.py"
       for x in ("cause", "check", "final", "flows", "host", "publish", "snapshot", "verdict")),
 )  # fmt: skip
-DRAFT = "docs/research/evidence/T-037-egress/smoke-workflow-3.yml"
-LIVE = ".github/workflows/t037-smoke-3.yml"
+DRAFT = "docs/research/evidence/T-037-egress/smoke-workflow-4.yml"
+LIVE = ".github/workflows/t037-smoke-4.yml"
 ZEROS, CHECKOUT = "0" * 40, "uses: actions/checkout@"
 Tree = Callable[[str, str], bytes]  # (коммит, путь) -> содержимое файла
 LATER = (

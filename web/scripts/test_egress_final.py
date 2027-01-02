@@ -24,8 +24,9 @@ import test_egress_cause as tc
 import test_egress_snapshot as ts
 
 TOP = Path(__file__).resolve().parents[2]
-DRAFT = TOP / "docs/research/evidence/T-037-egress/smoke-workflow-3.yml"
-PAST = DRAFT.with_name("smoke-workflow-2.yml")  # выполнен 2027-01-02, больше не меняется
+DRAFT = TOP / "docs/research/evidence/T-037-egress/smoke-workflow-4.yml"
+# Выполнены 2027-01-02, больше не меняются.
+PAST = {n: DRAFT.with_name(f"smoke-workflow-{n}.yml") for n in (2, 3)}
 CODE, ACTIVE = tc.RUN["код"], tc.RUN["активация"]
 CLEAN = {"удалён": True, "общий журнал": dict.fromkeys((*ec.COMMON, ec.INSTANCES), True)}
 ENV = {
@@ -406,10 +407,10 @@ class Sealed(unittest.TestCase):
         for old, new in (
             ("timeout-minutes: 15", "timeout-minutes: 60"), (CODE, "c3" * 20),
             ("contents: read", "contents: write"), (CODE, final.ZEROS), ("sudo ", "sudo  "),
-            ("[lab/T-037-smoke-3]", "[lab/T-037-smoke-2]"), ("[lab/T-037-smoke-3]", '["lab/**"]'),
-            ("workflows/t037-smoke-3.yml/runs", "workflows/t037-smoke-2.yml/runs"),
+            ("[lab/T-037-smoke-4]", "[lab/T-037-smoke-3]"), ("[lab/T-037-smoke-4]", '["lab/**"]'),
+            ("workflows/t037-smoke-4.yml/runs", "workflows/t037-smoke-3.yml/runs"),
             (" && github.run_attempt == 1", ""), ("github.event.created && ", ""),
-            ("name: t037-smoke-3-docker", "name: t037-smoke-2-docker"),
+            ("name: t037-smoke-4-docker", "name: t037-smoke-3-docker"),
             ("    steps:\n", "    steps:\n      - name: Лишний\n        run: 'true'\n"),
             ("--smoke --repeat 1", "--smoke --repeat 2"), ("\n", "\r\n"),
         ):  # fmt: skip
@@ -423,12 +424,11 @@ class Sealed(unittest.TestCase):
                 self.assertTrue(self.review(git=git))
 
     def test_past_workflow_is_not_accepted(self) -> None:
-        """Ни файл второго запуска, ни его имя, ни его проект третий запуск не подтверждают."""
+        """Ни файл прошлого запуска, ни его имя, ни его проект новый запуск не подтверждают."""
         self.close()
         self.assertEqual(self.review(), [])
         why = ["задание или загрузка не завершены успехом"]
-        past = PAST.read_text(encoding="utf-8")
-        old = ".github/workflows/t037-smoke-2.yml"
+        past = old = ""
 
         def same_name(sha: str, path: str) -> bytes:
             live = past.replace(final.ZEROS, CODE).encode()
@@ -447,9 +447,12 @@ class Sealed(unittest.TestCase):
                 raise FileNotFoundError
             return tree(sha, path)
 
-        for git in (same_name, old_name, old_draft, no_draft):
-            with self.subTest(git.__name__):
-                self.assertEqual(self.review(git=git), why)
+        for number, file in PAST.items():
+            past = file.read_text(encoding="utf-8")
+            old = f".github/workflows/t037-smoke-{number}.yml"
+            for git in (same_name, old_name, old_draft, no_draft):
+                with self.subTest(git.__name__, number=number):
+                    self.assertEqual(self.review(git=git), why)
 
     def test_final_cannot_claim_more_than_the_files_prove(self) -> None:
         """Отказ, переписанный в «замечаний нет» вместе с отпечатками, виден пересчёту."""
@@ -855,23 +858,26 @@ class Draft(unittest.TestCase):
         self.assertIn(f'LAB_SHA: "{"0" * 40}"', self.text)
 
     def test_only_the_names_differ_from_the_past_run(self) -> None:
-        """Проект третьего запуска - это проект второго, в котором заменены семь имён."""
-        text = PAST.read_bytes().decode("utf-8")
-        for old, new, times in (
-            ("второго smoke", "третьего smoke", 1),
-            ("name: T-037 smoke 2", "name: T-037 smoke 3", 1),
-            ("lab/T-037-smoke-2", "lab/T-037-smoke-3", 2), ("t037-smoke-2", "t037-smoke-3", 3),
-        ):  # fmt: skip
-            self.assertEqual(text.count(old), times, old)
-            text = text.replace(old, new)
-        self.assertEqual(text, DRAFT.read_bytes().decode("utf-8"))
+        """Каждый проект - это предыдущий, в котором заменены семь имён."""
+        words = {2: "второго", 3: "третьего", 4: "четвёртого"}
+        for n, file in ((3, PAST[3]), (4, DRAFT)):
+            text = PAST[n - 1].read_bytes().decode("utf-8")
+            for old, new, times in (
+                (f"{words[n - 1]} smoke", f"{words[n]} smoke", 1),
+                (f"name: T-037 smoke {n - 1}", f"name: T-037 smoke {n}", 1),
+                (f"lab/T-037-smoke-{n - 1}", f"lab/T-037-smoke-{n}", 2),
+                (f"t037-smoke-{n - 1}", f"t037-smoke-{n}", 3),
+            ):
+                self.assertEqual(text.count(old), times, old)
+                text = text.replace(old, new)
+            self.assertEqual(text, file.read_bytes().decode("utf-8"))
         self.assertEqual(final.DRAFT, DRAFT.relative_to(TOP).as_posix())
-        self.assertEqual(final.LIVE, ".github/workflows/t037-smoke-3.yml")
+        self.assertEqual(final.LIVE, ".github/workflows/t037-smoke-4.yml")
 
     def test_runs_once(self) -> None:
         """Запуск только от создания своей ветки и с первой попытки; второй прогон - отказ."""
         trigger = self.text.split("\non:\n")[1].split("\npermissions:")[0]
-        self.assertEqual(trigger, "  push:\n    branches: [lab/T-037-smoke-3]")
+        self.assertEqual(trigger, "  push:\n    branches: [lab/T-037-smoke-4]")
         (rule,) = re.findall(r"^    if: (.+)$", self.text, re.M)
         self.assertEqual(
             rule,
@@ -879,10 +885,11 @@ class Draft(unittest.TestCase):
             " && github.repository == 'shinx719/NULLTRACE'",
         )
         (step,) = [x for x in blocks() if "total_count" in x]
-        address = "repos/o/r/actions/workflows/t037-smoke-3.yml/runs"
+        address = "repos/o/r/actions/workflows/t037-smoke-4.yml/runs"
         for count, known, fine in (("1", address, True), ("2", address, False),
                                    ("0", address, False),
-                                   ("1", address.replace("-3", "-2"), False)):  # fmt: skip
+                                   ("1", address.replace("-4", "-3"), False),
+                                   ("1", address.replace("-4", "-2"), False)):  # fmt: skip
             with self.subTest(count=count, known=known), tempfile.TemporaryDirectory() as there:
                 fake = (
                     f'gh() {{ case "$2" in {known}) echo {count};; */attempts/1/jobs) echo "{{}}";;'
