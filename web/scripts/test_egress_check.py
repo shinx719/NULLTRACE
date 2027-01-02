@@ -17,7 +17,9 @@ from unittest import mock
 import egress_check as ec
 import egress_host as eh
 import test_egress_cause as tc
+import test_egress_path as tp
 from test_egress_final import Cleanup, Draft, FromGit, Inputs, Origin, Published, Sealed  # noqa: F401 - CI запускает их отсюда
+from test_egress_path import Smoke  # noqa: F401 - и это тоже
 
 HOSTED = {"GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "github-hosted"}
 BOX = "a" * 64
@@ -662,6 +664,160 @@ def capture() -> ec.Tap:
     return tap
 
 
+class Gate(unittest.TestCase):
+    """Запрос к egress: повтор только на полное «занято», один срок на всё."""
+
+    def ask(self, *answers: tuple, **costs: float) -> bytes:
+        """`answers` - попытки: байты, чем кончаются (`None` - закрытием) и не опередил ли ответ
+        запрос; последняя повторяется. `costs` - сколько длится каждое действие, `again_` - то же
+        при повторе. Часы поддельные, и действие дольше своего тайм-аута обрывается, как
+        у настоящего сокета."""
+        self.sent, left, clock = [], list(answers), [100.0]
+        self.clock, self.stand, sent = clock, mock.Mock(sockets=Path("/s"), busy=0), self.sent
+
+        class Conn:
+            def __init__(self, *_: object) -> None:
+                self.data, self.end, self.broken = left.pop(0) if len(left) > 1 else left[0]
+                self.again = bool(sent)
+
+            def __enter__(self) -> "Conn":
+                return self
+
+            def __exit__(self, *_: object) -> None: ...
+
+            def settimeout(self, value: float) -> None:
+                assert value > 0
+                self.wait = value
+
+            def cost(self, name: str) -> float:
+                usual = costs.get(name, 0.0)
+                return costs.get(f"again_{name}", usual) if self.again else usual
+
+            def spend(self, cost: float) -> None:
+                clock[0] += min(cost, self.wait)
+                if cost > self.wait:
+                    raise TimeoutError
+
+            def connect(self, _: str) -> None:
+                self.spend(self.cost("connect"))
+
+            def shutdown(self, _: int) -> None:
+                clock[0] += self.cost("shutdown")  # тайм-аута у него нет
+
+            def sendall(self, data: bytes) -> None:
+                sent.append(data)
+                if len(sent) > 1000:
+                    raise AssertionError("повтор без конца")
+                self.spend(self.cost("send"))
+                if self.broken:
+                    raise BrokenPipeError
+
+            def recv(self, size: int) -> bytes:
+                if not self.data and self.end is not None:
+                    self.spend(9e9 if isinstance(self.end, TimeoutError) else 0.0)
+                    raise self.end
+                self.spend(self.cost("byte" if self.data else "eof"))
+                out, self.data = self.data[:size], self.data[size:]
+                return out
+
+        def rest(seconds: float) -> None:
+            clock[0] += costs.get("sleep", seconds)
+
+        fake = mock.Mock(socket=Conn, AF_UNIX=1, SHUT_WR=1)
+        with (
+            mock.patch.object(ec, "socket", fake),
+            mock.patch.object(ec, "time", mock.Mock(monotonic=lambda: clock[0], sleep=rest)),
+        ):
+            return ec.gate(self.stand, "a" * 32, "b" * 32, 4)
+
+    GOOD = (b"ok\nnode\n", None, False)
+    FULL = (ec.BUSY, None, False)
+    LATE = "не уложился в срок"
+
+    def test_same_request_after_busy(self) -> None:
+        for broken in (False, True):  # и тогда, когда «занято» пришло раньше, чем ушёл запрос
+            busy = (ec.BUSY, None, broken)
+            line = f"nt-egress/1 {'a' * 32} {'b' * 32} 4\n".encode()
+            self.assertEqual(self.ask(busy, busy, self.GOOD), b"ok\nnode\n")
+            self.assertEqual((self.sent, self.stand.busy), ([line] * 3, 2))
+
+    def test_any_other_answer_is_final(self) -> None:
+        for answer in (
+            b"", ec.BUSY[:-1], ec.BUSY[:5], "no билет\n".encode(), "no занято \n".encode(),
+            "no Занято\n".encode(), "да занято\n".encode(), b"ok\n", b"ok\nno", b"\n", b"no \n",
+        ):  # fmt: skip
+            with self.subTest(answer):
+                self.assertEqual(self.ask((answer, None, False), self.GOOD), answer)
+                self.assertEqual((len(self.sent), self.stand.busy), (1, 0))
+
+    def test_uncertain_outcome_is_never_repeated(self) -> None:
+        for data in (b"", ec.BUSY[:-1], b"ok\n", b"ok\nno", b"ok\nnode\n"):
+            for error in (TimeoutError(), ConnectionResetError()):
+                with self.subTest(data, error=error), self.assertRaises(type(error)):
+                    self.ask((data, error, False), self.GOOD)
+                self.assertEqual((len(self.sent), self.stand.busy), (1, 0))
+                self.assertLessEqual(self.clock[0], 100 + ec.GATE_S)
+        for data in (b"", "no билет\n".encode(), b"ok\nnode\n"):  # запрос не ушёл, ответ иной
+            with self.subTest(data), self.assertRaises(BrokenPipeError):
+                self.ask((data, None, True), self.GOOD)
+            self.assertEqual(len(self.sent), 1)
+
+    def test_one_deadline_for_every_step(self) -> None:
+        """Ни одно действие не получает нового срока, а ответ не раньше срока не принимается."""
+        size = len(self.GOOD[0])
+        for costs in (
+            {"connect": 4.2, "send": 4.2},  # каждое короче срока, вместе - дольше
+            {"connect": 7.9, "byte": 0.05}, {"send": 7.9, "byte": 0.05},
+            {"byte": ec.GATE_S / size + 0.01},  # байты идут без остановки, но слишком долго
+            {"byte": 1.0},  # последний байт - ровно в срок
+            {"connect": 8.0}, {"send": 8.0}, {"shutdown": 8.0}, {"eof": 8.0},
+            {"byte": 0.9, "shutdown": 0.5, "eof": 0.5},
+            {"connect": 20.0}, {"send": 20.0}, {"byte": 20.0}, {"eof": 20.0},
+        ):  # fmt: skip
+            for answer in (
+                (self.GOOD, self.FULL) if costs.keys() & {"connect", "send"} else (self.GOOD,)
+            ):
+                with (
+                    self.subTest(costs, answer=answer),
+                    self.assertRaisesRegex((ec.TrialError, TimeoutError), f"{self.LATE}|^$"),
+                ):
+                    self.ask(answer, **costs)
+                self.assertEqual(self.stand.busy, 0)
+                self.assertLessEqual(len(self.sent), 1)
+        for costs in ({"connect": 3.9, "send": 3.9}, {"byte": 0.99}, {"eof": 7.99}):  # контроль
+            self.assertEqual(self.ask(self.GOOD, **costs), self.GOOD[0])
+            self.assertLess(self.clock[0], 100 + ec.GATE_S)
+
+    def test_repeat_does_not_renew_the_deadline(self) -> None:
+        silent = (b"", TimeoutError(), False)
+        with self.assertRaises(TimeoutError):  # молчание после «занято»
+            self.ask(self.FULL, silent, send=0.3)
+        self.assertAlmostEqual(self.clock[0], 100 + ec.GATE_S, places=6)
+        self.assertEqual((len(self.sent), self.stand.busy), (2, 1))
+        for name in ("connect", "send", "byte", "eof"):
+            costs = {"send": 0.5, f"again_{name}": 20.0}
+            with self.subTest(name), self.assertRaises(TimeoutError):
+                self.ask(self.FULL, self.GOOD, **costs)
+            self.assertAlmostEqual(self.clock[0], 100 + ec.GATE_S, places=6)
+            self.assertEqual(self.stand.busy, 1)
+
+    def test_busy_window(self) -> None:
+        for costs, repeats in (
+            ({}, 99), ({"send": 0.3}, 3),
+            ({"send": 0.98}, 1), ({"send": 0.995}, 0),  # окно прошло за время ожидания
+            ({"send": 1.0}, 0), ({"send": 3.0}, 0), ({"sleep": 1.0}, 0), ({"sleep": 50.0}, 0),
+        ):  # fmt: skip
+            with (
+                self.subTest(costs),
+                self.assertRaisesRegex(ec.TrialError, "занят слишком долго"),
+            ):
+                self.ask(self.FULL, **costs)
+            # Считаются начатые повторы, а не ответы «занято».
+            self.assertEqual((self.stand.busy, len(self.sent)), (repeats, repeats + 1))
+        self.assertEqual(self.ask(self.FULL, self.GOOD, send=0.98), self.GOOD[0])
+        self.assertEqual(self.stand.busy, 1)
+
+
 class Capture(unittest.TestCase):
     """Обмен по установленному соединению доказывают подтверждения другой стороны, а не порт."""
 
@@ -720,17 +876,148 @@ class Capture(unittest.TestCase):
         self.assertEqual(old.alive, 9.0)  # чужой обмен прежнему соединению не засчитан
 
     def frame(self, tap: ec.Tap, reply: bool, seq: int, ack: int, flags: int, size: int) -> bytes:
-        ends = [socket.inet_aton(x) for x in tap.pair]
+        ends = tap.pair[::-1] if reply else tap.pair
         ports = (443, 5) if reply else (5, 443)
-        ip = struct.pack("!BBHIBBH", 0x45, 0, 40 + size, 0, 64, 6, 0)
-        ip += b"".join(reversed(ends) if reply else ends)
-        return b"\0" * 12 + b"\x08\0" + ip + struct.pack("!HHIIBB", *ports, seq, ack, 0x50, flags)
+        return tp.ipv4(*ends, 6, tp.tcp(*ports, seq, ack, flags, size))
 
     def setUp(self) -> None:
         for target, name in ((ec.time, "time"), (eh, "boottime")):
             patch = mock.patch.object(target, name, return_value=10.0)
             patch.start()
             self.addCleanup(patch.stop)
+
+    def read(self, frame: bytes, reply: bool = False) -> dict | None:
+        tap = capture()
+        tap.frame("nx", reply, frame[: ec.SNAP], 10.0, 0.0)
+        return tap.links.get("nx")
+
+    def test_every_frame_of_the_stand(self) -> None:
+        """Что видно на линке и чем это считается. Протокол решает раньше, чем читаются его поля."""
+        (own, site), other, v6 = capture().pair, ec.OTHER, "fe80::37"
+        syn = tp.tcp(5, 443, 10, 0, ec.SYN)
+        tail = b"\x94\x04\0\0"  # параметр IP: заголовок длиннее обычного
+        for name, frame, bad in (
+            ("UDP из одного байта", tp.ipv4(own, other, 17, tp.udp(5, 5353)), "порт 5353"),
+            ("пустой UDP", tp.ipv4(own, site, 17, tp.udp(5, 443, b"")), "порт 443"),
+            ("UDP с параметром IP", tp.ipv4(own, other, 17, tp.udp(5, 53), more=tail), "порт 53"),
+            ("чужой TCP", tp.ipv4(own, other, 6, syn), "порт 443"),
+            ("чужой порт", tp.ipv4(own, site, 6, tp.tcp(5, 8443, 1, 0, ec.SYN)), "порт 8443"),
+            ("чужой источник", tp.ipv4("10.239.100.3", site, 6, syn), "порт 443"),
+            ("ICMP", tp.ipv4(own, site, 1, b"\x08\0\x01\xbb" + b"\0" * 4), ""),
+            ("IGMP", tp.ipv4(own, "224.0.0.22", 2, b"\x22" + b"\0" * 7, more=tail), ""),
+            ("пустой пакет", tp.ipv4(own, other, 1, b""), ""),
+            ("обрывок UDP", tp.ipv4(own, other, 17, b"\0\x05"), ""),
+            ("вторая часть чужого TCP", tp.ipv4(own, other, 6, syn, piece=3), ""),
+            ("TCP по IPv6", tp.ipv6(v6, 6, syn), None),
+            ("UDP по IPv6", tp.ipv6(v6, 17, tp.udp(5, 5353)), None),
+            ("MLD", tp.MLD, None), ("соседи IPv6", tp.NEIGHBOUR, None),
+            ("неизвестный вид", tp.ether(0x88CC, b"\0" * 30), None),
+        ):  # fmt: skip
+            with self.subTest(name):
+                link = self.read(frame)
+                (told,) = link["bad"]
+                self.assertEqual((link["n"], link["syn"], link["flows"].all), (1, [], []))
+                if bad is None:
+                    self.assertNotIn("порт", told)
+                else:
+                    want = f"{socket.inet_ntoa(frame[30:34])} proto {frame[23]} {bad}".strip()
+                    self.assertEqual(told, want)
+                answer = self.read(frame, reply=True)  # ответ чужого обменом не становится
+                self.assertFalse(answer and (answer["n"] or answer["bad"] or answer["flows"].all))
+        link = self.read(tp.ipv4(own, site, 6, syn, more=tail))  # разрешённое, и с параметром IP
+        self.assertEqual((link["bad"], link["syn"], len(link["flows"].all)), ([], [(5, 10)], 1))
+        self.assertEqual(self.read(tp.ARP)["arp"], 1)
+        big = self.read(tp.ipv4(own, site, 6, tp.tcp(5, 443, 11, 1, ec.ACK, 9000)))  # виден не весь
+        self.assertEqual((big["n"], big["bad"]), (1, []))
+
+    def test_unreadable_frame_stops_the_capture(self) -> None:
+        """Непонятный кадр - не «ничего не было»: захват прекращается, а с ним и весь прогон."""
+        own, site = capture().pair
+        good = tp.ipv4(own, site, 6, tp.tcp(5, 443, 10, 0, ec.SYN))
+        for frame in (good, tp.ipv4(own, ec.OTHER, 17, tp.udp(5, 5353)), tp.MLD, tp.ARP):
+            self.read(frame)  # контроль
+            for size in range(len(frame)):
+                refused = self.assertRaisesRegex(ec.TrialError, "не разобран")
+                with self.subTest(len(frame), size=size), refused:
+                    self.read(frame[:size])
+
+        def put(at: int, value: bytes, frame: bytes = good) -> bytes:
+            return frame[:at] + value + frame[at + len(value) :]
+
+        part = tp.tcp(5, 443, 10, 0, ec.SYN)
+        for name, frame in (
+            ("не IPv4", put(14, b"\x65")), ("короткий заголовок IP", put(14, b"\x44")),
+            ("IP длиннее кадра", put(16, b"\x00\x40")), ("IP длиной 0", put(16, b"\0\0")),
+            ("заголовок IP длиннее пакета", put(14, b"\x4f", put(16, b"\0\x28"))),
+            ("то же у чужого", put(14, b"\x4f", tp.ipv4(own, ec.OTHER, 17, tp.udp(5, 5353)))),
+            ("не IPv6", put(14, b"\x45", tp.MLD)),
+            ("IPv6 длиннее кадра", put(18, b"\x01\0", tp.MLD)),
+            ("короткий заголовок TCP", put(46, b"\x40")),
+            ("заголовок TCP длиннее пакета", put(46, b"\xf0")),
+            ("TCP без половины заголовка", tp.ipv4(own, site, 6, part[:12])),
+            ("TCP без портов", tp.ipv4(own, site, 6, part[:2])),
+            ("первая часть TCP", tp.ipv4(own, site, 6, part, piece=0x2000)),
+            ("вторая часть TCP", tp.ipv4(own, site, 6, part, piece=3)),
+        ):  # fmt: skip
+            with self.subTest(name), self.assertRaisesRegex(ec.TrialError, "не разобран"):
+                self.read(frame)
+        for piece in (0x2000, 3):  # и в ответе: потерянное подтверждение - не повод молчать
+            with self.assertRaisesRegex(ec.TrialError, "не разобран"):
+                self.read(tp.ipv4(site, own, 6, tp.tcp(443, 5, 1, 1, ec.ACK), piece), reply=True)
+
+    def test_answers_that_are_not_ipv4(self) -> None:
+        """Ответные ARP, IPv6 и прочие кадры не разбираются, даже неполные: обмен бывает только по
+        IPv4. Они ничего не доказывают и не скрывают исходящего контакта."""
+        own, site = capture().pair
+        strange = (tp.ARP, tp.MLD, tp.ipv6("fe80::37", 6, tp.tcp(443, 5, 1, 1, ec.SYN | ec.ACK)),
+                   tp.ether(0x88CC, b"\0" * 30))  # fmt: skip
+        for frame in strange:
+            for size in range(14, len(frame) + 1):
+                with self.subTest(len(frame), size=size):
+                    self.assertIsNone(self.read(frame[:size], reply=True))
+            with self.assertRaisesRegex(ec.TrialError, "не разобран"):
+                self.read(frame[:13], reply=True)  # вид кадра неизвестен
+        steps = (
+            (False, tp.ipv4(own, site, 6, tp.tcp(5, 443, 10, 0, ec.SYN))),
+            (True, tp.ipv4(site, own, 6, tp.tcp(443, 5, 50, 11, ec.SYN | ec.ACK))),
+            (False, tp.ipv4(own, ec.OTHER, 17, tp.udp(5, 5353))),
+            (False, tp.ipv6("fe80::37", 17, tp.udp(5, 5353))),
+        )
+        found = []
+        for between in ((), *((x, x[:14]) for x in strange)):
+            tap = capture()
+            for reply, frame in steps:
+                for extra in between:
+                    tap.frame("nx", True, extra, 10.0, 0.0)
+                tap.frame("nx", reply, frame, 10.0, 0.0)
+            link = tap.links["nx"]
+            found.append(
+                (link["n"], link["bad"], link["syn"], [vars(x) for x in link["flows"].all])
+            )
+        self.assertEqual(len(found[0][1]), 2)
+        self.assertEqual(found, found[:1] * len(found))
+
+    def test_short_transport_header(self) -> None:
+        """Один и тот же обрывок: к чужому - запрещённый контакт, на разрешённой паре - отказ."""
+        own, site = capture().pair
+        part = tp.tcp(5, 443, 10, 0, ec.SYN)
+        for size in range(20):
+            with self.subTest(size):
+                link = self.read(tp.ipv4(own, ec.OTHER, 6, part[:size]))
+                port = " порт 443" if size >= 4 else ""
+                self.assertEqual(link["bad"], [f"{ec.OTHER} proto 6{port}"])
+                self.assertEqual((link["syn"], link["flows"].all), ([], []))
+                for reply, ends in ((False, (own, site)), (True, (site, own))):
+                    ports = part if not reply else tp.tcp(443, 5, 10, 0, ec.ACK)
+                    with self.assertRaisesRegex(ec.TrialError, "TCP разрешённой пары"):
+                        self.read(tp.ipv4(*ends, 6, ports[:size]), reply=reply)
+
+    def test_error_in_the_capture_thread_is_a_refusal(self) -> None:
+        tap = capture()
+        tap.take = mock.Mock(side_effect=struct.error("x"))
+        tap.run()
+        with self.assertRaisesRegex(ec.TrialError, "захват остановился: error: x"):
+            tap.check()
 
     def test_future_exchange_does_not_count(self) -> None:
         self.assertIsNone(exchange(8.0, 10.01).live(lambda: 10.0))

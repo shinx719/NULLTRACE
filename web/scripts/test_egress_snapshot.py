@@ -1748,6 +1748,25 @@ class Publish(unittest.TestCase):
                     out = publisher().publish(now)["sysctl"][-1] if now else publisher().line(line)
                     self.assertFalse(PIECES.search(re.sub(r"<[^<>]+>", "", out)), out)
 
+    def test_long_number_in_an_own_name_is_still_a_key(self) -> None:
+        """Длинный ряд цифр отвергается и внутри своего имени: иначе пришлось бы решать, где имя, а
+        где ключ рядом с ним. Цена - редкий ложный отказ, см. исследование T-037, §5."""
+        digits = "1234567890" * 3
+        name = "ab" + digits + "c" * 32
+        twin = name[:-1] + "d"
+        self.assertEqual((len(name), es.closed("c" * 64, {"c" * 64})), (64, True))  # контроль
+        for text in (
+            name, f"id {name}", f"{name} {digits}", f"{digits} {name}", f"{name}{digits}",
+            f"{digits}{name}", f"{name}-{digits}", f"{name}:{digits}", f"{name}/{name}", twin,
+            f"{name} {twin}", f"{name}0", name[1:], name.upper(), f"<id-12345678>{digits}",
+            f"{name} " + KEYS[0], f"{name} " + KEYS[4], f"{name} " + KEYS[6],
+        ):  # fmt: skip
+            with self.subTest(text):
+                self.assertFalse(es.closed(text, {name}))
+                shown = es.Publisher(b"test", lambda: {name}).line(text)
+                self.assertNotIn(digits, shown)
+                self.assertNotRegex(shown, PIECES)
+
     def test_change_of_a_hidden_value_is_visible(self) -> None:
         one, two = (publisher().publish(plus({"sysctl": [f"core/new = {x}"]})) for x in KEYS[:2])
         self.assertNotEqual(one["sysctl"][-1], two["sysctl"][-1])

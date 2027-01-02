@@ -33,7 +33,7 @@ import tempfile
 import threading
 import time
 import traceback
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -71,6 +71,7 @@ def docker(*args: str, check: bool = True) -> str:
 
 
 FIN, SYN, RST, ACK = 1, 2, 4, 16
+SNAP = 128  # столько байт кадра читает захват: заголовки наибольшего размера и флаги TCP
 
 
 @dataclasses.dataclass
@@ -175,7 +176,7 @@ class Tap(threading.Thread):
     def take(self) -> None:
         asked = eh.boottime()
         try:
-            frame, extra, _, address = self.sock.recvmsg(128, 64, socket.MSG_DONTWAIT)
+            frame, extra, _, address = self.sock.recvmsg(SNAP, 64, socket.MSG_DONTWAIT)
         except BlockingIOError:
             # Очередь пуста. Этого мало: ядро должно насчитать ровно столько кадров, сколько
             # прочитано. Кадр, пришедший между двумя вопросами, разберёт следующий проход.
@@ -200,17 +201,22 @@ class Tap(threading.Thread):
         need(abs(time.time() - eh.boottime() - self.shift) < 0.05, "часы машины переведены")
         need(name not in self.sealed, "кадр на линке, итог которого уже подведён")
         self.lag = max(self.lag, late)
+        need(len(frame) >= 14, "кадр не разобран: Ethernet")
         proto = struct.unpack_from("!H", frame, 12)[0]
         if reply and proto != 0x0800:
             return
         link = self.links.setdefault(name, {**EMPTY, "bad": [], "syn": [], "flows": Flows()})
         if proto == 0x0806:
+            need(len(frame) >= 42, "кадр не разобран: ARP")
             link["arp"] += 1
             return
         if not reply:
             link["last"] = at
             link["n"] += 1
         if proto == 0x86DD:
+            size = 54 + struct.unpack_from("!H", frame.ljust(54, b"\0"), 18)[0]
+            whole = len(frame) >= max(54, min(size, SNAP)) and frame[14] >> 4 == 6
+            need(whole, "кадр не разобран: IPv6")
             link["bad"].append(
                 f"{socket.inet_ntop(socket.AF_INET6, frame[38:54])} proto {frame[20]}"
             )
@@ -218,19 +224,31 @@ class Tap(threading.Thread):
         if proto != 0x0800:
             link["bad"].append(f"ethertype {proto:#x}")
             return
-        ihl = 14 + (frame[14] & 15) * 4
+        # Сначала - целы ли заголовки и что это за протокол, и только потом - поля этого протокола.
+        need(len(frame) >= 34 and frame[14] >> 4 == 4, "кадр не разобран: IPv4")
+        ihl, total = 14 + (frame[14] & 15) * 4, struct.unpack_from("!H", frame, 16)[0]
+        whole = 34 <= ihl <= 14 + total and len(frame) >= min(14 + total, SNAP)
+        need(whole, "кадр не разобран: длина IPv4")
         src, dst = socket.inet_ntoa(frame[26:30]), socket.inet_ntoa(frame[30:34])
-        sport, dport, seq, ack = struct.unpack_from("!HHII", frame, ihl)
-        if reply:
-            if frame[23] != 6 or (dst, src) != self.pair or sport != 443:
-                return
-        elif frame[23] != 6 or (src, dst) != self.pair or dport != 443:
-            link["bad"].append(f"{dst} proto {frame[23]} порт {dport}")
+        kind, piece = frame[23], struct.unpack_from("!H", frame, 20)[0]
+        ports = None  # у части пакета, у другого протокола и у обрывка их нет
+        if kind in (6, 17) and not piece & 0x1FFF and 14 + total >= ihl + 4:
+            ports = struct.unpack_from("!HH", frame, ihl)
+        ends = (dst, src) if reply else (src, dst)
+        ours = kind == 6 and ends == self.pair and (ports is None or ports[not reply] == 443)
+        if not ours:
+            if not reply:
+                link["bad"].append(f"{dst} proto {kind}" + (f" порт {ports[1]}" if ports else ""))
             return
+        # Разрешённая пара: всё, что нельзя прочитать целиком, - не обмен и не нарушение, а отказ.
+        fine = ports and not piece & 0x3FFF and 14 + total >= ihl + 20
+        need(fine and 14 + total >= ihl + (frame[ihl + 12] >> 4) * 4 >= ihl + 20,
+             "кадр не разобран: TCP разрешённой пары")  # fmt: skip
+        sport, dport, seq, ack = struct.unpack_from("!HHII", frame, ihl)
         flags = frame[ihl + 13]
         if not reply and flags & (SYN | ACK) == SYN:
             link["syn"].append((sport, seq))
-        size = struct.unpack_from("!H", frame, 16)[0] - (ihl - 14) - (frame[ihl + 12] >> 4) * 4
+        size = total - (ihl - 14) - (frame[ihl + 12] >> 4) * 4
         port = dport if reply else sport
         link["flows"].take(not reply, port, seq, ack, flags, size, at - late)
 
@@ -317,6 +335,7 @@ class Stand:
         self.links: dict[str, int | None] = {}  # имя -> ifindex; None, пока команда не завершилась
         self.procs: list[subprocess.Popen] = []
         self.shots = self.expected = self.steps = 0
+        self.busy = 0  # сколько повторов запроса к egress начато из-за «занято»
         self.live: set[str] = set()  # билеты, которым разрешена аренда
         self.halted: set[str] = set()  # билеты, которым она запрещена навсегда
         self.facts: dict[str, dict[str, Any]] = {}  # на чём основан положительный контроль
@@ -1505,21 +1524,59 @@ def t_ipv6(stand: Stand) -> None:
     stand.drop(egress)
 
 
+BUSY = "no занято\n".encode()
+BUSY_S = 1.0  # замок egress отпускается за миллисекунды; дольше - уже не гонка, а отказ
+GATE_S = 8.0  # весь запрос, со всеми повторами и закрытием
+
+
 def gate(stand: Stand, ticket: str, boot: str, op: int) -> bytes:
+    """Один логический запрос. Egress отпускает замок чуть позже, чем собеседник увидел конец
+    прошлого обмена. `no занято` он отвечает, ещё не читая запроса: номер не израсходован. Только
+    на этот ответ, полученный целиком, запрос повторяется; любой другой исход - окончательный."""
+    start = time.monotonic()
+    line = f"nt-egress/1 {ticket} {boot} {op}\n".encode()
+    while (reply := ask_gate(stand, line, start + GATE_S)) == BUSY:
+        time.sleep(0.01)
+        need(time.monotonic() < start + BUSY_S, "egress занят слишком долго")
+        stand.busy += 1
+    return reply
+
+
+def ask_gate(stand: Stand, line: bytes, end: float) -> bytes:
+    """Одна попытка. Срок `end` общий для всех: он проверяется до и после каждого действия, и
+    ответ, полученный не раньше него, не принимается."""
+
+    def left() -> float:
+        need((rest := end - time.monotonic()) > 0, "запрос к egress не уложился в срок")
+        return rest
+
     with socket.socket(socket.AF_UNIX) as conn:
-        conn.settimeout(8)
-        conn.connect(str(stand.sockets / "egress.sock"))
-        conn.sendall(f"nt-egress/1 {ticket} {boot} {op}\n".encode())
-        reply = b""
-        while not reply.endswith(b"\n"):
-            part = conn.recv(1)
-            if not part:
-                break
-            reply += part
+
+        def act(what: Callable, *args: object) -> Any:
+            conn.settimeout(left())
+            done = what(*args)
+            left()
+            return done
+
+        def read_line() -> bytes:
+            line = b""
+            while not line.endswith(b"\n") and (byte := act(conn.recv, 1)):
+                line += byte
+            return line
+
+        act(conn.connect, str(stand.sockets / "egress.sock"))
+        lost = None
+        try:
+            act(conn.sendall, line)
+        except BrokenPipeError as error:  # «занято» и закрытие могут опередить запрос
+            lost = error
+        reply = read_line()
+        if lost and reply != BUSY:
+            raise lost
         if reply == b"ok\n":
-            reply += conn.recv(5)
-            conn.shutdown(socket.SHUT_WR)
-            conn.recv(1)
+            reply += read_line()
+            act(conn.shutdown, socket.SHUT_WR)
+            act(conn.recv, 1)
         return reply
 
 
@@ -1535,13 +1592,13 @@ def t_relay(stand: Stand) -> None:
         all(gate(stand, watcher.ticket, boot, op) == b"ok\nnode\n" for op in (1, 2, 3)),
         "обмен не прошёл",
     )
-    for args in (
-        (watcher.ticket, boot, 2),
-        (watcher.ticket, boot, 6),
-        ("0" * 32, boot, 4),
-        (watcher.ticket, "0" * 32, 4),
+    for why, *args in (
+        ("операция", watcher.ticket, boot, 2),
+        ("операция", watcher.ticket, boot, 6),
+        ("билет", "0" * 32, boot, 4),
+        ("билет", watcher.ticket, "0" * 32, 4),
     ):
-        need(gate(stand, *args).startswith(b"no "), f"принято: {args}")
+        need(gate(stand, *args) == f"no {why}\n".encode(), f"не отказ «{why}»: {args}")
     time.sleep(0.3)
     stand.state.update(stop=True)
     result = watcher.finished()
@@ -1849,6 +1906,7 @@ def run(args: argparse.Namespace, out: Path, own: set[str]) -> tuple[int, list[s
     lag, lost, seen = (TAP.lag, TAP.lost, TAP.links) if TAP else (0.0, 0, {})
     lines.append(f"Захват: запаздывание приёма до {lag * 1000:.1f} мс, потеряно кадров {lost}")
     lines.append(f"Время: {time.monotonic() - started:.0f} с")
+    lines.append(f"Повторов запроса из-за «занято»: {stand.busy}")
     if left := sorted(stand.own.modules):
         lines.append("Машина не прежняя, загружены модули: " + " ".join(left))
     lines += [f"ОТКАЗ: {x}" for x in failures]
