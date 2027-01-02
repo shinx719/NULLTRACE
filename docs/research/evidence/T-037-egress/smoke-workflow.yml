@@ -1,0 +1,70 @@
+# ПРОЕКТ. Не запускается: файл лежит вне .github/workflows. Запуск - только после отдельного решения архитектора.
+#
+# Ровно одна новая машина GitHub, одна версия Docker, один прогон. Полного набора здесь нет.
+# - при активации файл называется .github/workflows/t037-smoke.yml; кроме LAB_SHA в нём ничего не меняется;
+# - решение архитектора называет два SHA: код (LAB_SHA) и коммит ветки с этим файлом (github.sha);
+# - второй прогон невозможен и после удаления ветки: её имя уже есть в истории прогонов;
+# - запускает его только СОЗДАНИЕ ветки lab/T-037-smoke-1; следующий push в неё ничего не запускает;
+# - проверяется код принятого SHA из LAB_SHA, а не содержимое ветки; «Re-run» отклоняется.
+# Внешних целей нет: сайт и канарейки свои, на этой же машине.
+name: T-037 smoke
+on:
+  push:
+    branches: [lab/T-037-smoke-1]
+permissions:
+  contents: read
+  actions: read   # только чтобы сосчитать прежние прогоны
+env:
+  LAB_SHA: "0000000000000000000000000000000000000000"   # полный SHA из решения архитектора; с нулями не начинается
+  POOL: https://download.docker.com/linux/ubuntu/dists/noble/pool/stable/amd64
+  IMAGE: python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+jobs:
+  smoke:
+    if: github.event.created && github.run_attempt == 1 && github.repository == 'shinx719/NULLTRACE'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Прогон единственный за всю историю ветки
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          runs="repos/$GITHUB_REPOSITORY/actions/workflows/t037-smoke.yml/runs"
+          test "$(gh api "$runs" --jq .total_count)" = 1
+          echo "Коммит активации: $GITHUB_SHA; код: $LAB_SHA"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.LAB_SHA }}
+          persist-credentials: false
+      - name: Код - именно принятый SHA
+        run: test "$(git rev-parse HEAD)" = "$LAB_SHA"
+      - name: Docker 29.10.1 (хеши - из подписанного индекса Docker, см. T-037-egress.md §4)
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/deb"; cd "$RUNNER_TEMP/deb"
+          cat > sums <<'EOT'
+          79d7738aaf80901e4f7670d6307aaf140602838190d95c401e3d81de2e2e3b49  docker-ce_29.10.1-1~ubuntu.24.04~noble_amd64.deb
+          0d5ea2fbce633569e771faa9af8c983721b7403a4096e3c7e9f98287de316574  docker-ce-cli_29.10.1-1~ubuntu.24.04~noble_amd64.deb
+          ae3acbe649ceb2bb957d4267a6bc685e40f601370d7aff06d82af340b57ab044  containerd.io_2.4.3-1~ubuntu.24.04~noble_amd64.deb
+          EOT
+          while read -r _ name; do curl -fsS --proto '=https' -O "$POOL/$name"; done < sums
+          sha256sum --strict -c sums
+          sudo dpkg -i ./*.deb
+          test "$(docker version --format '{{.Server.Version}}')" = 29.10.1
+          docker pull -q "$IMAGE"
+      - name: Smoke - сборка, положительный контроль, 4 испытания по одному разу
+        run: |
+          set -euo pipefail
+          sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT,ImageOS,ImageVersion /usr/bin/python3 -I \
+            web/scripts/egress_check.py --docker 29.10.1 --smoke --repeat 1 --out "$RUNNER_TEMP/out"
+      - name: Доступ к результатам для загрузки
+        if: always()
+        run: if [ -d "$RUNNER_TEMP/out" ]; then sudo chmod -R a+rX "$RUNNER_TEMP/out"; fi
+      - name: Санитизированные снимки, журналы и измерения
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: t037-smoke-docker-29.10.1
+          path: ${{ runner.temp }}/out
+          if-no-files-found: warn
+          retention-days: 30

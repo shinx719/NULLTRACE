@@ -1,0 +1,20 @@
+# Вывод получен 2026-12-30T11:51:55Z. Дословно; скрыты имена посторонних контейнеров, имя машины и идентификаторы.
+443 b'ok'
+8443 timed out
+site saw: 203.0.113.1
+> -A DOCKER -d 203.0.113.4/32 ! -i <мост-1> -o <мост-1> -p tcp -m tcp --dport 443 -j ACCEPT
+> -A DOCKER ! -i <мост-2> -o <мост-2> -j DROP
+> -A DOCKER -o <мост-1> -p icmp -j ACCEPT
+> -A DOCKER ! -i <мост-1> -o <мост-1> -j DROP
+> -A DOCKER-BRIDGE -o <мост-2> -j DOCKER
+> -A DOCKER-BRIDGE -o <мост-1> -j DOCKER
+> -A DOCKER-CT -o <мост-2> -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
+> -A DOCKER-CT -o <мост-1> -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
+> -A DOCKER-FORWARD -i <мост-2> -j ACCEPT
+> -A DOCKER-FORWARD -i <мост-1> -j ACCEPT
+> -A POSTROUTING -s 10.239.37.0/28 ! -o <мост-2> -j MASQUERADE
+host 4: same
+host 6: same
+host n: same
+host r: same
+host i: same

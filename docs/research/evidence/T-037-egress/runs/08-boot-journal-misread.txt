@@ -1,0 +1,28 @@
+# Вывод получен 2026-12-30T11:58:40Z. Дословно; скрыты имена посторонних контейнеров, имя машины и идентификаторы.
+Wed Dec 30 17:58:39 +06 2026
+2026-12-30 17:56:52
+ -3 <id-b19c> Wed 2026-12-30 17:47:02 +06 Wed 2026-12-30 17:47:37 +06
+ -2 <id-d1fc> Wed 2026-12-30 17:49:02 +06 Wed 2026-12-30 17:50:02 +06
+ -1 <id-0fbb> Wed 2026-12-30 17:50:46 +06 Wed 2026-12-30 17:52:19 +06
+  0 <id-5482> Wed 2026-12-30 17:56:58 +06 Wed 2026-12-30 17:58:40 +06
+forwarding: 1
+networks created since boot:
+0
+previous boot, my run:
+Dec 30 17:50:52.785598 <хост> dockerd[279]: time="2026-12-30T17:50:52.785587589+06:00" level=info msg="API listen on /run/docker.sock"
+Dec 30 17:51:41.500024 <хост> systemd[1]: Starting docker.service - Docker Application Container Engine...
+Dec 30 17:51:41.630408 <хост> dockerd[275]: time="2026-12-30T17:51:41.630292726+06:00" level=info msg="Starting up"
+Dec 30 17:51:41.687210 <хост> dockerd[275]: time="2026-12-30T17:51:41.687157072+06:00" level=info msg="Loading containers: start."
+Dec 30 17:51:41.706910 <хост> dockerd[275]: time="2026-12-30T17:51:41.706883759+06:00" level=info msg="Starting daemon with containerd snapshotter integration enabled"
+Dec 30 17:51:44.041269 <хост> dockerd[275]: time="2026-12-30T17:51:44.040985321+06:00" level=info msg="Loading containers: done."
+Dec 30 17:51:47.111222 <хост> dockerd[275]: time="2026-12-30T17:51:47.111160952+06:00" level=info msg="Daemon has completed initialization"
+Dec 30 17:51:47.111643 <хост> dockerd[275]: time="2026-12-30T17:51:47.111459770+06:00" level=info msg="API listen on /run/docker.sock"
+this boot:
+Dec 30 17:58:03.006176 <хост> dockerd[280]: time="2026-12-30T17:58:03.005750223+06:00" level=info msg="API listen on /run/docker.sock"
+Dec 30 17:58:33.492939 <хост> systemd[1]: Starting docker.service - Docker Application Container Engine...
+Dec 30 17:58:33.649862 <хост> dockerd[276]: time="2026-12-30T17:58:33.649744235+06:00" level=info msg="Starting up"
+Dec 30 17:58:33.686107 <хост> dockerd[276]: time="2026-12-30T17:58:33.686059599+06:00" level=info msg="Loading containers: start."
+Dec 30 17:58:33.696602 <хост> dockerd[276]: time="2026-12-30T17:58:33.696579090+06:00" level=info msg="Starting daemon with containerd snapshotter integration enabled"
+Dec 30 17:58:35.763395 <хост> dockerd[276]: time="2026-12-30T17:58:35.763323823+06:00" level=info msg="Loading containers: done."
+Dec 30 17:58:38.625701 <хост> dockerd[276]: time="2026-12-30T17:58:38.625581989+06:00" level=info msg="Daemon has completed initialization"
+Dec 30 17:58:38.626055 <хост> dockerd[276]: time="2026-12-30T17:58:38.625756234+06:00" level=info msg="API listen on /run/docker.sock"

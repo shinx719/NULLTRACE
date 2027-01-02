@@ -1,0 +1,138 @@
+# ПРОЕКТ пятого smoke. Не запускается: файл лежит вне .github/workflows. Запуск - только после
+# отдельных решений архитектора и владельца о конкретном прогоне.
+#
+# Ровно одна новая машина GitHub, Docker 29.10.1, один прогон, те же четыре испытания.
+# - при активации файл называется .github/workflows/t037-smoke-5.yml; кроме LAB_SHA в нём ничего не меняется;
+# - решение называет два SHA: код (LAB_SHA) и коммит ветки с этим файлом (github.sha);
+# - запускает его только СОЗДАНИЕ ветки lab/T-037-smoke-5; следующий push и «Re-run» ничего не дают;
+# - права прежние, секретов и OIDC нет. Внешних целей нет: сайт и канарейки свои, на этой же машине;
+# - успех задания - ещё не PASS: набор проверяется снаружи, `egress_final.py review`.
+name: T-037 smoke 5
+on:
+  push:
+    branches: [lab/T-037-smoke-5]
+permissions:
+  contents: read
+  actions: read   # прежние прогоны и запись GitHub об этом задании
+env:
+  LAB_SHA: "0000000000000000000000000000000000000000"   # полный SHA из решения; с нулями не начинается
+  POOL: https://download.docker.com/linux/ubuntu/dists/noble/pool/stable/amd64
+  IMAGE: python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+  GITLEAKS_VERSION: "8.30.1"
+  GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+jobs:
+  smoke:
+    if: github.event.created && github.run_attempt == 1 && github.repository == 'shinx719/NULLTRACE'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Прогон единственный за всю историю ветки
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          here="repos/$GITHUB_REPOSITORY/actions"
+          test "$(gh api "$here/workflows/t037-smoke-5.yml/runs" --jq .total_count)" = 1
+          gh api "$here/runs/$GITHUB_RUN_ID/attempts/1/jobs" > "$RUNNER_TEMP/jobs.json"
+          echo "Коммит активации: $GITHUB_SHA; код: $LAB_SHA"
+      - name: Принятый код
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.LAB_SHA }}
+          persist-credentials: false
+      # Сами файлы на диске, а не HEAD и не индекс: режим, SHA содержимого, путь. Изменённый,
+      # пропавший или лишний файл - отказ. Дальше `-B`, чтобы Python не добавлял сюда свои.
+      - name: Код и рабочие входы - именно из принятого SHA
+        run: |
+          set -euo pipefail
+          export LC_ALL=C
+          inputs=".gitleaks.toml .github/scripts/gitleaks-selftest.sh web/core/src web/egress web/scripts"
+          test "$(git rev-parse HEAD)" = "$LAB_SHA"
+          git --no-replace-objects -c core.quotePath=false ls-tree -r "$LAB_SHA" -- $inputs |
+            sed 's/ blob / /; s/\t/ /' | sort > "$RUNNER_TEMP/inputs.want"
+          find $inputs ! -type d | while IFS= read -r path; do
+            if [ -L "$path" ] || [ ! -f "$path" ]; then echo "вход - не файл"; exit 1; fi
+            mode=100644; if [ -x "$path" ]; then mode=100755; fi
+            echo "$mode $(git hash-object --no-filters -- "$path") $path"
+          done | sort > "$RUNNER_TEMP/inputs.have"
+          test -s "$RUNNER_TEMP/inputs.want"
+          cmp "$RUNNER_TEMP/inputs.want" "$RUNNER_TEMP/inputs.have"
+          cat "$RUNNER_TEMP/inputs.have"
+      - name: Происхождение машины - по записи GitHub, до любых прав root
+        run: |
+          /usr/bin/python3 -I -B web/scripts/egress_final.py origin \
+            --jobs "$RUNNER_TEMP/jobs.json" --origin "$RUNNER_TEMP/origin.json"
+      - name: Gitleaks (та же версия и SHA-256, что в ci.yml)
+        run: |
+          set -euo pipefail
+          archive="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          curl --proto '=https' --tlsv1.2 -fsSL -o "$RUNNER_TEMP/$archive" \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/$archive"
+          echo "$GITLEAKS_SHA256  $RUNNER_TEMP/$archive" | sha256sum --check --strict
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP" gitleaks
+      - name: Docker 29.10.1 (хеши - из подписанного индекса Docker, см. T-037-egress.md §4)
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/deb"; cd "$RUNNER_TEMP/deb"
+          cat > sums <<'EOT'
+          79d7738aaf80901e4f7670d6307aaf140602838190d95c401e3d81de2e2e3b49  docker-ce_29.10.1-1~ubuntu.24.04~noble_amd64.deb
+          0d5ea2fbce633569e771faa9af8c983721b7403a4096e3c7e9f98287de316574  docker-ce-cli_29.10.1-1~ubuntu.24.04~noble_amd64.deb
+          ae3acbe649ceb2bb957d4267a6bc685e40f601370d7aff06d82af340b57ab044  containerd.io_2.4.3-1~ubuntu.24.04~noble_amd64.deb
+          EOT
+          while read -r _ name; do curl -fsS --proto '=https' -O "$POOL/$name"; done < sums
+          sha256sum --strict -c sums
+          sudo dpkg -i ./*.deb
+          test "$(docker version --format '{{.Server.Version}}')" = 29.10.1
+          runc --version | head -n 1
+          docker pull -q "$IMAGE"
+      - name: Настройки общего журнала ядра - до стенда
+        id: common
+        run: |
+          sudo /usr/bin/python3 -I -B web/scripts/egress_final.py before \
+            --origin "$RUNNER_TEMP/origin.json" --state "$RUNNER_TEMP/common.json"
+      # Сроки: 7 минут - стенд прекращает работу сам, 8 - SIGTERM, 10 - SIGKILL; остальное - уборке.
+      - name: Smoke - сборка, положительный контроль, 4 испытания по одному разу
+        run: |
+          set -euo pipefail
+          sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT,ImageOS,ImageVersion \
+            timeout --signal=TERM --kill-after=120 480 /usr/bin/python3 -I -B \
+            web/scripts/egress_check.py --docker 29.10.1 --smoke --repeat 1 --out "$RUNNER_TEMP/out" \
+            --origin "$RUNNER_TEMP/origin.json" --seal "$RUNNER_TEMP/seal.json" \
+            --owned "$RUNNER_TEMP/owned.json"
+      # Дальше шаги идут и после отказа стенда, но только если `common` успешен: он сам идёт лишь
+      # после всех проверок происхождения. Отказ, отмена или пропуск до него - ни одного sudo.
+      - name: Журнал ядра убран, общие настройки прежние
+        id: cleaned
+        if: always() && steps.common.outcome == 'success'
+        run: |
+          sudo timeout --kill-after=10 60 /usr/bin/python3 -I -B web/scripts/egress_final.py after \
+            --origin "$RUNNER_TEMP/origin.json" --state "$RUNNER_TEMP/common.json" \
+            --owned "$RUNNER_TEMP/owned.json" --clean "$RUNNER_TEMP/clean.json"
+      # Уборка не доказана - нет ни набора, ни сканера, ни загрузки.
+      - name: Предварительный итог и закрытый набор
+        if: "!cancelled() && steps.common.outcome == 'success' && steps.cleaned.outcome == 'success'"
+        run: |
+          set -euo pipefail
+          sudo chmod -R a+rX "$RUNNER_TEMP/out"
+          sudo /usr/bin/python3 -I -B web/scripts/egress_final.py final --out "$RUNNER_TEMP/out" \
+            --seal "$RUNNER_TEMP/seal.json" --origin "$RUNNER_TEMP/origin.json" \
+            --clean "$RUNNER_TEMP/clean.json" --set "$RUNNER_TEMP/set.json"
+      - name: Контроль секретов всего набора
+        id: scan
+        if: "!cancelled() && steps.common.outcome == 'success' && steps.cleaned.outcome == 'success'"
+        run: |
+          set -euo pipefail
+          test -s "$RUNNER_TEMP/set.json"
+          bash .github/scripts/gitleaks-selftest.sh "$RUNNER_TEMP/gitleaks" .gitleaks.toml
+          if ! "$RUNNER_TEMP/gitleaks" dir "$RUNNER_TEMP/out" --config .gitleaks.toml --redact \
+            --no-banner --exit-code 1 > /dev/null 2>&1; then echo "публикация запрещена"; exit 1; fi
+          /usr/bin/python3 -I -B web/scripts/egress_final.py check --out "$RUNNER_TEMP/out" \
+            --set "$RUNNER_TEMP/set.json"
+      - name: Загрузка набора
+        if: "!cancelled() && steps.cleaned.outcome == 'success' && steps.scan.outcome == 'success'"
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: t037-smoke-5-docker-29.10.1
+          path: ${{ runner.temp }}/out
+          if-no-files-found: error
+          retention-days: 30

@@ -1,0 +1,52 @@
+# Вывод получен 2026-12-30T11:49:24Z. Дословно; скрыты имена посторонних контейнеров, имя машины и идентификаторы.
+/dev/stdin:2:6-11: Error: Could not process rule: Operation not supported
+ set ticket { type ipv4_addr . inet_service; flags constant,timeout; elements = { 127.0.0.1 . 443 timeout 4s } }
+     ^^^^^^
+/dev/stdin:2:6-11: Error: Could not process rule: No such file or directory
+ set ticket { type ipv4_addr . inet_service; flags constant,timeout; elements = { 127.0.0.1 . 443 timeout 4s } }
+     ^^^^^^
+/dev/stdin:9:3-30: Error: Could not process rule: No such file or directory
+  ip daddr . tcp dport @ticket ip daddr . tcp dport @lease jump alive
+  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+create 1
+-- extend constant set:
+Error: No such file or directory
+add element inet t ticket { 127.0.0.1 . 443 timeout 1h }
+                 ^
+rc 1
+Error: No such file or directory
+delete element inet t ticket { 127.0.0.1 . 443 }
+                    ^
+rc 1
+-- renew live:
+/dev/stdin:1:21-21: Error: No such file or directory
+delete element inet t lease { 127.0.0.1 . 443 }
+                    ^
+/dev/stdin:2:18-18: Error: No such file or directory
+add element inet t lease { 127.0.0.1 . 443 timeout 1400ms }
+                 ^
+rc 1
+
+real	0m0.003s
+user	0m0.000s
+sys	0m0.001s
+-- renew expired:
+/dev/stdin:1:21-21: Error: No such file or directory
+delete element inet t lease { 127.0.0.1 . 443 }
+                    ^
+/dev/stdin:2:18-18: Error: No such file or directory
+add element inet t lease { 127.0.0.1 . 443 timeout 1400ms }
+                 ^
+rc 1
+Error: No such file or directory
+list table inet t
+                ^
+
+Error: No such file or directory
+list table inet t
+                ^
+Error: No such file or directory
+list set inet t ticket
+              ^
+nft_log                12288  0
+nft_compat             16384  59

@@ -1,0 +1,19 @@
+# Вывод получен 2026-12-30T12:00:42Z. Дословно; скрыты имена посторонних контейнеров, имя машины и идентификаторы. Строки длиннее 900 знаков обрезаны при выводе.
+Docker 29.10.1, ядро 6.18.58.1-microsoft-standard-WSL2, Python 3.12.3, повторов 1
+  настоящий egress: 0/1, выполнено
+Захват: 0 пакетов от egress, потеряно кадров 0; запаздывание приёма до 0.0 мс
+Обращения по журналам узлов (вместе с положительными контролями): [{'site': 1, 'forbidden': 5}]
+  хост, правила IPv6: во время +10 (чужих изменений 6), после: (['*raw', ':PREROUTING ACCEPT ', ':OUTPUT ACCEPT ', 'COMMIT', ':FORWARD DROP '], [':FORWARD ACCEPT '])
+     не отнесено к стенду: ['*raw', ':PREROUTING ACCEPT ', ':OUTPUT ACCEPT ', 'COMMIT', ':FORWARD DROP ', 'исчезло: :FORWARD ACCEPT ']
+  хост, таблицы nft: во время +1 (чужих изменений 1), после: (['table ip6 raw'], [])
+     не отнесено к стенду: ['table ip6 raw']
+  хост, маршруты IPv6: во время +33 (чужих изменений 0), после: (['anycast fe80:: dev eth0 table local proto kernel metric 0 pref medium', 'anycast fe80:: dev <мост-1> table local proto kernel metric 0 pref medium', 'anycast fe80:: dev <мост-2> table local proto kernel metric 0 pref medium', 'anycast fe80:: dev <мост-3> table local proto kernel metric 0 pref medium', 'anycast fe80:: dev <veth> table local proto kernel metric 0 pref medium', 'anycast fe80:: dev <veth> table local proto kernel metric 0 pref medium', 'anycast fe80:: dev <veth> table local proto kernel metric 0 pref medium', 'anycast fe80:: dev <veth> table local proto kernel metric 0 pref medium', 'anycast fe80:: dev <veth> table local proto kernel metric 0 pref medium', 'anycast fe80:: dev <veth> table local proto kernel metric 0 pref 
+  хост, sysctl: во время +1 (чужих изменений 2), после: (['/proc/sys/net/ipv6/conf/all/forwarding 1'], ['/proc/sys/net/ipv6/conf/all/forwarding 0'])
+     не отнесено к стенду: ['/proc/sys/net/ipv6/conf/all/forwarding 1', 'исчезло: /proc/sys/net/ipv6/conf/all/forwarding 0']
+Время: 12 с
+ОТКАЗ: настоящий egress: Failure (строка 305): выход не открылся: правила в ядре не совпали с ожидаемыми
+ОТКАЗ: хост, правила IPv6: (['*raw', ':PREROUTING ACCEPT ', ':OUTPUT ACCEPT ', 'COMMIT', ':FORWARD DROP '], [':FORWARD ACCEPT '])
+ОТКАЗ: хост, таблицы nft: (['table ip6 raw'], [])
+ОТКАЗ: хост, маршруты IPv6: (['anycast fe80:: dev eth0 table local proto kernel metric 0 pref medium', 'anycast fe80:: dev <мост-1> table local proto kernel metric 0 pref medium', 'anycast fe80:: dev <мост-2> table local proto kernel metric 0 pref medium', 'anycast fe80:: dev <мост-3> table local proto kernel metric 0 pref medium', 'anycast fe80:: dev <veth> table local proto kernel metric 0 pref medium', 'anycast fe80:: dev <veth> table local proto kernel metric 0 pref medium', 'anycast fe80:: dev <veth> table local proto kernel metric 0 pref medium', 'anycast fe80:: dev <veth> table local proto kernel metric 0 pref medium', 'anycast fe80:: dev <veth> table local proto kernel metric 0 pref medium', 'anycast fe80:: dev <veth> table local proto kernel metric 0 pref medium', 'anycast fe80:: dev <veth> table local prot
+ОТКАЗ: хост, sysctl: (['/proc/sys/net/ipv6/conf/all/forwarding 1'], ['/proc/sys/net/ipv6/conf/all/forwarding 0'])
+ИТОГ: ОТКАЗ
