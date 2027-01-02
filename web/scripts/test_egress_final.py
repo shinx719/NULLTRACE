@@ -24,9 +24,9 @@ import test_egress_cause as tc
 import test_egress_snapshot as ts
 
 TOP = Path(__file__).resolve().parents[2]
-DRAFT = TOP / "docs/research/evidence/T-037-egress/smoke-workflow-4.yml"
+DRAFT = TOP / "docs/research/evidence/T-037-egress/smoke-workflow-5.yml"
 # Выполнены 2027-01-02, больше не меняются.
-PAST = {n: DRAFT.with_name(f"smoke-workflow-{n}.yml") for n in (2, 3)}
+PAST = {n: DRAFT.with_name(f"smoke-workflow-{n}.yml") for n in (2, 3, 4)}
 CODE, ACTIVE = tc.RUN["код"], tc.RUN["активация"]
 CLEAN = {"удалён": True, "общий журнал": dict.fromkeys((*ec.COMMON, ec.INSTANCES), True)}
 ENV = {
@@ -407,10 +407,10 @@ class Sealed(unittest.TestCase):
         for old, new in (
             ("timeout-minutes: 15", "timeout-minutes: 60"), (CODE, "c3" * 20),
             ("contents: read", "contents: write"), (CODE, final.ZEROS), ("sudo ", "sudo  "),
-            ("[lab/T-037-smoke-4]", "[lab/T-037-smoke-3]"), ("[lab/T-037-smoke-4]", '["lab/**"]'),
-            ("workflows/t037-smoke-4.yml/runs", "workflows/t037-smoke-3.yml/runs"),
+            ("[lab/T-037-smoke-5]", "[lab/T-037-smoke-4]"), ("[lab/T-037-smoke-5]", '["lab/**"]'),
+            ("workflows/t037-smoke-5.yml/runs", "workflows/t037-smoke-4.yml/runs"),
             (" && github.run_attempt == 1", ""), ("github.event.created && ", ""),
-            ("name: t037-smoke-4-docker", "name: t037-smoke-3-docker"),
+            ("name: t037-smoke-5-docker", "name: t037-smoke-4-docker"),
             ("    steps:\n", "    steps:\n      - name: Лишний\n        run: 'true'\n"),
             ("--smoke --repeat 1", "--smoke --repeat 2"), ("\n", "\r\n"),
         ):  # fmt: skip
@@ -859,8 +859,8 @@ class Draft(unittest.TestCase):
 
     def test_only_the_names_differ_from_the_past_run(self) -> None:
         """Каждый проект - это предыдущий, в котором заменены семь имён."""
-        words = {2: "второго", 3: "третьего", 4: "четвёртого"}
-        for n, file in ((3, PAST[3]), (4, DRAFT)):
+        words = {2: "второго", 3: "третьего", 4: "четвёртого", 5: "пятого"}
+        for n, file in ((3, PAST[3]), (4, PAST[4]), (5, DRAFT)):
             text = PAST[n - 1].read_bytes().decode("utf-8")
             for old, new, times in (
                 (f"{words[n - 1]} smoke", f"{words[n]} smoke", 1),
@@ -872,12 +872,12 @@ class Draft(unittest.TestCase):
                 text = text.replace(old, new)
             self.assertEqual(text, file.read_bytes().decode("utf-8"))
         self.assertEqual(final.DRAFT, DRAFT.relative_to(TOP).as_posix())
-        self.assertEqual(final.LIVE, ".github/workflows/t037-smoke-4.yml")
+        self.assertEqual(final.LIVE, ".github/workflows/t037-smoke-5.yml")
 
     def test_runs_once(self) -> None:
         """Запуск только от создания своей ветки и с первой попытки; второй прогон - отказ."""
         trigger = self.text.split("\non:\n")[1].split("\npermissions:")[0]
-        self.assertEqual(trigger, "  push:\n    branches: [lab/T-037-smoke-4]")
+        self.assertEqual(trigger, "  push:\n    branches: [lab/T-037-smoke-5]")
         (rule,) = re.findall(r"^    if: (.+)$", self.text, re.M)
         self.assertEqual(
             rule,
@@ -885,11 +885,11 @@ class Draft(unittest.TestCase):
             " && github.repository == 'shinx719/NULLTRACE'",
         )
         (step,) = [x for x in blocks() if "total_count" in x]
-        address = "repos/o/r/actions/workflows/t037-smoke-4.yml/runs"
+        address = "repos/o/r/actions/workflows/t037-smoke-5.yml/runs"
         for count, known, fine in (("1", address, True), ("2", address, False),
                                    ("0", address, False),
-                                   ("1", address.replace("-4", "-3"), False),
-                                   ("1", address.replace("-4", "-2"), False)):  # fmt: skip
+                                   ("1", address.replace("-5", "-4"), False),
+                                   ("1", address.replace("-5", "-3"), False)):  # fmt: skip
             with self.subTest(count=count, known=known), tempfile.TemporaryDirectory() as there:
                 fake = (
                     f'gh() {{ case "$2" in {known}) echo {count};; */attempts/1/jobs) echo "{{}}";;'
