@@ -16,7 +16,9 @@
 #      ZAP, training-app), docker inspect, аргументы и окружение всех процессов всех контейнеров, отчёты
 #      (HTML, JSON, PDF и извлечённый из PDF текст), временные файлы ZAP, дерево Git (HEAD).
 #      Положительный контроль: контрольный маркер найден в SQLite и во всех отчётах (включая текст PDF);
-#      маркеры сырого HTTP и учебные значения обнаруживаются в контрольном файле той же процедурой.
+#      маркеры сырого HTTP и учебные значения обнаруживаются в контрольном файле той же процедурой;
+#      окружение и аргументы процессов читает proc-dump.sh (каждое чтение проверяется, живой нечитаемый процесс —
+#      отказ), маркер найден в них в каждом контейнере.
 #
 # Извлечение текста PDF: ${PDF_TEXT_CMD:-uv run --project backend --frozen python .github/scripts/pdf_text.py}.
 set -euo pipefail
@@ -266,11 +268,18 @@ mapfile -t CIDS < <(dc ps -aq)
 docker inspect "${CIDS[@]}" >"${W}/inspect.json"
 check_surface "docker inspect" "${W}/inspect.json"
 
+# Процессы: чтение проверено на синтетических гонках; маркер передаётся в окружении и аргументах самого чтения.
+bash .github/scripts/proc-dump-selftest.sh || fail "самопроверка чтения процессов не пройдена"
+PROC_DUMP="$(cat .github/scripts/proc-dump.sh)"
 for c in $(dc ps -q); do
   name="$(docker inspect -f '{{index .Config.Labels "com.docker.compose.service"}}' "${c}")"
-  docker exec "${c}" sh -c 'for p in /proc/[0-9]*; do tr "\0" " " <"$p/cmdline" 2>/dev/null; echo; tr "\0" "\n" <"$p/environ" 2>/dev/null; done' \
-    >"${W}/proc/${name}.txt" || fail "процессы ${name} недоступны"
+  docker exec -e "NULLTRACE_PROC_CONTROL=${CTRL}-env" "${c}" sh -c "${PROC_DUMP}" sh /proc "${CTRL}-arg" \
+    >"${W}/proc/${name}.txt" || fail "процессы ${name} прочитаны не полностью"
   [ -s "${W}/proc/${name}.txt" ] || fail "процессы ${name}: пусто"
+  tail -n 1 "${W}/proc/${name}.txt" | grep -q '^NULLTRACE-PROC-END ' || fail "процессы ${name}: вывод оборван"
+  for m in "${CTRL}-env" "${CTRL}-arg"; do
+    grep -qaF -- "${m}" "${W}/proc/${name}.txt" || fail "положительный контроль: маркер не найден в процессах ${name}"
+  done
 done
 check_surface "аргументы и окружение процессов" "${W}/proc" 5
 
