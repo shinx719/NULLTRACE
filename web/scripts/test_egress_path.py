@@ -1017,7 +1017,7 @@ class Smoke(unittest.TestCase):
             path = top / "out/result.json"
             result = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
             files = [x for x in (top / "out").rglob("*") if x.is_file()]
-            world.published = "".join(x.read_text(encoding="utf-8") for x in files)
+            world.published = "\n".join(x.read_text(encoding="utf-8") for x in files)
         return code, shown.getvalue(), world, result
 
     def left(self, world: World) -> list:
