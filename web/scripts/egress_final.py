@@ -161,7 +161,7 @@ def gaps(
     """Чего не хватает набору стенда. Считается заново по самим файлам."""
 
     def bound() -> bool:
-        cause = json.loads(files["cause.json"])
+        cause = ep.strict(files["cause.json"])
         return start is not None and cause["привязка"]["запуск"] == start["запуск"]
 
     checks: list[Callable[[], bool]] = [
@@ -189,7 +189,7 @@ def final(out: Path, seal: Path, start: Path, cleaned: Path, sealed: Path, top: 
         raise ValueError
     files = ep.read(out)
     # Стенд мог отказать и до `cause.json`, но чужой прогон в нём - не диагностика, а подмена.
-    cause = json.loads(files.get("cause.json", "null"))
+    cause = ep.strict(files.get("cause.json", "null"))
     if cause is not None and cause["привязка"]["запуск"] != given["origin"]["запуск"]:
         raise ValueError
     item = {

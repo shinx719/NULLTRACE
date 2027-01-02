@@ -18,6 +18,7 @@ import egress_snapshot as es
 import egress_verdict as ev
 
 Check = Callable[[Any], bool]
+strict = es.strict
 
 
 class RefusedError(Exception):
@@ -268,20 +269,6 @@ class Gate:
 
 def hidden(value: object) -> bool:
     return isinstance(value, str) and re.fullmatch(r"<текст-[0-9a-f]{8}>", value) is not None
-
-
-def strict(text: str) -> Any:
-    """JSON без повторных ключей и нечисел: повтор спрятал бы первое значение от проверки."""
-
-    def pairs(items: list[tuple[str, Any]]) -> dict[str, Any]:
-        if len(dict(items)) != len(items):
-            raise ValueError
-        return dict(items)
-
-    def refuse(_: str) -> None:
-        raise ValueError
-
-    return json.loads(text, object_pairs_hook=pairs, parse_constant=refuse)
 
 
 def leaks(files: dict[str, str], own: set[str]) -> list[str]:

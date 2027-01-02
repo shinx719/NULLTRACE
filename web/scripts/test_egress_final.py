@@ -238,6 +238,38 @@ class Sealed(unittest.TestCase):
         self.put("set", final.prints(self.out))
         self.assertEqual(self.review(), ["привязка не сходится", "итог пересчитан иначе"])
 
+    def test_ambiguous_cause_is_refused(self) -> None:
+        """Повтор ключа и нечисло в `cause.json`: обычный разбор взял бы последнее значение."""
+        good = (self.out / "cause.json").read_text(encoding="utf-8")
+        name = json.dumps("выгрузки")
+        self.close()
+        self.assertEqual(self.review(), [])
+        bad = (
+            good.replace("{", f"{{{name}: 7, ", 1),
+            good.replace('"run_id":', '"run_id": 7, "run_id":', 1),
+            good.replace(f"{name}: 0", f"{name}: NaN"),
+            good.replace(f"{name}: 0", f"{name}: Infinity"),
+        )
+        for text in bad:
+            self.setUp()
+            (self.out / "cause.json").write_text(text, encoding="utf-8")
+            self.assertNotEqual(text, good)
+            json.loads(text)  # обычный разбор такое принимает
+            self.put("seal", final.prints(self.out))
+            self.refuse()
+
+            self.setUp()  # и набор, закрытый заново в обход стенда, снаружи не принят
+            self.close()
+            (self.out / "cause.json").write_text(text, encoding="utf-8")
+            item = json.loads((self.out / final.FINAL).read_text(encoding="utf-8"))
+            item["файлы"]["cause.json"] = final.prints(self.out)["cause.json"]
+            self.assertEqual(item["причины"], [])
+            (self.out / final.FINAL).write_text(json.dumps(item), encoding="utf-8")
+            self.put("set", final.prints(self.out))
+            self.assertEqual(self.review(), [
+                "привязка не сходится", "доказательства не приняты", "итог пересчитан иначе",
+            ])  # fmt: skip
+
     def test_scanner_does_not_start_without_a_set(self) -> None:
         """Настоящий текст шага: даже сканер, который всегда доволен, до работы не доходит."""
         (there := self.top / ".github/scripts").mkdir(parents=True)

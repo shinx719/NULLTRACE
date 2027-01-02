@@ -3,7 +3,8 @@
 Свидетель - журнал событий ядра в собственном экземпляре tracefs, который живёт один шаг. Сырые
 строки не покидают память процесса: `reduce` оставляет от них обезличенные записи `cause.json`,
 а `judge` выводит причину только из этих записей, поэтому её может пересчитать кто угодно.
-Формы строк и полей - из исходников Linux v7.0. Всё незнакомое - отказ, без содержимого в ошибке."""
+Формы строк и полей - из исходников Linux v7.0 и сборки Ubuntu 7.0.0-1020-azure. Всё незнакомое -
+отказ, без содержимого в ошибке."""
 
 # ruff: noqa: RUF001 - сообщения на русском
 
@@ -21,10 +22,21 @@ from typing import Any
 import egress_snapshot as es
 
 TRACING = "/sys/kernel/tracing"
+CPUS = "/sys/devices/system/cpu"
 NAME = "nt037-cause"  # одного имени для уборки мало, см. `egress_final.cleanup`
 COMMON = ("tracing_on", "current_tracer", "set_event", "trace_clock", "buffer_size_kb")
 INSTANCES = "instances"
-BUFFER_KB = 4096
+# Ядро округляет размер вверх до целых страниц журнала и возвращает уже округлённый. Ровно 1024
+# страницы по 4080 байт читаются обратно без изменений, 4096 КБ превращаются в 4099.
+BUFFER_KB = 4080
+# Файл `events/header_page` целиком: `ring_buffer_print_page_header` на amd64 со страницей 4 КБ.
+PAGE = (
+    "\tfield: u64 timestamp;\toffset:0;\tsize:8;\tsigned:0;\n"
+    "\tfield: local_t commit;\toffset:8;\tsize:8;\tsigned:1;\n"
+    "\tfield: int overwrite;\toffset:8;\tsize:1;\tsigned:1;\n"
+    "\tfield: char data;\toffset:16;\tsize:4080;\tsigned:0;\n"
+)
+SETTINGS = ("tracing_on", "trace_clock", "overwrite", "buffer_size_kb", "filter", "enable")
 KTHREADD = 2
 SELF_CHECK = "/usr/bin/true"
 DAEMONS = {"dockerd": "/usr/bin/dockerd", "containerd": "/usr/bin/containerd"}
@@ -36,86 +48,151 @@ OTHER_ALIAS, FOREIGN = "иной псевдоним", "постороннее"
 ASKED = (*(x for names in EXPECTED.values() for x in names), OTHER_ALIAS, FOREIGN)
 LOADED = (*sorted(es.MODULES | es.START_MODULES), FOREIGN)
 LOSSES = ("overrun", "commit overrun", "dropped events")
-TEXT = "__data_loc char[]"
-EVENTS: dict[str, tuple[str, dict[str, str], str]] = {  # событие -> группа, поля, образец печати
+# Файл `format` события: группа, свои поля (описание, смещение, размер, знак) и образец печати.
+# Поля кладёт `event_define_fields`, печатает `f_show`; `char` в этом ядре без знака.
+EVENTS: dict[str, tuple[str, tuple[tuple[str, int, int, int], ...], str]] = {
     "module_request": (
         "module",
-        {"ip": "unsigned long", "wait": "bool", "name": TEXT},
-        "%s wait=%d call_site=%ps",
+        (
+            ("unsigned long ip", 8, 8, 0), ("bool wait", 16, 1, 0),
+            ("__data_loc char[] name", 20, 4, 0),
+        ),
+        '"%s wait=%d call_site=%ps", __get_str(name), (int)REC->wait, (void *)REC->ip',
     ),
-    "module_load": ("module", {"taints": "unsigned int", "name": TEXT}, "%s %s"),
-    "module_free": ("module", {"name": TEXT}, "%s"),
+    "module_load": (
+        "module",
+        (("unsigned int taints", 8, 4, 0), ("__data_loc char[] name", 12, 4, 0)),
+        '"%s %s", __get_str(name), __print_flags(REC->taints, "", { (1UL << 0), "P" }, '
+        '{ (1UL << 12), "O" }, { (1UL << 1), "F" }, { (1UL << 10), "C" }, { (1UL << 13), "E" })',
+    ),
+    "module_free": ("module", (("__data_loc char[] name", 8, 4, 0),), '"%s", __get_str(name)'),
     "sched_process_fork": (
         "sched",
-        {"parent_comm": TEXT, "parent_pid": "pid_t", "child_comm": TEXT, "child_pid": "pid_t"},
-        "comm=%s pid=%d child_comm=%s child_pid=%d",
+        (
+            ("__data_loc char[] parent_comm", 8, 4, 0), ("pid_t parent_pid", 12, 4, 1),
+            ("__data_loc char[] child_comm", 16, 4, 0), ("pid_t child_pid", 20, 4, 1),
+        ),
+        '"comm=%s pid=%d child_comm=%s child_pid=%d", __get_str(parent_comm), REC->parent_pid, '
+        "__get_str(child_comm), REC->child_pid",
     ),
     "sched_process_exec": (
         "sched",
-        {"filename": TEXT, "pid": "pid_t", "old_pid": "pid_t"},
-        "filename=%s pid=%d old_pid=%d",
+        (
+            ("__data_loc char[] filename", 8, 4, 0), ("pid_t pid", 12, 4, 1),
+            ("pid_t old_pid", 16, 4, 1),
+        ),
+        '"filename=%s pid=%d old_pid=%d", __get_str(filename), REC->pid, REC->old_pid',
     ),
     "sched_process_exit": (
         "sched",
-        {"comm[16]": "char", "pid": "pid_t", "prio": "int", "group_dead": "bool"},
-        "comm=%s pid=%d prio=%d group_dead=%s",
+        (
+            ("char comm[16]", 8, 16, 0), ("pid_t pid", 24, 4, 1), ("int prio", 28, 4, 1),
+            ("bool group_dead", 32, 1, 0),
+        ),
+        '"comm=%s pid=%d prio=%d group_dead=%s", REC->comm, REC->pid, REC->prio, '
+        'REC->group_dead ? "true" : "false"',
     ),
-}
-SHARED = ("common_type", "common_flags", "common_preempt_count", "common_pid")
-HEAD = re.compile(
-    r"\s*.{0,24}?-(?P<pid>\d+)\s+\[(?P<cpu>\d{3,})\]\s+(?:[^\s\d]\S*\s+)?"
-    r"(?P<s>\d+)\.(?P<us>\d{6}): (?P<kind>\w+): (?P<body>.*)"
+}  # fmt: skip
+SHARED = (
+    ("unsigned short common_type", 0, 2, 0), ("unsigned char common_flags", 2, 1, 0),
+    ("unsigned char common_preempt_count", 3, 1, 0), ("int common_pid", 4, 4, 1),
+)  # fmt: skip
+# Файл `stats` целиком: `tracing_stats_read` при часах в наносекундах. Число - `%ld`, время -
+# `%5llu.%06lu`, то есть целая часть дополнена пробелами до пяти знаков.
+NUMBER = r"(0|[1-9][0-9]{0,18})"
+SECONDS = r"(?: {4}[0-9]| {3}[1-9][0-9]| {2}[1-9][0-9]{2}| [1-9][0-9]{3}|[1-9][0-9]{4,13})"
+MOMENT = rf"{SECONDS}\.[0-9]{{6}}"
+STATS = re.compile(
+    f"entries: {NUMBER}\noverrun: {NUMBER}\ncommit overrun: {NUMBER}\nbytes: {NUMBER}\n"
+    f"oldest event ts: {MOMENT}\nnow ts: {MOMENT}\n"
+    f"dropped events: {NUMBER}\nread events: {NUMBER}\n"
 )
+# Заголовок файла `trace` целиком: `s_show`, `print_event_info`, `print_func_help_header_irq`.
+# Дальше до конца файла идут только события. Любая другая строка с `#` - метка ядра о потере или
+# чужая настройка экземпляра.
+TOP = re.compile(
+    r"# tracer: nop\n#\n"
+    rf"# entries-in-buffer/entries-written: {NUMBER}/{NUMBER}   #P:([1-9][0-9]{{0,3}})\n#\n"
+    + re.escape(
+        "#                                _-----=> irqs-off/BH-disabled\n"
+        "#                               / _----=> need-resched\n"
+        "#                              | / _---=> hardirq/softirq\n"
+        "#                              || / _--=> preempt-depth\n"
+        "#                              ||| / _-=> migrate-disable\n"
+        "#                              |||| /     delay\n"
+        "#           TASK-PID     CPU#  |||||  TIMESTAMP  FUNCTION\n"
+        "#              | |         |   |||||     |         |\n"
+    )
+)
+# Строка события: `trace_print_context` (имя `%16s`, номер `%-7d`, процессор `%03d`), пять признаков
+# `trace_print_lat_fmt`, время, имя события. Имя короче 16 знаков бывает лишь не в ASCII.
+PID = r"(?:0|[1-9][0-9]{0,6})"
+COMM = r".{0,15}"
+HEAD = re.compile(
+    r"(?:[\x00-\x7f]{16}|(?=.{0,15}[^\x00-\x7f]).{1,16})"
+    rf"-(?=[0-9 ]{{7}} \[)(?P<pid>{PID}) +\[(?P<cpu>[0-9]{{3}}|[1-9][0-9]{{3}})\] "
+    rf"[.dbD][.NnpLlbB][.ZzHhs][.1-9a-f]{{2}} (?P<s>{SECONDS})\.(?P<us>[0-9]{{6}}): "
+    r"(?P<kind>[a-z_]+): (?P<body>.*)"
+)
+# Имя в запросе и у модуля ядро держит в 56 байтах; запрос с пробелом - отказ. Место вызова
+# печатает `%ps`: символ без смещения, его модуль, либо адрес. Признаки модуля - в порядке
+# `show_module_flags`, остаток - числом.
+MODULE = r"[A-Za-z0-9_-]{1,55}"
 BODIES = {
-    "module_request": re.compile(r"(?P<name>\S+) wait=(?P<wait>[01]) call_site=.+"),
-    "module_load": re.compile(r"(?P<name>\S+)(?: .*)?"),
-    "module_free": re.compile(r"(?P<name>\S+)\s*"),
-    "sched_process_fork": re.compile(
-        r"comm=.* pid=(?P<pid>\d+) child_comm=.* child_pid=(?P<child>\d+)"
+    "module_request": re.compile(
+        r"(?P<name>[!-~]{1,55}) wait=(?P<wait>[01]) call_site="
+        rf"(?:[A-Za-z_.$][A-Za-z0-9_.$]{{0,510}}(?: \[{MODULE}\])?|0x[0-9a-f]{{1,16}})"
     ),
-    "sched_process_exec": re.compile(r"filename=(?P<name>.*) pid=(?P<pid>\d+) old_pid=\d+"),
+    "module_load": re.compile(rf"(?P<name>{MODULE}) P?O?F?C?E?(?:0x[1-9a-f][0-9a-f]{{0,15}})?"),
+    "module_free": re.compile(rf"(?P<name>{MODULE})"),
+    "sched_process_fork": re.compile(
+        rf"comm={COMM} pid=(?P<pid>{PID}) child_comm={COMM} child_pid=(?P<child>{PID})"
+    ),
+    "sched_process_exec": re.compile(
+        rf"filename=(?P<name>/[A-Za-z0-9_./-]{{1,80}}) pid=(?P<pid>{PID}) old_pid={PID}"
+    ),
     "sched_process_exit": re.compile(
-        r"comm=.* pid=(?P<pid>\d+) prio=-?\d+ group_dead=(?:true|false)"
+        rf"comm={COMM} pid=(?P<pid>{PID}) prio=-?(?:0|[1-9][0-9]{{0,2}}) group_dead=(?:true|false)"
     ),
 }
 
 
 class UnknownError(Exception):
-    """Не доказано. В тексте - только номер правила: сама строка может содержать чужие данные."""
+    """Не доказано. В тексте - только номер правила и имя из `SETTINGS`: прочитанное может
+    содержать чужие данные."""
 
-    def __init__(self, rule: int) -> None:
-        super().__init__(f"журнал ядра: правило {rule}")
+    def __init__(self, rule: int, setting: str = "") -> None:
+        shown = f", настройка {setting}" if setting in SETTINGS else ""
+        super().__init__(f"журнал ядра: правило {rule}{shown}")
 
 
-def need(condition: object, rule: int) -> None:
+def need(condition: object, rule: int, setting: str = "") -> None:
     if not condition:
-        raise UnknownError(rule)
+        raise UnknownError(rule, setting)
 
 
 # --- Разбор
 
 
 def check_format(kind: str, text: str) -> None:
-    """Поля события и образец печати - ровно те, на которые рассчитан разбор."""
-    fields = dict(
-        (name, kept) for kept, name in re.findall(r"^\tfield:(.+?) ([\w\[\]]+);", text, re.M)
-    )
-    fields = {k.replace("[TASK_COMM_LEN]", "[16]"): v for k, v in fields.items()}
+    """Файл совпадает с ожидаемым целиком. Свободен только номер события, он помещается в `u16`."""
     _, own, shown = EVENTS[kind]
-    printed = re.findall(r'^print fmt: "(.*?)", ', text, re.M)
-    need(fields.keys() == own.keys() | set(SHARED), 1)
-    need(all(fields[k] == v for k, v in own.items()) and printed == [shown], 2)
+    head = re.match(rf"name: {kind}\nID: ([1-9][0-9]{{0,4}})\nformat:\n", text)
+    need(head and int(head[1]) < 2**16, 1)
+    common, fields = (
+        "".join(f"\tfield:{x};\toffset:{at};\tsize:{n};\tsigned:{s};\n" for x, at, n, s in rows)
+        for rows in (SHARED, own)
+    )
+    need(text[head.end() :] == f"{common}\n{fields}\nprint fmt: {shown}\n", 2)  # type: ignore[union-attr]
 
 
-def parse(text: str) -> tuple[list[dict[str, Any]], Counter[int]]:
-    """События по порядку и число строк каждого процессора. Непонятная строка - отказ."""
-    events, lines, total = [], Counter[int](), None
-    for line in text.splitlines():
-        if line.startswith("#") or not line.strip():
-            if found := re.match(r"# entries-in-buffer/entries-written: (\d+)/(\d+) ", line):
-                need(total is None and found[1] == found[2], 3)
-                total = int(found[1])
-            continue
+def parse(text: str) -> tuple[list[dict[str, Any]], Counter[int], int]:
+    """События по порядку, число строк каждого процессора и число включённых процессоров из
+    заголовка. Непонятная строка - отказ."""
+    events, lines = [], Counter[int]()
+    top = TOP.match(text)
+    need(top and top[1] == top[2] and text.endswith("\n"), 3)
+    for line in text[top.end() : -1].split("\n") if top.end() < len(text) else ():  # type: ignore[union-attr]
         head = HEAD.fullmatch(line)
         need(head and len(re.findall(r"-\d+\s+\[\d{3,}\]", line)) == 1, 4)
         kind = head["kind"]  # type: ignore[index]
@@ -130,15 +207,31 @@ def parse(text: str) -> tuple[list[dict[str, Any]], Counter[int]]:
         need(not events or events[-1]["at"] <= item["at"], 9)
         events.append(item)
         lines[int(head["cpu"])] += 1  # type: ignore[index]
-    need(total == len(events), 10)
-    return events, lines
+    need(int(top[1]) == len(events), 10)  # type: ignore[index]
+    return events, lines, int(top[3])  # type: ignore[index]
+
+
+def numbers(text: str) -> list[int]:
+    """Список процессоров, как его печатает `cpumap_print_to_pagebuf`: `0-3,5`, по возрастанию."""
+    one = r"(?:0|[1-9][0-9]{0,3})"
+    need(re.fullmatch(rf"{one}(?:-{one})?(?:,{one}(?:-{one})?)*\n", text), 27)
+    found: list[int] = []
+    for part in text.strip().split(","):
+        low, _, high = part.partition("-")
+        first, last = int(low), int(high or low)
+        need((not high or first < last) and (not found or found[-1] + 1 < first), 27)
+        found += range(first, last + 1)
+    return found
 
 
 def losses(text: str) -> dict[str, int]:
-    """Счётчики одного процессора."""
-    found = {k: int(v) for k, v in re.findall(r"^([a-z ]+): (\d+)$", text, re.M)}
-    need({"entries", *LOSSES} <= found.keys(), 11)
-    return {"записей": found["entries"], **{k: found[k] for k in LOSSES}}
+    """Счётчики одного процессора: восемь строк в порядке ядра и ничего кроме них. Извлечённая
+    кем-то запись исчезает и из `trace`, и из `entries`, остаётся только в `read events`."""
+    found = STATS.fullmatch(text)
+    need(found, 11)
+    entries, overrun, commit, _, dropped, taken = map(int, found.groups())  # type: ignore[union-attr]
+    need(taken == 0, 25)
+    return {"записей": entries, **dict(zip(LOSSES, (overrun, commit, dropped), strict=True))}
 
 
 class Family:
@@ -480,12 +573,30 @@ class Watch:
         self.here = f"{TRACING}/{INSTANCES}/{NAME}"
         self.made = False
         self.checks: list[dict[str, int]] = []
+        self.kept: dict[str, str] = {}  # настройка -> как она прочиталась сразу после записи
         self.cause: dict[str, Any] | None = None
 
     def set(self, name: str, value: str, shown: str | None = None) -> None:
         self.files.write(f"{self.here}/{name}", value)
-        need(self.files.read(f"{self.here}/{name}").strip() == value or shown is not None, 17)
-        need(shown is None or shown in self.files.read(f"{self.here}/{name}"), 18)
+        seen, short = self.files.read(f"{self.here}/{name}"), name.rpartition("/")[2]
+        need(shown is not None or seen.strip() == value, 17, short)
+        need(shown is None or shown in seen, 18, short)
+        self.kept[name] = seen
+
+    def unchanged(self) -> None:
+        """Настройки в конце окна - те же. Что их не меняли и вернули внутри него, не доказывает."""
+        for name, seen in self.kept.items():
+            same = self.files.read(f"{self.here}/{name}") == seen
+            need(same, 26, name.rpartition("/")[2])
+
+    def topology(self) -> tuple[list[int], list[int]]:
+        """Включённые и возможные процессоры. Каталог в `per_cpu` ядро создаёт каждому возможному,
+        включён он или нет; номера подряд не обязаны идти."""
+        online, possible = (numbers(self.files.read(f"{CPUS}/{x}")) for x in ("online", "possible"))
+        need(set(online) <= set(possible), 27)
+        made = sorted(self.files.names(f"{self.here}/per_cpu"))
+        need(made == sorted(f"cpu{x}" for x in possible), 27)
+        return online, possible
 
     def only(self, *programs: str) -> None:
         text = " || ".join(f'filename == "{x}"' for x in programs)
@@ -539,9 +650,12 @@ class Watch:
             self.set("tracing_on", "0")
             self.set("trace_clock", "mono", shown="[mono]")
             self.set("options/overwrite", "0")
+            # На этом держится BUFFER_KB, поэтому совпасть обязан весь файл, а не одна строка.
+            need(self.files.read(f"{self.here}/events/header_page") == PAGE, 24)
             self.set("buffer_size_kb", str(BUFFER_KB))
             for kind, (group, *_) in EVENTS.items():
                 check_format(kind, files.read(f"{self.here}/events/{group}/{kind}/format"))
+            self.cpus = self.topology()
             self.only(self.modprobe, SELF_CHECK)
             for kind, (group, *_) in EVENTS.items():
                 self.set(f"events/{group}/{kind}/enable", "1")
@@ -562,19 +676,22 @@ class Watch:
             if kind is None:
                 end = self.clock()
                 self.control()
+                self.unchanged()
                 self.set("tracing_on", "0")
                 self.read(end)
         finally:
             self.leave()
 
     def read(self, end: int) -> None:
-        events, lines = parse(self.files.read(f"{self.here}/trace"))
+        online, possible = self.cpus
+        events, lines, counted = parse(self.files.read(f"{self.here}/trace"))
+        need(lines.keys() <= set(online), 22)
+        need(counted == len(online), 27)
         rows = []
-        for name in self.files.names(f"{self.here}/per_cpu"):
-            number = int(name.removeprefix("cpu"))
-            seen = losses(self.files.read(f"{self.here}/per_cpu/{name}/stats"))
-            rows.append({"cpu": number, "разобрано": lines.pop(number, 0), **seen})
-        need(not lines, 22)
+        for number in possible:
+            seen = losses(self.files.read(f"{self.here}/per_cpu/cpu{number}/stats"))
+            rows.append({"cpu": number, "разобрано": lines[number], **seen})
+        need(self.topology() == self.cpus, 27)
         now = self.daemons()
         self.cause = reduce(
             events, self.tids, self.listed, self.start, self.modprobe, self.known, self.checks

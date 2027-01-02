@@ -285,7 +285,7 @@ class Run:
 
     def cause(self) -> bool:
         """Модули загрузил Docker, и это видно по записям ядра именно этого шага."""
-        cause = json.loads(self.files["cause.json"])
+        cause = es.strict(self.files["cause.json"])
         bound = cause["привязка"]
         (step,) = [x for x in self.log if x["шаг"] == es.FIRST_START and x["исход"] == SAME]
         begun = self.log[step["начало"] - 1]

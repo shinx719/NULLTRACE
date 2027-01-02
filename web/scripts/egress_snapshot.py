@@ -118,6 +118,20 @@ def _run(*args: str) -> str:
     return done.stdout
 
 
+def strict(text: str) -> Any:
+    """JSON без повторных ключей и нечисел: повтор спрятал бы первое значение от проверки."""
+
+    def pairs(items: list[tuple[str, Any]]) -> dict[str, Any]:
+        if len(dict(items)) != len(items):
+            raise ValueError
+        return dict(items)
+
+    def refuse(_: str) -> None:
+        raise ValueError
+
+    return json.loads(text, object_pairs_hook=pairs, parse_constant=refuse)
+
+
 def general(name: str) -> str:
     """Полный путь параметра без имени интерфейса."""
     return re.sub(r"^(ipv[46]/(?:conf|neigh)/)[^/]+/", r"\1*/", name)
