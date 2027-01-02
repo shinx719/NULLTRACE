@@ -32,6 +32,7 @@ from pathlib import Path
 from unittest import mock
 
 import egress_check as ec
+import egress_final as ef
 import egress_host as eh
 import test_egress_cause as tc
 
@@ -409,6 +410,7 @@ class World:
         self.steps: list[str] = []
         self.shapes: collections.Counter = collections.Counter()
         self.errors, self.published, self.origin = io.StringIO(), "", Path()
+        self.gaps: list[str] | None = None  # чего не хватает опубликованному для итога задания
         # Сбои, которые включает испытание.
         self.capture: Callable[[str, bool, bytes], bytes | None] = lambda name, back, frame: frame
         self.foreign: Callable[[], bool] = lambda: False
@@ -996,7 +998,7 @@ def machine(world: World):
 class Smoke(unittest.TestCase):
     """Весь путь smoke на модели."""
 
-    ORDER = (ev.NO_LINK, ev.NO_RULES, ev.RELAY, ev.ONLY_RULES)
+    ORDER = ev.SMOKE
 
     def go(self, spoil: Callable[[World], None] = lambda _: None) -> tuple[int, str, World, dict]:
         args = argparse.Namespace(docker="29.10.1", repeat=1, part="1/1", smoke=True)
@@ -1017,6 +1019,8 @@ class Smoke(unittest.TestCase):
             path = top / "out/result.json"
             result = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
             files = [x for x in (top / "out").rglob("*") if x.is_file()]
+            # Тем же планом, что и `egress_final.py` после стенда, а не планом самого стенда.
+            world.gaps = ev.verdict(ec.ep.read(top / "out"), ef.PLAN) if result else None
             world.published = "\n".join(x.read_text(encoding="utf-8") for x in files)
         return code, shown.getvalue(), world, result
 
@@ -1027,6 +1031,7 @@ class Smoke(unittest.TestCase):
         code, text, world, result = self.go()
         self.assertEqual((code, result.get("failures")), (0, []), text)
         self.assertIn(SUCCESS, text)
+        self.assertEqual(world.gaps, [])
         self.assertEqual([x["испытание"] for x in result["ход"]], list(self.ORDER))
         self.assertEqual(self.left(world), [])
         # Захват увидел все виды кадров стенда, в том числе тот, на котором прервался третий smoke.
@@ -1047,7 +1052,7 @@ class Smoke(unittest.TestCase):
 
     def test_unreadable_frame_at_every_stage(self) -> None:
         """Одна неразборчивая запись в любом из мест, где на линке есть кадры, - отказ."""
-        stages = ((1, 13, 0), (1, 33, 0), (1, 40, 0), (2, 40, 1), (3, 40, 2))
+        stages = ((1, 13, 0), (1, 33, 0), (1, 40, 0), (2, 40, 1), (4, 40, 3))
         for number, cut, done in stages:  # контроль, без правил, настоящий egress
 
             def spoil(world: World, number=number, cut=cut) -> None:
@@ -1095,7 +1100,7 @@ class Smoke(unittest.TestCase):
 
         def stranger(world: World) -> None:  # посторонний пакет на линке настоящего egress
             def capture(name: str, back: bool, frame: bytes) -> bytes:
-                if len(world.opened) == 3 and not back and frame[47] & SYN:
+                if len(world.opened) == 4 and not back and frame[47] & SYN:
                     world.packets.put(name, 3, ipv4(ec.EGRESS, ec.OTHER, 17, udp(5, 53)))
                 return frame
 
@@ -1103,11 +1108,11 @@ class Smoke(unittest.TestCase):
 
         for spoil, why, done in (
             (lambda w: setattr(w, "attach", True), "Docker подключил сеть", 0),
-            (stranger, "ЗАПРЕЩЁННЫЕ ОБРАЩЕНИЯ на линке: 3, .*proto 17 порт 53", 2),
+            (stranger, "ЗАПРЕЩЁННЫЕ ОБРАЩЕНИЯ на линке: 3, .*proto 17 порт 53", 3),
             (missing(2, lambda f: f[30:34] == socket.inet_aton(ec.OTHER)), "не увидено: 203.0", 1),
-            (missing(3, lambda f: f[47] & SYN), "ядро и захват не совпали", 2),
-            (lambda w: setattr(w, "leaky", 3), "запрещённый адрес доступен", 2),
-            (lambda w: setattr(w, "leaky", 4), "пакеты без билета и аренды", 3),
+            (missing(4, lambda f: f[47] & SYN), "ядро и захват не совпали", 3),
+            (lambda w: setattr(w, "leaky", 4), "запрещённый адрес доступен", 3),
+            (lambda w: setattr(w, "leaky", 3), "пакеты без билета и аренды", 2),
         ):
             with self.subTest(why):
                 self.assertEqual(self.left(self.refused(spoil, why, done)), [])
@@ -1140,7 +1145,7 @@ class Smoke(unittest.TestCase):
                 world.busy, world.hold = since, 3.0
 
             with self.subTest(since):
-                self.refused(spoil, "настоящий egress: TrialError .*занят слишком долго", 2)
+                self.refused(spoil, "настоящий egress: TrialError .*занят слишком долго", 3)
 
     def test_wrong_refusal_is_not_the_expected_one(self) -> None:
         ask = ec.gate
@@ -1150,7 +1155,7 @@ class Smoke(unittest.TestCase):
                 return ask(*args).replace(real.encode(), other.encode())
 
             with self.subTest(other), mock.patch.object(ec, "gate", answer):
-                self.refused(lambda _: None, f"не отказ «{real}»", 2)
+                self.refused(lambda _: None, f"не отказ «{real}»", 3)
 
     def test_origin_is_really_checked(self) -> None:
         """`egress_final.proven` в модели настоящий: без происхождения машина не одноразовая, и

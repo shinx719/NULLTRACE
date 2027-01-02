@@ -1763,7 +1763,8 @@ def chosen(args: argparse.Namespace) -> list[tuple[str, object, int]]:
     tests = [(n, f, 1) for n, f in ONCE.items()]
     tests += [(n, f, args.repeat) for n, (_, f) in (TIMED | FROM_END).items()]
     if args.smoke:
-        return [x for x in tests if x[0] in SMOKE]
+        known = {x[0]: x for x in tests}
+        return [known[name] for name in SMOKE]  # порядок тоже утверждён: по нему судит итог
     part, total = map(int, args.part.split("/"))
     return tests[part - 1 :: total]
 

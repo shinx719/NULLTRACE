@@ -15,6 +15,7 @@ from pathlib import Path
 from unittest import mock
 
 import egress_check as ec
+import egress_final as ef
 import egress_host as eh
 import test_egress_cause as tc
 import test_egress_path as tp
@@ -184,12 +185,14 @@ class Parts(unittest.TestCase):
         self.assertEqual(sorted(everything), sorted([*ec.ONCE, *ec.TIMED, *ec.FROM_END]))
         split = [n for i in range(1, 7) for n in names(part=f"{i}/6")]
         self.assertEqual(sorted(split), sorted(everything))
-        self.assertEqual(sorted(names(smoke=True)), sorted(ec.SMOKE))
+        self.assertEqual(names(smoke=True), list(ec.SMOKE))
 
     def test_plan_names_every_trial_with_its_limit(self) -> None:
         args = argparse.Namespace(docker="29.10.1", repeat=1, smoke=True, part="1/1")
         smoke = ec.plan(args)
         self.assertEqual((smoke.part, smoke.tests), ("smoke", dict.fromkeys(ec.SMOKE, (1, None))))
+        self.assertEqual(smoke, ef.PLAN)
+        self.assertEqual(smoke.order(), ef.PLAN.order())  # равенство словарей порядка не видит
         full = ec.plan(argparse.Namespace(**vars(args) | {"smoke": False, "repeat": 20}))
         for name, (count, limit) in full.tests.items():
             self.assertEqual((count, limit is None), (1, True) if name in ec.ONCE else (20, False))
